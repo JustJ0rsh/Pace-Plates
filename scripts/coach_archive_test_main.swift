@@ -1,5 +1,7 @@
 // Compile with the real CoachHistoryArchive.swift and CoachPhotoStore.swift.
 // Minimal model/storage adapters isolate file-boundary tests from SwiftData/UI.
+// The version 5 fixtures have unique photo IDs, so they take the production
+// path that leaves legacy records unchanged. Version 6 graph validation is separate.
 import Foundation
 import CryptoKit
 import ImageIO
@@ -14,15 +16,33 @@ enum CoachPersistence {
     }
 }
 struct CoachBackupGraph: Codable, Sendable {
-    struct Photo: Codable, Sendable {
-        var id: UUID; var assetKey: String; var digest: String; var byteCount: Int
+    struct CoachProgressPhotoSnapshot: Codable, Sendable {
+        var id: UUID
+        var assetKey: String
+        var pixelWidth = 1200
+        var pixelHeight = 1200
+        var contentType = "image/jpeg"
+        var digest: String
+        var byteCount: Int
     }
-    var photos: [Photo]
+    var photos: [CoachProgressPhotoSnapshot]
     func validate() throws {
         guard Set(photos.map(\.id)).count == photos.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate identity") }
     }
 }
-struct BackupFile: Codable, Sendable { var formatVersion: Int = 5; var coach: CoachBackupGraph?; var marker: String }
+struct BackupFile: Codable, Sendable {
+    var formatVersion: Int? = 5
+    var coach: CoachBackupGraph?
+    var marker: String
+
+    func validateForRestore() throws {
+        guard (1...5).contains(formatVersion ?? 1) else { throw CoachHistoryArchive.ArchiveError.invalid("Unsupported backup version") }
+        try coach?.validate()
+    }
+}
+enum BackupPhysicalGraph {
+    static func upgradingLegacy(_ file: BackupFile) throws -> BackupFile { file }
+}
 
 @main struct CoachArchiveTests {
     static func main() throws {
