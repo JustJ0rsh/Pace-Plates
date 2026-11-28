@@ -9,6 +9,95 @@ enum WorkoutStatistics {
         case duration(Double)
     }
 
+    /// Value snapshot of a confirmed strength set for read-only strength estimates (e.g. Est. 1RM).
+    struct ConfirmedStrengthSet: Sendable {
+        let normalizedExerciseName: String
+        let exerciseDefinitionID: UUID?
+        let reps: Int
+        let weight: Double
+        let weightUnit: String
+        let loadBasis: String?
+    }
+
+    /// Canonical exercise name normalizer shared across catalog lookup, 1RM attribution, and preferences.
+    nonisolated static func normalizeExerciseName(_ raw: String) -> String {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        t = t.replacingOccurrences(of: "\u{2019}", with: "'")
+        t = t.replacingOccurrences(of: "\u{2018}", with: "'")
+        t = t.replacingOccurrences(of: "\u{2013}", with: "-")
+        t = t.replacingOccurrences(of: "\u{2014}", with: "-")
+        t = t.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
+            .reduce("") { $0 + String($1) }
+        while t.contains("  ") {
+            t = t.replacingOccurrences(of: "  ", with: " ")
+        }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func confirmedStrengthSets(in session: WorkoutSession) -> [ConfirmedStrengthSet] {
+        var result: [ConfirmedStrengthSet] = []
+        for log in confirmedLogs(in: session) {
+            guard case let .strength(reps, weight) = measurement(log, in: session),
+                  reps > 0, weight.isFinite, weight > 0 else { continue }
+            guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
+            let normalized = normalizeExerciseName(rawName)
+            guard !normalized.isEmpty else { continue }
+            result.append(ConfirmedStrengthSet(
+                normalizedExerciseName: normalized,
+                exerciseDefinitionID: log.exerciseDefinition?.id,
+                reps: reps,
+                weight: weight,
+                weightUnit: log.weightUnit,
+                loadBasis: log.loadBasis
+            ))
+        }
+        return result
+    }
+
+    /// Pure value-based Epley Est. 1RM projection keyed by normalized exercise name.
+    /// Uses per-limb raw reps (capped at `maxEpleyReps` to avoid runaway high-rep inflation),
+    /// excludes assistance loads, and suppresses ambiguous mixed explicit load bases.
+    nonisolated static func estimatedOneRepMaxByExercise(
+        from sets: [ConfirmedStrengthSet],
+        targetUnit: String,
+        maxEpleyReps: Int = 12
+    ) -> [String: Double] {
+        guard isWeightUnit(targetUnit), maxEpleyReps >= 1 else { return [:] }
+        var explicitBases: [String: Set<String>] = [:]
+        var bestByName: [String: Double] = [:]
+
+        for set in sets {
+            guard set.reps > 0, set.weight.isFinite, set.weight > 0, isWeightUnit(set.weightUnit) else { continue }
+            if let rawBasis = set.loadBasis?.trimmingCharacters(in: .whitespacesAndNewlines), !rawBasis.isEmpty {
+                let lowerBasis = rawBasis.lowercased()
+                // Assistance loads (e.g. assisted pull-up counterweight) are inverse to strength.
+                if lowerBasis == "assistance" { continue }
+                explicitBases[set.normalizedExerciseName, default: []].insert(lowerBasis)
+            }
+
+            let converted = UnitConverter.weight(set.weight, from: set.weightUnit, to: targetUnit)
+            guard converted.isFinite, converted > 0 else { continue }
+
+            let cappedReps = min(set.reps, maxEpleyReps)
+            let estimate = cappedReps <= 1
+                ? converted
+                : converted * (1.0 + Double(cappedReps) / 30.0)
+            guard estimate.isFinite, estimate > 0 else { continue }
+
+            if let existing = bestByName[set.normalizedExerciseName] {
+                if estimate > existing { bestByName[set.normalizedExerciseName] = estimate }
+            } else {
+                bestByName[set.normalizedExerciseName] = estimate
+            }
+        }
+
+        // Suppress ambiguous exercises that have conflicting explicit load bases (e.g. perImplement vs totalExternal).
+        for (name, bases) in explicitBases where bases.count > 1 {
+            bestByName.removeValue(forKey: name)
+        }
+        return bestByName
+    }
+
     static func isPlanned(_ session: WorkoutSession) -> Bool {
         session.sourceTemplateID != nil || session.coachExecutionID != nil
             || session.plannedSessionID != nil || session.completionProvenance == "planned_workout"
@@ -123,7 +212,7 @@ enum WorkoutStatistics {
         value.isFinite && value >= 0 && isWeightUnit(unit)
     }
 
-    private static func isWeightUnit(_ unit: String) -> Bool {
+    nonisolated private static func isWeightUnit(_ unit: String) -> Bool {
         ["kg", "kgs", "kilogram", "kilograms", "lb", "lbs", "pound", "pounds"]
             .contains(unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }

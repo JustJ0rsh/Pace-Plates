@@ -215,6 +215,97 @@ enum WorkoutStatisticsRegressionChecks {
         try check(!WorkoutStatistics.hasActivity(health), "nonfinite Health duration is excluded")
         health.executionStatusRaw = "unknown"; health.healthDuration = 600
         try check(!WorkoutStatistics.hasActivity(health), "unknown status is not silently promoted")
+
+        // MARK: - Est. 1RM projection checks
+        let e1rmManual = session("Manual 1RM")
+        let benchDef = ExerciseDefinition(name: "Bench Press", muscleGroup: "Chest")
+        context.insert(benchDef)
+        let manualBench = log(e1rmManual, reps: 5, weight: 100, completed: false)
+        manualBench.exerciseName = "Bench Press"
+        manualBench.exerciseDefinition = benchDef
+        let manualSets = WorkoutStatistics.confirmedStrengthSets(in: e1rmManual)
+        let manual1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(from: manualSets, targetUnit: "kg")
+        // 100 * (1 + 5/30) = 116.666...
+        try check(abs((manual1RM["bench press"] ?? 0) - (100.0 * (1.0 + 5.0 / 30.0))) < 0.01,
+                  "unchecked manual strength set contributes to Est. 1RM")
+
+        // Checked planned set prescribing 100 kg but recording 60 kg x 5 -> 70 kg Est. 1RM
+        let e1rmPlanned = session("Planned 1RM")
+        e1rmPlanned.plannedSessionID = UUID()
+        let plannedSquat = log(e1rmPlanned, reps: 5, weight: 100, completed: true)
+        plannedSquat.exerciseName = "Barbell Back Squat"
+        plannedSquat.actualReps = 5
+        plannedSquat.actualWeight = 60
+        let uncheckedPlanned = log(e1rmPlanned, reps: 5, weight: 200, completed: false)
+        uncheckedPlanned.exerciseName = "Barbell Back Squat"
+        let zeroActualPlanned = log(e1rmPlanned, reps: 5, weight: 250, completed: true)
+        zeroActualPlanned.exerciseName = "Barbell Back Squat"
+        zeroActualPlanned.actualReps = 0
+        zeroActualPlanned.actualWeight = 0
+        let planned1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmPlanned),
+            targetUnit: "kg"
+        )
+        try check(abs((planned1RM["barbell back squat"] ?? 0) - 70.0) < 0.01,
+                  "checked planned set uses explicit actuals and never falls back to target or unchecked sets")
+
+        // Unilateral set uses per-side reps (60 kg x 5 per side -> 70 kg, NOT 80 kg)
+        let e1rmUnilateral = session("Unilateral 1RM")
+        let unilateralRow = log(e1rmUnilateral, reps: 5, weight: 60, completed: false)
+        unilateralRow.weightUnit = "kgs"
+        unilateralRow.exerciseName = "Dumbbell Rows"
+        unilateralRow.isIsolated = true
+        let unilateral1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmUnilateral),
+            targetUnit: "kg"
+        )
+        try check(abs((unilateral1RM["dumbbell rows"] ?? 0) - 70.0) < 0.01,
+                  "unilateral Est. 1RM uses per-limb reps and unit aliases")
+
+        // Assistance load basis excluded; high reps capped at 12 (100 kg x 30 -> 140 kg, not 200 kg)
+        let e1rmEdge = session("Edge 1RM")
+        let assisted = log(e1rmEdge, reps: 8, weight: 30, completed: false)
+        assisted.exerciseName = "Assisted Pull-Ups"
+        assisted.loadBasis = "assistance"
+        let highRep = log(e1rmEdge, reps: 30, weight: 100, completed: false)
+        highRep.exerciseName = "Leg Press"
+        let edge1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmEdge),
+            targetUnit: "kg"
+        )
+        try check(edge1RM["assisted pull ups"] == nil,
+                  "assistance load basis is excluded from Est. 1RM")
+        try check(abs((edge1RM["leg press"] ?? 0) - 140.0) < 0.01,
+                  "high-rep Epley estimate is capped at 12 reps to avoid inflation")
+
+        // Mixed explicit load bases suppressed as ambiguous
+        let e1rmMixed = session("Mixed Basis 1RM")
+        let basisA = log(e1rmMixed, reps: 5, weight: 40, completed: false)
+        basisA.exerciseName = "Dumbbell Press"
+        basisA.loadBasis = "perImplement"
+        let basisB = log(e1rmMixed, reps: 5, weight: 80, completed: false)
+        basisB.exerciseName = "Dumbbell Press"
+        basisB.loadBasis = "totalExternal"
+        let mixed1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmMixed),
+            targetUnit: "kg"
+        )
+        try check(mixed1RM["dumbbell press"] == nil,
+                  "conflicting explicit load bases suppress ambiguous Est. 1RM")
+
+        // Coach-style log with nil exerciseDefinition attributes via exerciseName
+        let coachStyle = session("Coach Log 1RM")
+        let coachLog = log(coachStyle, reps: 1, weight: 225, completed: false)
+        coachLog.weightUnit = "lbs"
+        coachLog.exerciseName = "Deadlifts"
+        coachLog.exerciseDefinition = nil
+        let coach1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: coachStyle),
+            targetUnit: "lbs"
+        )
+        try check(abs((coach1RM["deadlifts"] ?? 0) - 225.0) < 0.01,
+                  "1-rep Coach log without ExerciseDefinition link attributes by normalized name")
+
         return count
     }
 }

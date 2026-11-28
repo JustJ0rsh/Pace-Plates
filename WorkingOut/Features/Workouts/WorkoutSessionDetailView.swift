@@ -23,6 +23,7 @@ struct WorkoutSessionDetailView: View {
     @State private var notesBuffer: String
     @State private var editingLog: ExerciseLog? = nil
     @State private var editingLogIsNew: Bool = false
+    @State private var pendingAddedLog: ExerciseLog? = nil
     @State private var saveWorkItem: DispatchWorkItem? = nil
     @State private var titleSaveWorkItem: DispatchWorkItem? = nil
     @State private var showingAddExercise: Bool = false
@@ -176,10 +177,18 @@ struct WorkoutSessionDetailView: View {
         .alert("Unable to Save", isPresented: Binding(get: { finishError != nil }, set: { if !$0 { finishError = nil } })) {
             Button("OK") {}
         } message: { Text(finishError ?? "") }
-        .fullScreenCover(isPresented: $showingAddExercise) {
-            AddExerciseView(workoutSession: session, onAdd: { log in
+        .sheet(isPresented: $showingAddExercise, onDismiss: {
+            if let log = pendingAddedLog {
+                pendingAddedLog = nil
+                editingLogIsNew = true
                 editingLog = log
+            }
+        }) {
+            AddExerciseView(workoutSession: session, onAdd: { log in
+                pendingAddedLog = log
             })
+            .presentationDetents([.large])
+            .presentationDragIndicator(.hidden)
         }
         .fullScreenCover(item: $editingLog) { log in
             EditExerciseLogView(log: log, isNew: editingLogIsNew)
