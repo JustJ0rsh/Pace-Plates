@@ -81,11 +81,13 @@ final class ExerciseCatalogPreferencesStore {
         persist()
     }
 
-    func clearAll() {
+    func clearAll() throws {
         savedNames.removeAll()
         customEquipment.removeAll()
         hiddenNames.removeAll()
-        try? FileManager.default.removeItem(at: fileURL)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
     }
 
     private func load() {

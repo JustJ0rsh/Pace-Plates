@@ -21,8 +21,13 @@ struct WorkoutSessionDetailView: View {
     @State private var notes: String
     @State private var titleText: String
     @State private var notesBuffer: String
-    @State private var editingLog: ExerciseLog? = nil
-    @State private var editingLogIsNew: Bool = false
+    private struct PresentedLogEdit: Identifiable {
+        let id: UUID
+        let log: ExerciseLog
+        let isNew: Bool
+    }
+
+    @State private var presentedLogEdit: PresentedLogEdit? = nil
     @State private var pendingAddedLog: ExerciseLog? = nil
     @State private var saveWorkItem: DispatchWorkItem? = nil
     @State private var titleSaveWorkItem: DispatchWorkItem? = nil
@@ -100,8 +105,25 @@ struct WorkoutSessionDetailView: View {
                 WorkoutExercisesTile(
                     session: session,
                     showingAddExercise: $showingAddExercise,
-                    editingLog: $editingLog,
-                    editingLogIsNew: $editingLogIsNew,
+                    editingLog: Binding(
+                        get: { presentedLogEdit?.log },
+                        set: { newLog in
+                            if let newLog {
+                                let isNew = presentedLogEdit?.id == newLog.id ? (presentedLogEdit?.isNew ?? false) : false
+                                presentedLogEdit = PresentedLogEdit(id: newLog.id, log: newLog, isNew: isNew)
+                            } else {
+                                presentedLogEdit = nil
+                            }
+                        }
+                    ),
+                    editingLogIsNew: Binding(
+                        get: { presentedLogEdit?.isNew ?? false },
+                        set: { isNew in
+                            if let current = presentedLogEdit {
+                                presentedLogEdit = PresentedLogEdit(id: current.id, log: current.log, isNew: isNew)
+                            }
+                        }
+                    ),
                     onStartPlan: startPlannedWorkout,
                     onDeleteLog: deleteExerciseLog,
                     onDuplicateLog: duplicateExerciseLog
@@ -180,8 +202,7 @@ struct WorkoutSessionDetailView: View {
         .sheet(isPresented: $showingAddExercise, onDismiss: {
             if let log = pendingAddedLog {
                 pendingAddedLog = nil
-                editingLogIsNew = true
-                editingLog = log
+                presentedLogEdit = PresentedLogEdit(id: log.id, log: log, isNew: true)
             }
         }) {
             AddExerciseView(workoutSession: session, onAdd: { log in
@@ -190,8 +211,8 @@ struct WorkoutSessionDetailView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.hidden)
         }
-        .fullScreenCover(item: $editingLog) { log in
-            EditExerciseLogView(log: log, isNew: editingLogIsNew)
+        .fullScreenCover(item: $presentedLogEdit) { presentation in
+            EditExerciseLogView(log: presentation.log, isNew: presentation.isNew)
         }
         .fullScreenCover(item: $plannedSessionToOpen) { planned in
             NavigationStack {
@@ -200,11 +221,10 @@ struct WorkoutSessionDetailView: View {
         }
         .onAppear {
             closeSave.beginPresentation()
-            if editingLog == nil || !((session.exerciseLogs ?? []).contains { $0.id == editingLog?.id }) {
-                editingLog = nil
+            if let current = presentedLogEdit,
+               !((session.exerciseLogs ?? []).contains { $0.id == current.id }) {
+                presentedLogEdit = nil
             }
-            // Clean up any empty sets that may have slipped through
-            cleanupEmptySets()
         }
         .onChange(of: notesBuffer) {
             saveWorkItem?.cancel()
@@ -417,50 +437,6 @@ struct WorkoutSessionDetailView: View {
         for item in toDelete { modelContext.delete(item) }
         if var arr = session.exerciseLogs { arr.removeAll { ($0.exerciseName ?? "") == name }; session.exerciseLogs = arr }
         _ = PersistenceSave.commit(modelContext, action: "save changes")
-    }
-    
-    /// Removes any empty sets (0 reps for strength, 0 duration for cardio)
-    private func cleanupEmptySets() {
-        guard let logs = session.exerciseLogs else { return }
-        
-        var needsSave = false
-        for log in logs {
-            let isEmpty: Bool
-            
-            // Check if it's a cardio exercise
-            let isCardio = log.exerciseType == "cardio" || 
-                          log.exerciseDefinition?.muscleGroup.lowercased() == "cardio"
-            
-            if isCardio {
-                // Cardio set is empty if duration is 0
-                isEmpty = (log.durationSeconds ?? 0) == 0
-            } else {
-                // Strength set is empty if reps is 0
-                isEmpty = log.reps == 0
-            }
-            
-            if isEmpty {
-                modelContext.delete(log)
-                needsSave = true
-            }
-        }
-        
-        if needsSave {
-            // Update the session's exerciseLogs array
-            if var arr = session.exerciseLogs {
-                arr.removeAll { log in
-                    let isCardio = log.exerciseType == "cardio" || 
-                                  log.exerciseDefinition?.muscleGroup.lowercased() == "cardio"
-                    if isCardio {
-                        return (log.durationSeconds ?? 0) == 0
-                    } else {
-                        return log.reps == 0
-                    }
-                }
-                session.exerciseLogs = arr
-            }
-            _ = PersistenceSave.commit(modelContext, action: "save changes")
-        }
     }
 
     private func generateShareText(includeData: Bool) -> String {

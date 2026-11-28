@@ -23,6 +23,7 @@ private struct PickerExerciseItem: Identifiable {
 struct AddExerciseView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(sort: [SortDescriptor<ExerciseDefinition>(\.name)]) private var exerciseDefinitions: [ExerciseDefinition]
 
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
@@ -48,6 +49,7 @@ struct AddExerciseView: View {
     @State private var editingMuscleGroup: String = "Legs"
     @State private var editingEquipment: ExerciseEquipment = .barbell
 
+    @State private var showingHiddenExercises = false
     @State private var pendingDeleteDefinition: ExerciseDefinition? = nil
     @State private var errorMessage: String? = nil
 
@@ -55,6 +57,7 @@ struct AddExerciseView: View {
     @FocusState private var isSearchFocused: Bool
 
     private let muscleGroups = ExerciseCatalogMetadata.canonicalMuscleGroups
+    private let topScrollAnchorID = "exercise_picker_scroll_top"
 
     init(workoutSession: WorkoutSession, onAdd: ((ExerciseLog) -> Void)? = nil) {
         self.workoutSession = workoutSession
@@ -63,7 +66,18 @@ struct AddExerciseView: View {
 
     // MARK: - Merged read-only catalog projection (zero writes on browse)
 
-    private var allDisplayItems: [PickerExerciseItem] {
+    private static func normalizedMuscleGroup(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Other" }
+        if let canonical = ExerciseCatalogMetadata.canonicalMuscleGroups.first(
+            where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        ) {
+            return canonical
+        }
+        return trimmed
+    }
+
+    private var allUnfilteredItems: [PickerExerciseItem] {
         var itemsByNormalizedName: [String: PickerExerciseItem] = [:]
 
         // Persisted ExerciseDefinition rows always win (preserving user-edited muscle groups and history links).
@@ -84,19 +98,21 @@ struct AddExerciseView: View {
                 if !keepNew { continue }
             }
 
+            let group = Self.normalizedMuscleGroup(def.muscleGroup)
             let override = preferences.equipmentOverride(for: normalized)
             let resolved = ExerciseCatalogMetadata.resolve(
                 name: trimmed,
-                muscleGroup: def.muscleGroup,
+                muscleGroup: group,
                 equipmentOverride: override
             )
-            let saved = preferences.isSaved(normalizedName: normalized) || def.isUserDefined
+            // Keep Saved state strictly aligned with the bookmark preference so custom exercises can be toggled cleanly.
+            let saved = preferences.isSaved(normalizedName: normalized)
 
             itemsByNormalizedName[normalized] = PickerExerciseItem(
-                id: "def-\(def.id.uuidString)",
+                id: "def-\(String(describing: def.persistentModelID))-\(normalized)",
                 normalizedName: normalized,
                 name: trimmed,
-                muscleGroup: def.muscleGroup.isEmpty ? "Other" : def.muscleGroup,
+                muscleGroup: group,
                 equipment: resolved.equipment,
                 illustration: resolved.illustration,
                 definition: def,
@@ -124,8 +140,15 @@ struct AddExerciseView: View {
         }
 
         return itemsByNormalizedName.values
-            .filter { !preferences.isHidden(normalizedName: $0.normalizedName) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var allDisplayItems: [PickerExerciseItem] {
+        allUnfilteredItems.filter { !preferences.isHidden(normalizedName: $0.normalizedName) }
+    }
+
+    private var hiddenItems: [PickerExerciseItem] {
+        allUnfilteredItems.filter { preferences.isHidden(normalizedName: $0.normalizedName) }
     }
 
     private var filteredItems: [PickerExerciseItem] {
@@ -161,6 +184,11 @@ struct AddExerciseView: View {
         selectedEquipment != nil || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var estimateTaskKey: String {
+        let currentSessionCount = workoutSession.exerciseLogs?.count ?? 0
+        return "\(preferredWeightUnit)-\(exerciseDefinitions.count)-\(currentSessionCount)"
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -186,7 +214,7 @@ struct AddExerciseView: View {
                 .padding(.bottom, 10)
         }
         .preferredColorScheme(AppTheme.preferredColorScheme)
-        .task(id: preferredWeightUnit) {
+        .task(id: estimateTaskKey) {
             await loadEstimatedOneRepMaxes()
         }
         .onChange(of: sortedMuscleGroups) { _, newGroups in
@@ -200,6 +228,9 @@ struct AddExerciseView: View {
         }
         .sheet(isPresented: $showingAddCustomExercise) {
             customExerciseSheet
+        }
+        .sheet(isPresented: $showingHiddenExercises) {
+            hiddenExercisesSheet
         }
         .sheet(isPresented: Binding(get: { historyExerciseName != nil }, set: { if !$0 { historyExerciseName = nil } })) {
             if let name = historyExerciseName {
@@ -269,78 +300,102 @@ struct AddExerciseView: View {
 
     // MARK: - Top Header Bar
 
+    @ViewBuilder
     private var topHeaderBar: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(AppTheme.textColor)
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("exercise_picker.close")
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 2) {
-                    ForEach(CatalogPickerTab.allCases) { tab in
-                        let isSelected = selectedTab == tab
-                        Button {
-                            withAnimation(.snappy(duration: 0.24)) {
-                                selectedTab = tab
-                            }
-                            Haptics.playImpact(.light)
-                        } label: {
-                            Text(tab.rawValue)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(isSelected ? AppTheme.textColor : AppTheme.secondaryTextColor)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 9)
-                                .background {
-                                    if isSelected {
-                                        Capsule()
-                                            .fill(
-                                                AppTheme.option == .light
-                                                    ? Color.black.opacity(0.10)
-                                                    : Color.white.opacity(0.16)
-                                            )
-                                            .matchedGeometryEffect(id: "catalog_tab_pill", in: tabNamespace)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                        .accessibilityIdentifier("exercise_picker.tab.\(tab.rawValue.lowercased())")
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 10) {
+                GlassEffectContainer(spacing: 12) {
+                    HStack {
+                        closeHeaderButton
+                        Spacer()
+                        addCustomHeaderButton
                     }
                 }
-                .padding(4)
-                .glassEffect(.regular, in: .capsule)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    newExerciseName = ""
-                    selectedMuscleGroup = activeSection ?? "Legs"
-                    selectedNewEquipment = selectedEquipment ?? .barbell
-                    showingAddCustomExercise = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(AppTheme.accentColor, in: Circle())
+                tabSegmentPill
+            }
+        } else {
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    closeHeaderButton
+                    Spacer(minLength: 4)
+                    tabSegmentPill
+                    Spacer(minLength: 4)
+                    addCustomHeaderButton
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Add Custom Exercise")
-                .accessibilityIdentifier("exercise_picker.add_custom")
             }
         }
+    }
+
+    private var closeHeaderButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(AppTheme.textColor)
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Close")
+        .accessibilityIdentifier("exercise_picker.close")
+    }
+
+    private var addCustomHeaderButton: some View {
+        Button {
+            newExerciseName = ""
+            selectedMuscleGroup = activeSection ?? "Legs"
+            selectedNewEquipment = selectedEquipment ?? .barbell
+            showingAddCustomExercise = true
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(AppTheme.accentColor, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Add Custom Exercise")
+        .accessibilityIdentifier("exercise_picker.add_custom")
+    }
+
+    private var tabSegmentPill: some View {
+        HStack(spacing: 2) {
+            ForEach(CatalogPickerTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    withAnimation(.snappy(duration: 0.24)) {
+                        selectedTab = tab
+                    }
+                    Haptics.playImpact(.light)
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .foregroundStyle(isSelected ? AppTheme.textColor : AppTheme.secondaryTextColor)
+                        .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 18)
+                        .padding(.vertical, 9)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(
+                                        AppTheme.option == .light
+                                            ? Color.black.opacity(0.10)
+                                            : Color.white.opacity(0.16)
+                                    )
+                                    .matchedGeometryEffect(id: "catalog_tab_pill", in: tabNamespace)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                .accessibilityIdentifier("exercise_picker.tab.\(tab.rawValue.lowercased())")
+            }
+        }
+        .padding(4)
+        .glassEffect(.regular, in: .capsule)
     }
 
     // MARK: - Equipment Filter Chips
@@ -358,6 +413,7 @@ struct AddExerciseView: View {
                     } label: {
                         Text(equipment.displayName)
                             .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
                             .foregroundStyle(isSelected ? .white : AppTheme.textColor.opacity(0.9))
                             .padding(.horizontal, 16)
                             .padding(.vertical, 9)
@@ -400,25 +456,39 @@ struct AddExerciseView: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 20) {
+                            Color.clear
+                                .frame(height: 0.5)
+                                .id(topScrollAnchorID)
+
                             ForEach(sortedMuscleGroups, id: \.self) { group in
                                 sectionBlock(for: group)
                                     .id(group)
-                                    .onAppear {
-                                        if activeSection == nil {
-                                            activeSection = group
-                                        }
-                                    }
+                            }
+
+                            if !preferences.hiddenNames.isEmpty {
+                                hiddenFooterButton
+                                    .padding(.top, 4)
                             }
                         }
+                        .scrollTargetLayout()
                         .padding(.horizontal, 16)
                         .padding(.top, 6)
                         .padding(.bottom, 24)
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.15) { visibleIDs in
+                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { visibleIDs in
                         if let firstVisible = sortedMuscleGroups.first(where: { visibleIDs.contains($0) }) {
                             activeSection = firstVisible
                         }
+                    }
+                    .onChange(of: searchText) { _, _ in
+                        resetScrollToTop(proxy: proxy)
+                    }
+                    .onChange(of: selectedEquipment) { _, _ in
+                        resetScrollToTop(proxy: proxy)
+                    }
+                    .onChange(of: selectedTab) { _, _ in
+                        resetScrollToTop(proxy: proxy)
                     }
                 }
 
@@ -434,6 +504,35 @@ struct AddExerciseView: View {
                 .padding(.trailing, 4)
             }
         }
+    }
+
+    private func resetScrollToTop(proxy: ScrollViewProxy) {
+        activeSection = sortedMuscleGroups.first
+        proxy.scrollTo(topScrollAnchorID, anchor: .top)
+    }
+
+    private var hiddenFooterButton: some View {
+        Button {
+            showingHiddenExercises = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash")
+                Text("Hidden Exercises (\(preferences.hiddenNames.count))")
+                Spacer()
+                Text("Manage")
+                    .foregroundStyle(AppTheme.accentColor)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(AppTheme.secondaryTextColor)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(cardSurfaceColor)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("exercise_picker.manage_hidden")
     }
 
     private func sectionBlock(for group: String) -> some View {
@@ -472,6 +571,7 @@ struct AddExerciseView: View {
 
     private func exerciseRow(_ item: PickerExerciseItem) -> some View {
         let est1RM = estimated1RMByName[item.normalizedName]
+        let isBookmarked = preferences.isSaved(normalizedName: item.normalizedName)
 
         return HStack(spacing: 14) {
             Button {
@@ -490,7 +590,7 @@ struct AddExerciseView: View {
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.secondaryTextColor)
 
-                        if let est1RM, est1RM > 0 {
+                        if let est1RM, est1RM.isFinite, est1RM > 0, est1RM <= WorkoutStatistics.maxDisplayableEstimate {
                             oneRepMaxBadge(value: est1RM)
                                 .padding(.top, 2)
                         }
@@ -502,15 +602,29 @@ struct AddExerciseView: View {
             }
             .buttonStyle(.plain)
             .disabled(isCommittingSelection)
+            .accessibilityAction(named: isBookmarked ? "Remove from Saved" : "Save Exercise") {
+                preferences.toggleSaved(normalizedName: item.normalizedName)
+            }
+            .accessibilityAction(named: "Recent History") {
+                historyExerciseName = item.name
+            }
+            .accessibilityAction(named: "Edit Category & Equipment") {
+                editingItem = item
+                editingMuscleGroup = item.muscleGroup
+                editingEquipment = item.equipment
+            }
+            .accessibilityAction(named: "Hide from Picker") {
+                preferences.setHidden(true, for: item.normalizedName)
+            }
 
             Button {
                 Haptics.playImpact(.light)
                 preferences.toggleSaved(normalizedName: item.normalizedName)
             } label: {
-                Image(systemName: preferences.isSaved(normalizedName: item.normalizedName) ? "bookmark.fill" : "bookmark")
+                Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(
-                        preferences.isSaved(normalizedName: item.normalizedName)
+                        isBookmarked
                             ? AppTheme.accentColor
                             : AppTheme.secondaryTextColor.opacity(0.45)
                     )
@@ -518,7 +632,8 @@ struct AddExerciseView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(preferences.isSaved(normalizedName: item.normalizedName) ? "Remove from Saved" : "Save Exercise")
+            // Exposed as a named accessibility action on the primary row button to avoid duplicate row buttons in VoiceOver.
+            .accessibilityHidden(true)
         }
         .padding(.leading, 14)
         .padding(.trailing, 20) // Keep clear of the right-edge section scrubber
@@ -528,8 +643,8 @@ struct AddExerciseView: View {
                 preferences.toggleSaved(normalizedName: item.normalizedName)
             } label: {
                 Label(
-                    preferences.isSaved(normalizedName: item.normalizedName) ? "Remove from Saved" : "Save Exercise",
-                    systemImage: preferences.isSaved(normalizedName: item.normalizedName) ? "bookmark.slash" : "bookmark"
+                    isBookmarked ? "Remove from Saved" : "Save Exercise",
+                    systemImage: isBookmarked ? "bookmark.slash" : "bookmark"
                 )
             }
 
@@ -563,23 +678,11 @@ struct AddExerciseView: View {
                 }
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Recent History") {
-            historyExerciseName = item.name
-        }
-        .accessibilityAction(named: preferences.isSaved(normalizedName: item.normalizedName) ? "Remove from Saved" : "Save Exercise") {
-            preferences.toggleSaved(normalizedName: item.normalizedName)
-        }
-        .accessibilityAction(named: "Edit Category & Equipment") {
-            editingItem = item
-            editingMuscleGroup = item.muscleGroup
-            editingEquipment = item.equipment
-        }
     }
 
     private func oneRepMaxBadge(value: Double) -> some View {
         let unitLabel = UnitConverter.canonicalWeightUnit(preferredWeightUnit)
-        let formattedValue = Int(value.rounded())
+        let formattedValue = value.rounded().formatted(.number.precision(.fractionLength(0)))
         return Text("Est. 1RM \(formattedValue) \(unitLabel)")
             .font(.caption.weight(.semibold))
             .foregroundStyle(AppTheme.accentColor)
@@ -623,6 +726,15 @@ struct AddExerciseView: View {
                     .buttonStyle(.bordered)
                 }
             }
+
+            if !preferences.hiddenNames.isEmpty {
+                Button("Manage Hidden Exercises (\(preferences.hiddenNames.count))") {
+                    showingHiddenExercises = true
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppTheme.accentColor)
+                .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 24)
@@ -635,6 +747,7 @@ struct AddExerciseView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(AppTheme.secondaryTextColor)
+                .accessibilityHidden(true)
 
             TextField("Search exercises", text: $searchText)
                 .focused($isSearchFocused)
@@ -642,6 +755,7 @@ struct AddExerciseView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .accessibilityAddTraits(.isSearchField)
                 .accessibilityIdentifier("exercise_picker.search")
 
             if !searchText.isEmpty {
@@ -657,11 +771,12 @@ struct AddExerciseView: View {
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: 48)
+        .padding(.vertical, 12)
+        .frame(minHeight: 48)
         .glassEffect(.regular.interactive(), in: .capsule)
     }
 
-    // MARK: - Nested Sheets (Custom Exercise, History, Edit)
+    // MARK: - Nested Sheets (Custom Exercise, Hidden Exercises, History, Edit)
 
     private var customExerciseSheet: some View {
         NavigationStack {
@@ -708,6 +823,76 @@ struct AddExerciseView: View {
         }
     }
 
+    private var hiddenExercisesSheet: some View {
+        NavigationStack {
+            List {
+                if hiddenItems.isEmpty && preferences.hiddenNames.isEmpty {
+                    ContentUnavailableView(
+                        "No Hidden Exercises",
+                        systemImage: "eye",
+                        description: Text("Exercises you hide from the picker will appear here so you can restore them anytime.")
+                    )
+                } else {
+                    Section {
+                        ForEach(hiddenItems) { item in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(.headline)
+                                    Text("\(item.muscleGroup) • \(item.equipment.displayName)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Restore") {
+                                    preferences.setHidden(false, for: item.normalizedName)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+
+                        // Include any hidden keys whose catalog rows are not currently loaded.
+                        let visibleHiddenKeys = Set(hiddenItems.map(\.normalizedName))
+                        let orphanedKeys = preferences.hiddenNames.subtracting(visibleHiddenKeys).sorted()
+                        ForEach(orphanedKeys, id: \.self) { key in
+                            HStack {
+                                Text(key.capitalized)
+                                    .font(.headline)
+                                Spacer()
+                                Button("Restore") {
+                                    preferences.setHidden(false, for: key)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    } footer: {
+                        Text("Hidden status is stored locally on this iPhone and never deletes workout history.")
+                    }
+                }
+            }
+            .appBackground(AppTheme.gradientWorkouts)
+            .scrollContentBackground(.hidden)
+            .navigationTitle("Hidden Exercises")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        showingHiddenExercises = false
+                    }
+                }
+                if !preferences.hiddenNames.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Restore All") {
+                            for key in Array(preferences.hiddenNames) {
+                                preferences.setHidden(false, for: key)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func exerciseHistorySheet(for name: String) -> some View {
         ZStack {
             AppTheme.gradientWorkouts.ignoresSafeArea()
@@ -733,15 +918,12 @@ struct AddExerciseView: View {
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
 
-                                    ForEach(item.sets, id: \.id) { set in
+                                    ForEach(item.sets) { set in
                                         HStack {
                                             Text("Set \(set.setNumber)")
                                                 .fontWeight(.medium)
                                             Spacer()
-                                            Text(set.displayRepsText)
-                                            Text("@")
-                                                .foregroundStyle(.secondary)
-                                            Text("\(String(format: "%.1f", set.weight)) \(set.weightUnit)")
+                                            Text(set.summaryText)
                                         }
                                         .font(.callout)
                                         .padding(.vertical, 2)
@@ -825,27 +1007,31 @@ struct AddExerciseView: View {
         return muscleGroups + [current]
     }
 
-    // MARK: - Async Read-Only Est. 1RM Projection
+    // MARK: - Async Off-Main Read-Only Est. 1RM Projection
 
     private func loadEstimatedOneRepMaxes() async {
-        // Single read-only scan of sessions; uses WorkoutStatistics rules so manual unchecked sets
-        // and checked planned actuals are both honored accurately without touching the store.
-        let sessions = (try? modelContext.fetch(FetchDescriptor<WorkoutSession>())) ?? []
-        var confirmedSets: [WorkoutStatistics.ConfirmedStrengthSet] = []
-        confirmedSets.reserveCapacity(sessions.count * 6)
-        for session in sessions {
-            if Task.isCancelled { return }
-            confirmedSets.append(contentsOf: WorkoutStatistics.confirmedStrengthSets(in: session))
-        }
+        // Run the SwiftData scan and Epley aggregation off the MainActor on a dedicated
+        // read-only context from the same ModelContainer (zero writes, never opens a second container).
+        let container = modelContext.container
         let targetUnit = preferredWeightUnit
-        let computed = await Task.detached(priority: .userInitiated) {
-            WorkoutStatistics.estimatedOneRepMaxByExercise(from: confirmedSets, targetUnit: targetUnit)
+        let computed: [String: Double] = await Task.detached(priority: .userInitiated) {
+            let backgroundContext = ModelContext(container)
+            backgroundContext.autosaveEnabled = false
+            let sessions = (try? backgroundContext.fetch(FetchDescriptor<WorkoutSession>())) ?? []
+            var confirmedSets: [WorkoutStatistics.ConfirmedStrengthSet] = []
+            confirmedSets.reserveCapacity(sessions.count * 6)
+            for session in sessions {
+                if Task.isCancelled { return [:] }
+                confirmedSets.append(contentsOf: WorkoutStatistics.confirmedStrengthSets(in: session))
+            }
+            if Task.isCancelled { return [:] }
+            return WorkoutStatistics.estimatedOneRepMaxByExercise(from: confirmedSets, targetUnit: targetUnit)
         }.value
         guard !Task.isCancelled else { return }
         estimated1RMByName = computed
     }
 
-    // MARK: - Selection, Creation, Edit & Safe Delete
+    // MARK: - Selection, Creation, Edit & Isolated Safe Delete
 
     private func selectItem(_ item: PickerExerciseItem) {
         guard !isCommittingSelection else { return }
@@ -938,6 +1124,7 @@ struct AddExerciseView: View {
                 arr.removeAll { $0.id == log.id }
                 workoutSession.exerciseLogs = arr
             }
+            log.workoutSession = nil
             modelContext.delete(log)
             if let newlyInsertedDefinition {
                 modelContext.delete(newlyInsertedDefinition)
@@ -1000,6 +1187,7 @@ struct AddExerciseView: View {
                 arr.removeAll { $0.id == log.id }
                 workoutSession.exerciseLogs = arr
             }
+            log.workoutSession = nil
             modelContext.delete(log)
             if insertedNew {
                 modelContext.delete(definition)
@@ -1042,87 +1230,86 @@ struct AddExerciseView: View {
     private func deleteExerciseDefinition(_ exercise: ExerciseDefinition) {
         pendingDeleteDefinition = nil
 
-        // Guard Coach references so deleting a custom exercise never orphans a saved Coach plan mapping.
-        if CoachPersistence.isLocal(modelContext) {
+        // Capture metadata up front before any deletion so we never touch an invalidated model.
+        let exerciseName = exercise.name
+        let targetPersistentID = exercise.persistentModelID
+        let exerciseId = exercise.id
+
+        // Perform deletion in a dedicated isolated ModelContext so a save failure rolls back cleanly
+        // without leaving a pending delete queued in the shared workout context.
+        let isolated = ModelContext(modelContext.container)
+        isolated.autosaveEnabled = false
+
+        // Guard Coach references (fail-closed if stored mapping data cannot be decoded).
+        if CoachPersistence.isLocal(isolated) {
             do {
-                let revisions = try modelContext.fetch(FetchDescriptor<CoachPlanRevision>())
-                let isReferencedByCoach = revisions.contains { rev in
-                    guard let data = rev.exerciseMappingsData,
-                          let mappings = try? JSONDecoder().decode([String: UUID].self, from: data) else {
-                        return false
+                let revisions = try isolated.fetch(FetchDescriptor<CoachPlanRevision>())
+                for rev in revisions {
+                    guard let data = rev.exerciseMappingsData else { continue }
+                    let mappings = try JSONDecoder().decode([String: UUID].self, from: data)
+                    if mappings.values.contains(exerciseId) {
+                        errorMessage = "\"\(exerciseName)\" is linked to a saved Coach program and cannot be deleted. You can use \"Hide from Picker\" instead."
+                        return
                     }
-                    return mappings.values.contains(exercise.id)
-                }
-                if isReferencedByCoach {
-                    errorMessage = "\"\(exercise.name)\" is linked to a saved Coach program and cannot be deleted. You can use \"Hide from Picker\" instead."
-                    return
                 }
             } catch {
-                errorMessage = "Couldn't verify Coach program links before deleting. Please try again or use \"Hide from Picker\"."
+                errorMessage = "Couldn't verify Coach program links before deleting \"\(exerciseName)\". Nothing was deleted — you can use \"Hide from Picker\" instead."
                 return
             }
         }
 
-        // Verify log fetch succeeds and detach only logs linked to this exact physical row.
-        let targetPersistentID = exercise.persistentModelID
-        let exerciseId = exercise.id
-        let predicate = #Predicate<ExerciseLog> { $0.exerciseDefinition?.id == exerciseId }
-        let matchingLogs: [ExerciseLog]
-        do {
-            matchingLogs = try modelContext.fetch(FetchDescriptor<ExerciseLog>(predicate: predicate))
-                .filter { $0.exerciseDefinition?.persistentModelID == targetPersistentID }
-        } catch {
-            errorMessage = "Couldn't verify workout history for \"\(exercise.name)\". Nothing was deleted."
+        guard let target = isolated.model(for: targetPersistentID) as? ExerciseDefinition else {
+            errorMessage = "Couldn't locate \"\(exerciseName)\" for deletion. Nothing was changed."
             return
         }
 
-        if historyExerciseName == exercise.name {
-            historyExerciseName = nil
+        let predicate = #Predicate<ExerciseLog> { $0.exerciseDefinition?.id == exerciseId }
+        let matchingLogs: [ExerciseLog]
+        do {
+            matchingLogs = try isolated.fetch(FetchDescriptor<ExerciseLog>(predicate: predicate))
+                .filter { $0.exerciseDefinition?.persistentModelID == targetPersistentID }
+        } catch {
+            errorMessage = "Couldn't verify workout history for \"\(exerciseName)\". Nothing was deleted."
+            return
         }
 
-        let originalLinks: [(ExerciseLog, String?)] = matchingLogs.map { ($0, $0.exerciseName) }
         for log in matchingLogs {
             if (log.exerciseName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                log.exerciseName = exercise.name
+                log.exerciseName = exerciseName
             }
             log.exerciseDefinition = nil
         }
 
-        modelContext.delete(exercise)
-        let saved = PersistenceSave.commit(modelContext, action: "delete custom exercise") { message in
+        isolated.delete(target)
+        let saved = PersistenceSave.commit(isolated, action: "delete custom exercise") { message in
             errorMessage = message
         }
 
-        if !saved {
-            // Reattach detached logs if save failed; SwiftData keeps the pending delete uncommitted on error.
-            for (log, priorName) in originalLinks {
-                log.exerciseName = priorName
-                log.exerciseDefinition = exercise
-            }
+        guard saved else {
+            isolated.rollback()
             return
         }
 
-        let normalized = ExerciseCatalogMetadata.normalize(exercise.name)
+        if historyExerciseName == exerciseName {
+            historyExerciseName = nil
+        }
+
+        let normalized = ExerciseCatalogMetadata.normalize(exerciseName)
         preferences.setSaved(false, for: normalized)
         preferences.setEquipmentOverride(nil, for: normalized)
     }
 
-    // MARK: - History & Bodyweight Helpers
+    // MARK: - Confirmed History & Bodyweight Helpers
 
-    private func lastThreeWorkouts(forExerciseName name: String) -> [(date: Date, sets: [ExerciseLog])] {
+    private func lastThreeWorkouts(forExerciseName name: String) -> [(date: Date, sets: [WorkoutStatistics.ConfirmedHistorySet])] {
         let normalizedTarget = ExerciseCatalogMetadata.normalize(name)
         let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         let sessions = (try? modelContext.fetch(descriptor)) ?? []
-        var result: [(Date, [ExerciseLog])] = []
+        var result: [(Date, [WorkoutStatistics.ConfirmedHistorySet])] = []
         for s in sessions {
-            let sets = (s.exerciseLogs ?? [])
-                .filter { log in
-                    let candidate = log.exerciseDefinition?.name ?? log.exerciseName ?? ""
-                    return ExerciseCatalogMetadata.normalize(candidate) == normalizedTarget
-                }
-                .filter { !($0.reps == 0 && $0.weight == 0) }
+            let sets = WorkoutStatistics.confirmedHistorySets(in: s, normalizedExerciseName: normalizedTarget)
             if !sets.isEmpty {
-                result.append((s.date, sets.sorted { $0.setNumber < $1.setNumber }))
+                result.append((s.date, sets))
             }
             if result.count >= 3 { break }
         }
@@ -1140,9 +1327,11 @@ struct AddExerciseView: View {
 
     private func isCalisthenics(_ name: String) -> Bool {
         let lower = name.lowercased()
+        // Never prefill bodyweight on assistance movements (weight entered is counterweight).
+        if lower.contains("assisted") { return false }
         let keywords = ["push-up", "push ups", "push-ups", "pull-up", "pull ups", "pull-ups", "chin-up", "chin ups", "dips", "plank", "bodyweight", "sit-up", "crunch", "burpee", "mountain climber", "pushups", "pullups"]
         if keywords.contains(where: { lower.contains($0) }) { return true }
-        let direct = Set(["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Assisted Pull-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"])
+        let direct = Set(["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"])
         return direct.contains(name)
     }
 }

@@ -71,9 +71,10 @@ struct EditExerciseLogView: View {
     
     private func isCalisthenics(_ name: String) -> Bool {
         let lower = name.lowercased()
+        if lower.contains("assisted") { return false }
         let keywords = ["push-up", "push ups", "push-ups", "pull-up", "pull ups", "pull-ups", "chin-up", "chin ups", "dips", "plank", "bodyweight", "sit-up", "crunch", "burpee", "mountain climber", "pushups", "pullups"]
         if keywords.contains(where: { lower.contains($0) }) { return true }
-        let direct = Set(["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Assisted Pull-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"]) 
+        let direct = Set(["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"])
         return direct.contains(name)
     }
     
@@ -369,6 +370,14 @@ struct EditExerciseLogView: View {
                     .presentationDragIndicator(.visible)
                 }
             }
+            .alert("Unable to Save", isPresented: Binding(
+                get: { saveErrorMessage != nil },
+                set: { if !$0 { saveErrorMessage = nil } }
+            )) {
+                Button("OK") { saveErrorMessage = nil }
+            } message: {
+                Text(saveErrorMessage ?? "")
+            }
             .onDisappear {
                 // Clear focus and dismiss keyboard before saving edits
                 repsFocused = false
@@ -380,15 +389,15 @@ struct EditExerciseLogView: View {
                 if didCancelExplicitly {
                     // Draft fields are local state. Explicit cancellation of an
                     // existing set must leave the persisted model untouched.
-                    // A newly inserted set still needs to be removed.
-                    if isNew {
-                        modelContext.delete(log)
-                        _ = PersistenceSave.commit(modelContext, action: "cancel new set")
+                    // A newly inserted set is removed via deleteDraftLogIfNeeded().
+                    if isNew && !didDeleteNewDraft {
+                        _ = removeLogFromSessionAndDelete(action: "cancel new set")
                     }
                 } else if isNew && !didSaveExplicitly {
-                    // User canceled; remove the newly created set
-                    modelContext.delete(log)
-                    _ = PersistenceSave.commit(modelContext, action: "save changes")
+                    // User dismissed without tapping Done; remove the newly created set.
+                    if !didDeleteNewDraft {
+                        _ = removeLogFromSessionAndDelete(action: "cancel new set")
+                    }
                 } else if !didSaveExplicitly {
                     // Persist current edits when dismissed without tapping Done
                     if isCardioExercise {
@@ -403,7 +412,8 @@ struct EditExerciseLogView: View {
                         
                         // Delete empty cardio sets
                         if log.durationSeconds ?? 0 == 0 {
-                            modelContext.delete(log)
+                            _ = removeLogFromSessionAndDelete(action: "remove empty cardio set")
+                            return
                         }
                     } else {
                         log.exerciseType = "strength"
@@ -415,7 +425,8 @@ struct EditExerciseLogView: View {
                         
                         // Delete empty strength sets
                         if reps == 0 {
-                            modelContext.delete(log)
+                            _ = removeLogFromSessionAndDelete(action: "remove empty strength set")
+                            return
                         }
                     }
                     
@@ -431,9 +442,37 @@ struct EditExerciseLogView: View {
         }
     }
 
+    @discardableResult
+    private func removeLogFromSessionAndDelete(action: String) -> Bool {
+        let priorSession = log.workoutSession
+        if var arr = priorSession?.exerciseLogs {
+            arr.removeAll { $0.id == log.id }
+            priorSession?.exerciseLogs = arr
+        }
+        log.workoutSession = nil
+        modelContext.delete(log)
+        let saved = PersistenceSave.commit(modelContext, action: action) { message in
+            saveErrorMessage = message
+        }
+        if saved {
+            didDeleteNewDraft = true
+        }
+        return saved
+    }
+
     private func saveAndDismiss() {
-        didSaveExplicitly = true
-        
+        let priorType = log.exerciseType
+        let priorDuration = log.durationSeconds
+        let priorDistance = log.distance
+        let priorDistanceUnit = log.distanceUnit
+        let priorCalories = log.caloriesBurned
+        let priorHR = log.avgHeartRate
+        let priorReps = log.reps
+        let priorWeight = log.weight
+        let priorWeightUnit = log.weightUnit
+        let priorNotes = log.notes
+        let priorIsolated = log.isIsolated
+
         if isCardioExercise {
             // Save cardio data
             log.exerciseType = "cardio"
@@ -448,8 +487,8 @@ struct EditExerciseLogView: View {
             
             // Delete empty cardio sets (no duration = meaningless)
             if log.durationSeconds ?? 0 == 0 {
-                modelContext.delete(log)
-                _ = PersistenceSave.commit(modelContext, action: "save changes")
+                guard removeLogFromSessionAndDelete(action: "remove empty cardio set") else { return }
+                didSaveExplicitly = true
                 repsFocused = false
                 weightFocused = false
                 durationFocused = false
@@ -470,8 +509,8 @@ struct EditExerciseLogView: View {
             
             // Delete empty strength sets (no reps = meaningless)
             if reps == 0 {
-                modelContext.delete(log)
-                _ = PersistenceSave.commit(modelContext, action: "save changes")
+                guard removeLogFromSessionAndDelete(action: "remove empty strength set") else { return }
+                didSaveExplicitly = true
                 repsFocused = false
                 weightFocused = false
                 durationFocused = false
@@ -487,7 +526,24 @@ struct EditExerciseLogView: View {
         log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
         log.isIsolated = isCardioExercise ? false : isIsolated
         
-        _ = PersistenceSave.commit(modelContext, action: "save changes")
+        let saved = PersistenceSave.commit(modelContext, action: "save changes") { message in
+            saveErrorMessage = message
+        }
+        guard saved else {
+            log.exerciseType = priorType
+            log.durationSeconds = priorDuration
+            log.distance = priorDistance
+            log.distanceUnit = priorDistanceUnit
+            log.caloriesBurned = priorCalories
+            log.avgHeartRate = priorHR
+            log.reps = priorReps
+            log.weight = priorWeight
+            log.weightUnit = priorWeightUnit
+            log.notes = priorNotes
+            log.isIsolated = priorIsolated
+            return
+        }
+        didSaveExplicitly = true
         repsFocused = false
         weightFocused = false
         durationFocused = false
@@ -499,9 +555,17 @@ struct EditExerciseLogView: View {
 
     @State private var didSaveExplicitly: Bool = false
     @State private var didCancelExplicitly: Bool = false
+    @State private var didDeleteNewDraft: Bool = false
+    @State private var saveErrorMessage: String? = nil
 
     private func cancelAndDismiss() {
         didCancelExplicitly = true
+        if isNew && !didDeleteNewDraft {
+            guard removeLogFromSessionAndDelete(action: "cancel new set") else {
+                didCancelExplicitly = false
+                return
+            }
+        }
         repsFocused = false
         weightFocused = false
         durationFocused = false

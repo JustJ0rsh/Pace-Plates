@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Vertical tick-mark section index overlaid on the trailing edge of the Exercise Catalog Picker.
-/// Syncs with the active visible muscle group and supports tap/drag scrubbing with haptic ticks.
+/// Syncs with the active visible muscle group and derives drag selection from actual rendered tick geometry.
 struct ExerciseSectionScrubber: View {
     let sections: [String]
     let activeSection: String?
@@ -9,8 +9,10 @@ struct ExerciseSectionScrubber: View {
 
     @State private var isDragging = false
     @State private var draggedSection: String?
+    @State private var tickFrames: [String: CGRect] = [:]
 
     private let tickSpacing: CGFloat = 11
+    private let coordinateSpaceName = "exercise_section_scrubber_track"
 
     var body: some View {
         if sections.count > 1 {
@@ -31,26 +33,28 @@ struct ExerciseSectionScrubber: View {
                         Capsule()
                             .fill(isActive ? AppTheme.accentColor : AppTheme.secondaryTextColor.opacity(0.45))
                             .frame(width: isActive ? 16 : 7, height: isActive ? 3 : 2)
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .named(coordinateSpaceName))
+                            } action: { frame in
+                                tickFrames[section] = frame
+                            }
                             .animation(.snappy(duration: 0.16), value: isActive)
                     }
                 }
                 .padding(.vertical, 12)
                 .padding(.leading, 14)
                 .padding(.trailing, 4)
+                .coordinateSpace(name: coordinateSpaceName)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named(coordinateSpaceName))
                         .onChanged { value in
                             if !isDragging {
                                 withAnimation(.snappy(duration: 0.15)) {
                                     isDragging = true
                                 }
                             }
-                            let totalHeight = max(1, CGFloat(sections.count) * (tickSpacing + 2) + 12)
-                            let clampedY = min(max(value.location.y - 6, 0), totalHeight)
-                            let fraction = clampedY / totalHeight
-                            let index = min(sections.count - 1, max(0, Int(fraction * CGFloat(sections.count))))
-                            let section = sections[index]
+                            guard let section = nearestSection(forY: value.location.y) else { return }
                             if draggedSection != section {
                                 draggedSection = section
                                 Haptics.playImpact(.light)
@@ -64,6 +68,10 @@ struct ExerciseSectionScrubber: View {
                             }
                         }
                 )
+            }
+            .onChange(of: sections) { _, newSections in
+                let valid = Set(newSections)
+                tickFrames = tickFrames.filter { valid.contains($0.key) }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Muscle group section index")
@@ -85,5 +93,20 @@ struct ExerciseSectionScrubber: View {
                 }
             }
         }
+    }
+
+    private func nearestSection(forY y: CGFloat) -> String? {
+        guard !sections.isEmpty else { return nil }
+        var bestSection: String?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for section in sections {
+            guard let frame = tickFrames[section] else { continue }
+            let dist = abs(y - frame.midY)
+            if dist < bestDistance {
+                bestDistance = dist
+                bestSection = section
+            }
+        }
+        return bestSection ?? sections.first
     }
 }

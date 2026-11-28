@@ -1263,14 +1263,13 @@ struct SettingsView: View {
         // Keep preloaded library exercises; only delete user-defined
         let defs = try modelContext.fetch(FetchDescriptor<ExerciseDefinition>())
         defs.filter { $0.isUserDefined }.forEach { modelContext.delete($0) }
-
-        // Clear device-local picker preferences (saved bookmarks, custom equipment, hidden rows)
-        ExerciseCatalogPreferencesStore.shared.clearAll()
         let runs = try modelContext.fetch(FetchDescriptor<RunningSession>())
         runs.forEach { modelContext.delete($0) }
         let weights = try modelContext.fetch(FetchDescriptor<WeightEntry>())
         weights.forEach { modelContext.delete($0) }
         try modelContext.save()
+        // Clear device-local picker preferences only after the SwiftData purge commits.
+        try ExerciseCatalogPreferencesStore.shared.clearAll()
         WearableWorkoutInboxService.completeLocalDataPurge()
         if CoachPersistence.isLocal(modelContext) {
             try CoachDeletionService.removeAssetsAfterPurge()

@@ -306,6 +306,52 @@ enum WorkoutStatisticsRegressionChecks {
         try check(abs((coach1RM["deadlifts"] ?? 0) - 225.0) < 0.01,
                   "1-rep Coach log without ExerciseDefinition link attributes by normalized name")
 
+        // Mixed unspecified (nil) + explicit loadBasis is suppressed as ambiguous
+        let mixedNil = session("Mixed Nil Basis 1RM")
+        let nilBasisLog = log(mixedNil, reps: 5, weight: 100, completed: false)
+        nilBasisLog.exerciseName = "Bicep Curls"
+        nilBasisLog.loadBasis = nil
+        let explicitBasisLog = log(mixedNil, reps: 5, weight: 40, completed: false)
+        explicitBasisLog.exerciseName = "Bicep Curls"
+        explicitBasisLog.loadBasis = "perImplement"
+        let mixedNil1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: mixedNil),
+            targetUnit: "kg"
+        )
+        try check(mixedNil1RM["bicep curls"] == nil,
+                  "unspecified load basis mixed with explicit load basis suppresses ambiguous Est. 1RM")
+
+        // Manual Assisted Pull-Ups without explicit loadBasis is still excluded from Est. 1RM
+        let assistedNameSession = session("Assisted Name 1RM")
+        let assistedByName = log(assistedNameSession, reps: 8, weight: 80, completed: false)
+        assistedByName.exerciseName = "Assisted Pull-Ups"
+        assistedByName.loadBasis = nil
+        let assistedName1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: assistedNameSession),
+            targetUnit: "kg"
+        )
+        try check(assistedName1RM["assisted pull ups"] == nil,
+                  "manual assisted exercise is excluded from Est. 1RM even when loadBasis is nil")
+
+        // Unrealistic finite huge values (e.g. 1e20) are rejected before display formatting
+        let hugeE1RM = session("Huge 1RM")
+        let huge1RMLog = log(hugeE1RM, reps: 5, weight: 1e20, completed: false)
+        huge1RMLog.exerciseName = "Squats"
+        let hugeResult = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: hugeE1RM),
+            targetUnit: "kg"
+        )
+        try check(hugeResult["squats"] == nil,
+                  "out-of-range finite weights cannot produce overflow-trapping Est. 1RM values")
+
+        // Confirmed history sets agree with WorkoutStatistics (planned unchecked excluded, explicit actuals used)
+        let historyRows = WorkoutStatistics.confirmedHistorySets(
+            in: e1rmPlanned,
+            normalizedExerciseName: "barbell back squat"
+        )
+        try check(historyRows.count == 1 && historyRows.first?.summaryText == "5 reps @ 60.0 kg",
+                  "confirmed history sets use explicit planned actuals and omit unchecked or zero-actual targets")
+
         return count
     }
 }
