@@ -84,6 +84,11 @@ struct RunLogView: View {
     @State private var healthImportNeedsReview = false
     @State private var visibleRunCount: Int = 30
     @State private var hasInitializedRunPagination: Bool = false
+    @State private var hasLoadedInitialHistory: Bool = false
+    @State private var historyReloadTask: Task<Void, Never>? = nil
+    @State private var reconcilePlanTask: Task<Void, Never>? = nil
+    @State private var lastReconciledRunCount: Int = -1
+    @State private var lastStepsFetchAt: Date? = nil
     @State private var healthChangeDebounceTask: Task<Void, Never>? = nil
     @State private var quickViewSession: RunningSession? = nil
     @State private var historySearchText: String = ""
@@ -511,7 +516,7 @@ struct RunLogView: View {
                                 }
                             }
                         }
-                        .floatingTile()
+                        .floatingTile(showsShadow: false)
                         .onAppear {
                             prefetchLocationNames()
                         }
@@ -666,7 +671,10 @@ struct RunLogView: View {
                 
             }
             .onAppear {
-                reloadHistory()
+                if !hasLoadedInitialHistory {
+                    hasLoadedInitialHistory = true
+                    reloadHistory()
+                }
                 if !hasInitializedRunPagination {
                     hasInitializedRunPagination = true
                     visibleRunCount = min(runPageSize, totalRunCount)
@@ -680,9 +688,9 @@ struct RunLogView: View {
                     }
                     // Permissions are requested in the tracking/import flows
                     // that need them, rather than when browsing run history.
-                    fetchTodaySteps()
+                    fetchTodayStepsIfStale()
                     scheduleInitialHealthImportIfNeeded()
-                    reconcileAssistantPlanCompletions()
+                    scheduleAssistantPlanReconciliationIfNeeded()
                 }
             }
             .onChange(of: totalRunCount) { oldCount, newCount in
@@ -691,10 +699,10 @@ struct RunLogView: View {
                 } else {
                     visibleRunCount = min(visibleRunCount, newCount)
                 }
-                reconcileAssistantPlanCompletions()
+                scheduleAssistantPlanReconciliationIfNeeded()
             }
-            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in reloadHistory() }
-            .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reloadHistory() }
+            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in scheduleDebouncedHistoryReload() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in scheduleDebouncedHistoryReload() }
             .onChange(of: visibleRunCount) { reloadHistory() }
             .onChange(of: historySearchText) {
                 resetRunHistoryPagination()
@@ -711,6 +719,10 @@ struct RunLogView: View {
             .onDisappear {
                 healthChangeDebounceTask?.cancel()
                 healthChangeDebounceTask = nil
+                historyReloadTask?.cancel()
+                historyReloadTask = nil
+                reconcilePlanTask?.cancel()
+                reconcilePlanTask = nil
             }
             .sheet(item: $runTrackingRequest) { request in
                 NavigationStack {
@@ -975,12 +987,39 @@ struct RunLogView: View {
         return String(format: "%d:%02d/%@", mins, secs, unit)
     }
 
+    private func scheduleDebouncedHistoryReload() {
+        historyReloadTask?.cancel()
+        historyReloadTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            reloadHistory()
+        }
+    }
+
+    private func scheduleAssistantPlanReconciliationIfNeeded() {
+        guard totalRunCount != lastReconciledRunCount else { return }
+        reconcilePlanTask?.cancel()
+        reconcilePlanTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            lastReconciledRunCount = totalRunCount
+            reconcileAssistantPlanCompletions()
+        }
+    }
+
     private func reconcileAssistantPlanCompletions() {
         guard let activePlan = RunAssistantService.shared.activePlan(context: modelContext) else { return }
         RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, runs: runningSessions, context: modelContext)
     }
 
     // MARK: - Steps and Calories helpers
+    private func fetchTodayStepsIfStale() {
+        let now = Date()
+        if let last = lastStepsFetchAt, now.timeIntervalSince(last) < 60 { return }
+        lastStepsFetchAt = now
+        fetchTodaySteps()
+    }
+
     private func fetchTodaySteps() {
         Task { @MainActor in
             do {

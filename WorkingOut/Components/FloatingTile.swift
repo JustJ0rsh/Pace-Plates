@@ -8,9 +8,10 @@ struct FloatingTile: ViewModifier {
     var shadowRadius: CGFloat = 10
     var shadowY: CGFloat = 6
     var strokeOpacity: Double = 0.35
+    var showsShadow: Bool = true
 
     func body(content: Content) -> some View {
-        content
+        let base = content
             .padding()
             .background(AppTheme.secondaryBackgroundColor)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -18,13 +19,17 @@ struct FloatingTile: ViewModifier {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder((AppTheme.option == .light ? AppTheme.textColor : AppTheme.secondaryBackgroundColor).opacity(strokeOpacity))
             )
-            .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+        if showsShadow {
+            base.shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+        } else {
+            base
+        }
     }
 }
 
 // MARK: - View Helpers
 extension View {
-    func floatingTile(cornerRadius: CGFloat = 16) -> some View {
-        modifier(FloatingTile(cornerRadius: cornerRadius))
+    func floatingTile(cornerRadius: CGFloat = 16, showsShadow: Bool = true) -> some View {
+        modifier(FloatingTile(cornerRadius: cornerRadius, showsShadow: showsShadow))
     }
 }

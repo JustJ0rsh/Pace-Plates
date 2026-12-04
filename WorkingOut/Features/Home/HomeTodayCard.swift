@@ -11,14 +11,13 @@ struct HomeTodayCard: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: [SortDescriptor<RunningPlan>(\.updatedAt, order: .reverse)])
     private var runningPlans: [RunningPlan]
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)])
-    private var runningSessions: [RunningSession]
     @Query(sort: [SortDescriptor<TrainingPlan>(\.updatedAt, order: .reverse)])
     private var trainingPlans: [TrainingPlan]
     @Query private var workoutTemplates: [WorkoutTemplate]
     @Query private var runningPlanSessions: [RunningPlanSession]
 
     let workoutSessions: [WorkoutSession]
+    let runningSessions: [RunningSession]
     let weightEntries: [WeightEntry]
     let preferredWeightUnit: String
     let distanceUnit: String

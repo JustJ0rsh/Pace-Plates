@@ -33,8 +33,10 @@ struct AddExerciseView: View {
 
     @State private var preferences = ExerciseCatalogPreferencesStore.shared
     @State private var selectedTab: CatalogPickerTab = .catalog
+    @State private var pillTab: CatalogPickerTab = .catalog
     @State private var selectedEquipment: ExerciseEquipment? = nil
     @State private var searchText = ""
+    @State private var cachedCatalogItems: [PickerExerciseItem] = []
     @State private var estimated1RMByName: [String: Double] = [:]
     @State private var activeSection: String? = nil
     @State private var isCommittingSelection = false
@@ -77,7 +79,23 @@ struct AddExerciseView: View {
         return trimmed
     }
 
-    private var allUnfilteredItems: [PickerExerciseItem] {
+    private var catalogRebuildKey: Int {
+        var hasher = Hasher()
+        hasher.combine(exerciseDefinitions.count)
+        for def in exerciseDefinitions {
+            hasher.combine(def.persistentModelID)
+            hasher.combine(def.name)
+            hasher.combine(def.muscleGroup)
+            hasher.combine(def.isUserDefined)
+        }
+        for (key, value) in preferences.customEquipment.sorted(by: { $0.key < $1.key }) {
+            hasher.combine(key)
+            hasher.combine(value)
+        }
+        return hasher.finalize()
+    }
+
+    private func buildUnfilteredItems() -> [PickerExerciseItem] {
         var itemsByNormalizedName: [String: PickerExerciseItem] = [:]
 
         // Persisted ExerciseDefinition rows always win (preserving user-edited muscle groups and history links).
@@ -105,8 +123,6 @@ struct AddExerciseView: View {
                 muscleGroup: group,
                 equipmentOverride: override
             )
-            // Keep Saved state strictly aligned with the bookmark preference so custom exercises can be toggled cleanly.
-            let saved = preferences.isSaved(normalizedName: normalized)
 
             itemsByNormalizedName[normalized] = PickerExerciseItem(
                 id: "def-\(String(describing: def.persistentModelID))-\(normalized)",
@@ -117,7 +133,7 @@ struct AddExerciseView: View {
                 illustration: resolved.illustration,
                 definition: def,
                 isUserDefined: def.isUserDefined,
-                isSaved: saved
+                isSaved: false
             )
         }
 
@@ -125,7 +141,6 @@ struct AddExerciseView: View {
         for entry in ExerciseCatalogMetadata.onDemandCatalogEntries {
             guard itemsByNormalizedName[entry.normalizedName] == nil else { continue }
             let override = preferences.equipmentOverride(for: entry.normalizedName)
-            let saved = preferences.isSaved(normalizedName: entry.normalizedName)
             itemsByNormalizedName[entry.normalizedName] = PickerExerciseItem(
                 id: "catalog-\(entry.normalizedName)",
                 normalizedName: entry.normalizedName,
@@ -135,12 +150,16 @@ struct AddExerciseView: View {
                 illustration: entry.illustration,
                 definition: nil,
                 isUserDefined: false,
-                isSaved: saved
+                isSaved: false
             )
         }
 
         return itemsByNormalizedName.values
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var allUnfilteredItems: [PickerExerciseItem] {
+        cachedCatalogItems.isEmpty ? buildUnfilteredItems() : cachedCatalogItems
     }
 
     private var allDisplayItems: [PickerExerciseItem] {
@@ -154,7 +173,7 @@ struct AddExerciseView: View {
     private var filteredItems: [PickerExerciseItem] {
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return allDisplayItems.filter { item in
-            if selectedTab == .saved && !item.isSaved {
+            if selectedTab == .saved && !preferences.isSaved(normalizedName: item.normalizedName) {
                 return false
             }
             if let selectedEquipment, item.equipment != selectedEquipment {
@@ -221,7 +240,11 @@ struct AddExerciseView: View {
             if let current = activeSection, newGroups.contains(current) { return }
             activeSection = newGroups.first
         }
+        .onChange(of: catalogRebuildKey) { _, _ in
+            cachedCatalogItems = buildUnfilteredItems()
+        }
         .onAppear {
+            cachedCatalogItems = buildUnfilteredItems()
             if activeSection == nil {
                 activeSection = sortedMuscleGroups.first
             }
@@ -363,11 +386,13 @@ struct AddExerciseView: View {
     private var tabSegmentPill: some View {
         HStack(spacing: 2) {
             ForEach(CatalogPickerTab.allCases) { tab in
-                let isSelected = selectedTab == tab
+                let isSelected = pillTab == tab
                 Button {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        selectedTab = tab
+                    guard selectedTab != tab else { return }
+                    withAnimation(.snappy(duration: 0.2)) {
+                        pillTab = tab
                     }
+                    selectedTab = tab
                     Haptics.playImpact(.light)
                 } label: {
                     Text(tab.rawValue)
@@ -406,9 +431,7 @@ struct AddExerciseView: View {
                 ForEach(ExerciseEquipment.filterChips) { equipment in
                     let isSelected = selectedEquipment == equipment
                     Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            selectedEquipment = isSelected ? nil : equipment
-                        }
+                        selectedEquipment = isSelected ? nil : equipment
                         Haptics.playImpact(.light)
                     } label: {
                         Text(equipment.displayName)
@@ -706,8 +729,9 @@ struct AddExerciseView: View {
                 )
                 Button("Browse Catalog") {
                     withAnimation(.snappy(duration: 0.2)) {
-                        selectedTab = .catalog
+                        pillTab = .catalog
                     }
+                    selectedTab = .catalog
                 }
                 .buttonStyle(.borderedProminent)
             } else {

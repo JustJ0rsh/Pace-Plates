@@ -54,6 +54,9 @@ struct WeightLogView: View {
 
     private var filteredWeightEntries: [WeightEntry] {
         let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty && historyRange == .all {
+            return weightEntries
+        }
 
         return weightEntries.filter { entry in
             guard historyRange.contains(entry.date) else { return false }
@@ -228,7 +231,7 @@ struct WeightLogView: View {
                                 }
                             }
                         }
-                        .floatingTile()
+                        .floatingTile(showsShadow: false)
                     }
                 }
                 .padding(.horizontal, AppTheme.padding)

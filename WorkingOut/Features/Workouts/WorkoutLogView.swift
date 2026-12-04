@@ -54,6 +54,7 @@ struct WorkoutLogView: View {
     @State private var historySearchText: String = ""
     @State private var historyRange: HistoryRange = .all
     @State private var historyCategory: String? = nil
+    @State private var lastWearableSyncAt: Date? = nil
     
     // Dynamic chart domain
     private var last7DaysDomain: ClosedRange<Date> {
@@ -240,7 +241,7 @@ struct WorkoutLogView: View {
                                 }
                             }
                         }
-                        .floatingTile()
+                        .floatingTile(showsShadow: false)
                     }
                 }
                 .padding(.horizontal, AppTheme.padding)
@@ -248,6 +249,9 @@ struct WorkoutLogView: View {
         }
         .accessibilityIdentifier("workouts.ready")
         .task {
+            let now = Date()
+            if let last = lastWearableSyncAt, now.timeIntervalSince(last) < 60 { return }
+            lastWearableSyncAt = now
             await WearableWorkoutInboxService.sync(context: modelContext)
         }
         .onReceive(NotificationCenter.default.publisher(for: .healthKitWorkoutsDidChange)) { _ in
@@ -455,6 +459,9 @@ struct WorkoutLogView: View {
 
     private var filteredWorkoutSessions: [WorkoutSession] {
         let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty && historyRange == .all {
+            return workoutSessions
+        }
 
         return workoutSessions.filter { session in
             guard historyRange.contains(session.date) else { return false }

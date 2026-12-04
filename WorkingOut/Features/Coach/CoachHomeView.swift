@@ -66,7 +66,7 @@ struct CoachTodayView: View {
     @State private var backupActivity = CoachBackupStatusSection.Activity()
     @AppStorage(CoachBackupReminder.lastExportKey) private var lastExportStored: Double = 0
     @State private var planFromAnotherDevice = false
-    @State private var appearances = 0
+    @State private var lastBackupCheckAt: Date? = nil
     var compact = false
 
     /// Changes whenever Coach records may have been added here: a session's
@@ -88,13 +88,24 @@ struct CoachTodayView: View {
         }
         .sheet(item: $checkIn) { destination in CoachCheckInView(destination: destination) }
         .task(id: BackupRefreshKey(statuses: occurrences.map(\.status), checkInOpen: checkIn != nil, lastExport: lastExportStored)) {
-            refreshBackupActivity()
+            await refreshBackupActivityAsync()
         }
-        .onAppear { appearances += 1; refreshBackupActivity() }
     }
 
-    private func refreshBackupActivity() {
-        backupActivity = CoachBackupStatusSection.activity(modelContext, since: CoachBackupReminder.date(fromStored: lastExportStored))
+    private func refreshBackupActivityAsync() async {
+        guard !compact, CoachPersistence.isLocal(modelContext) else { return }
+        let container = modelContext.container
+        let since = CoachBackupReminder.date(fromStored: lastExportStored)
+        let computed = await Task.detached(priority: .utility) {
+            let backgroundContext = ModelContext(container)
+            backgroundContext.autosaveEnabled = false
+            return CoachBackupStatusSection.countActivity(in: backgroundContext, since: since)
+        }.value
+        guard !Task.isCancelled else { return }
+        if backupActivity != computed {
+            backupActivity = computed
+        }
+        lastBackupCheckAt = Date()
     }
 
     @ViewBuilder private var backupReminder: some View {
@@ -128,8 +139,8 @@ struct CoachTodayView: View {
                         }
                         Text(Date(), format: .dateTime.weekday(.wide).month().day()).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    // Rechecked on each appearance so a restored backup clears the notice.
-                    .task(id: "\(plan.currentRevisionID?.uuidString ?? "")-\(appearances)") {
+                    // Rechecked when revision or backup export changes so a restored backup clears the notice.
+                    .task(id: "\(plan.currentRevisionID?.uuidString ?? "")-\(lastExportStored)") {
                         planFromAnotherDevice = (try? CoachRepository(context: modelContext).isFromAnotherDevice(plan)) == true
                     }
                 }
