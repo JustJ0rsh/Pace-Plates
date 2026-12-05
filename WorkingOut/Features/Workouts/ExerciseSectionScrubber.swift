@@ -29,11 +29,14 @@ struct ExerciseSectionScrubber: View {
                 }
 
                 VStack(alignment: .trailing, spacing: tickSpacing) {
-                    ForEach(sections, id: \.self) { section in
-                        let isActive = (draggedSection ?? activeSection) == section
+                    let currentSection = draggedSection ?? activeSection
+                    let activeIndex = currentSection.flatMap { sections.firstIndex(of: $0) }
+                    ForEach(Array(sections.enumerated()), id: \.element) { index, section in
+                        let isActive = currentSection == section
+                        let isNeighbor = activeIndex.map { abs($0 - index) == 1 } ?? false
                         Capsule()
-                            .fill(isActive ? AppTheme.accentColor : AppTheme.secondaryTextColor.opacity(0.45))
-                            .frame(width: isActive ? 16 : 7, height: isActive ? 3 : 2)
+                            .fill(isActive ? AppTheme.accentColor : AppTheme.secondaryTextColor.opacity(isNeighbor ? 0.55 : 0.35))
+                            .frame(width: isActive ? 16 : (isNeighbor ? 9 : 7), height: isActive ? 3 : 2)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
                             .frame(width: 16, height: 3, alignment: .trailing)
                             .onGeometryChange(for: CGRect.self) { proxy in

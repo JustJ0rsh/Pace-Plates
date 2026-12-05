@@ -209,6 +209,9 @@ struct AddExerciseView: View {
         return ZStack {
             sheetBackground.ignoresSafeArea()
 
+            exerciseListContent(groups: groups, itemsByGroup: itemsByGroup)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 topHeaderBar
                     .padding(.horizontal, 16)
@@ -217,8 +220,19 @@ struct AddExerciseView: View {
 
                 equipmentFilterRow
                     .padding(.bottom, 10)
-
-                exerciseListContent(groups: groups, itemsByGroup: itemsByGroup)
+            }
+            .background {
+                // Soft progressive top fade so scrolled rows softly peek and refract behind the glass header & chips.
+                LinearGradient(
+                    colors: [
+                        topFadeColor.opacity(0.92),
+                        topFadeColor.opacity(0.70),
+                        topFadeColor.opacity(0.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .top)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -287,6 +301,10 @@ struct AddExerciseView: View {
 
     // MARK: - Surface Tokens
 
+    private var topFadeColor: Color {
+        AppTheme.option == .light ? AppTheme.backgroundColor : Color(white: 0.08)
+    }
+
     private var sheetBackground: some View {
         Group {
             if AppTheme.option == .light {
@@ -294,8 +312,8 @@ struct AddExerciseView: View {
             } else {
                 LinearGradient(
                     colors: [
-                        Color(white: 0.08),
-                        Color(white: 0.05)
+                        Color(white: 0.085),
+                        Color(white: 0.065)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -307,13 +325,13 @@ struct AddExerciseView: View {
     private var cardSurfaceColor: Color {
         AppTheme.option == .light
             ? AppTheme.secondaryBackgroundColor.opacity(0.92)
-            : Color.white.opacity(0.06)
+            : Color(white: 0.135)
     }
 
     private var cardBorderColor: Color {
         AppTheme.option == .light
-            ? Color.black.opacity(0.07)
-            : Color.white.opacity(0.08)
+            ? Color.black.opacity(0.06)
+            : Color.clear
     }
 
     // MARK: - Top Header Bar
@@ -422,45 +440,34 @@ struct AddExerciseView: View {
 
     private var equipmentFilterRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(ExerciseEquipment.filterChips) { equipment in
-                    let isSelected = selectedEquipment == equipment
-                    Button {
-                        selectedEquipment = isSelected ? nil : equipment
-                        Haptics.playImpact(.light)
-                    } label: {
-                        Text(equipment.displayName)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .foregroundStyle(isSelected ? .white : AppTheme.textColor.opacity(0.9))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background {
-                                Capsule()
-                                    .fill(
-                                        isSelected
-                                            ? AppTheme.accentColor
-                                            : (AppTheme.option == .light
-                                                ? AppTheme.secondaryBackgroundColor
-                                                : Color.white.opacity(0.09))
-                                    )
-                            }
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(
-                                        isSelected
-                                            ? AppTheme.accentColor.opacity(0.7)
-                                            : Color.white.opacity(AppTheme.option == .light ? 0.0 : 0.08),
-                                        lineWidth: 1
-                                    )
-                            }
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(ExerciseEquipment.filterChips) { equipment in
+                        let isSelected = selectedEquipment == equipment
+                        Button {
+                            selectedEquipment = isSelected ? nil : equipment
+                            Haptics.playImpact(.light)
+                        } label: {
+                            Text(equipment.displayName)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .foregroundStyle(isSelected ? .white : AppTheme.textColor.opacity(0.92))
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 8)
+                                .background {
+                                    if isSelected {
+                                        Capsule().fill(AppTheme.accentColor)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                        .accessibilityIdentifier("exercise_picker.equipment.\(equipment.rawValue.lowercased())")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(isSelected ? "Selected" : "Not selected")
-                    .accessibilityIdentifier("exercise_picker.equipment.\(equipment.rawValue.lowercased())")
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16)
         }
     }
 
@@ -565,9 +572,9 @@ struct AddExerciseView: View {
 
                     if index < items.count - 1 {
                         Divider()
-                            .overlay(Color.white.opacity(AppTheme.option == .light ? 0.0 : 0.06))
-                            .padding(.leading, 78)
-                            .padding(.trailing, 16)
+                            .overlay(Color.white.opacity(AppTheme.option == .light ? 0.0 : 0.04))
+                            .padding(.leading, 76)
+                            .padding(.trailing, 18)
                     }
                 }
             }
@@ -578,7 +585,7 @@ struct AddExerciseView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(cardBorderColor, lineWidth: 1)
+                    .strokeBorder(cardBorderColor, lineWidth: AppTheme.option == .light ? 1 : 0)
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
@@ -588,71 +595,60 @@ struct AddExerciseView: View {
         let est1RM = estimated1RMByName[item.normalizedName]
         let isBookmarked = preferences.isSaved(normalizedName: item.normalizedName)
 
-        return HStack(spacing: 14) {
-            Button {
-                selectItem(item)
-            } label: {
-                HStack(spacing: 14) {
-                    ExerciseThumbnailView(illustration: item.illustration, equipment: item.equipment, size: 52)
+        return Button {
+            selectItem(item)
+        } label: {
+            HStack(spacing: 14) {
+                ExerciseThumbnailView(illustration: item.illustration, equipment: item.equipment, size: 48)
 
-                    VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
                         Text(item.name)
-                            .font(.body.weight(.semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(AppTheme.textColor)
                             .multilineTextAlignment(.leading)
 
-                        Text(item.equipment.displayName)
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.secondaryTextColor)
-
-                        if let est1RM, est1RM.isFinite, est1RM > 0, est1RM <= WorkoutStatistics.maxDisplayableEstimate {
-                            oneRepMaxBadge(value: est1RM)
-                                .padding(.top, 2)
+                        if isBookmarked {
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AppTheme.accentColor)
+                                .accessibilityHidden(true)
                         }
                     }
 
-                    Spacer(minLength: 8)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isCommittingSelection)
-            .accessibilityAction(named: isBookmarked ? "Remove from Saved" : "Save Exercise") {
-                preferences.toggleSaved(normalizedName: item.normalizedName)
-            }
-            .accessibilityAction(named: "Recent History") {
-                historyExerciseName = item.name
-            }
-            .accessibilityAction(named: "Edit Category & Equipment") {
-                editingItem = item
-                editingMuscleGroup = item.muscleGroup
-                editingEquipment = item.equipment
-            }
-            .accessibilityAction(named: "Hide from Picker") {
-                preferences.setHidden(true, for: item.normalizedName)
-            }
+                    Text(item.equipment.displayName)
+                        .font(.system(size: 14))
+                        .foregroundStyle(AppTheme.secondaryTextColor)
 
-            Button {
-                Haptics.playImpact(.light)
-                preferences.toggleSaved(normalizedName: item.normalizedName)
-            } label: {
-                Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(
-                        isBookmarked
-                            ? AppTheme.accentColor
-                            : AppTheme.secondaryTextColor.opacity(0.45)
-                    )
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+                    if let est1RM, est1RM.isFinite, est1RM > 0, est1RM <= WorkoutStatistics.maxDisplayableEstimate {
+                        oneRepMaxBadge(value: est1RM)
+                            .padding(.top, 2)
+                    }
+                }
+
+                Spacer(minLength: 16)
             }
-            .buttonStyle(.plain)
-            // Exposed as a named accessibility action on the primary row button to avoid duplicate row buttons in VoiceOver.
-            .accessibilityHidden(true)
+            .padding(.leading, 14)
+            .padding(.trailing, 22) // Keep clear of the right-edge section scrubber
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 20) // Keep clear of the right-edge section scrubber
-        .padding(.vertical, 10)
+        .buttonStyle(.plain)
+        .disabled(isCommittingSelection)
+        .accessibilityAction(named: isBookmarked ? "Remove from Saved" : "Save Exercise") {
+            preferences.toggleSaved(normalizedName: item.normalizedName)
+        }
+        .accessibilityAction(named: "Recent History") {
+            historyExerciseName = item.name
+        }
+        .accessibilityAction(named: "Edit Category & Equipment") {
+            editingItem = item
+            editingMuscleGroup = item.muscleGroup
+            editingEquipment = item.equipment
+        }
+        .accessibilityAction(named: "Hide from Picker") {
+            preferences.setHidden(true, for: item.normalizedName)
+        }
         .contextMenu {
             Button {
                 preferences.toggleSaved(normalizedName: item.normalizedName)
@@ -698,15 +694,20 @@ struct AddExerciseView: View {
     private func oneRepMaxBadge(value: Double) -> some View {
         let unitLabel = UnitConverter.canonicalWeightUnit(preferredWeightUnit)
         let formattedValue = value.rounded().formatted(.number.precision(.fractionLength(0)))
-        return Text("Est. 1RM \(formattedValue) \(unitLabel)")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(AppTheme.accentColor)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(
-                Capsule()
-                    .fill(AppTheme.accentColor.opacity(0.18))
-            )
+        return (
+            Text("1RM ")
+                .foregroundStyle(AppTheme.accentColor.opacity(0.75))
+            + Text("\(formattedValue) \(unitLabel)")
+                .foregroundStyle(AppTheme.accentColor)
+        )
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(
+            Capsule()
+                .fill(AppTheme.accentColor.opacity(0.16))
+        )
+        .accessibilityLabel("Est. 1RM \(formattedValue) \(unitLabel)")
     }
 
     // MARK: - Empty States

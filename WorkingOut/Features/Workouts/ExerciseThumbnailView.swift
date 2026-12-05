@@ -77,21 +77,21 @@ private struct ExerciseArtwork {
 
     private static let darkFinishes = Dictionary(uniqueKeysWithValues: Finish.allCases.map { ($0, material($0, light: false)) })
     private static let lightFinishes = Dictionary(uniqueKeysWithValues: Finish.allCases.map { ($0, material($0, light: true)) })
-    private static let darkTile = shading([0.27, 0.20, 0.14].map(grey))
-    private static let lightTile = shading([0.98, 0.93, 0.86].map(grey))
+    private static let darkTile = shading([0.22, 0.19, 0.17].map(grey))
+    private static let lightTile = shading([0.98, 0.94, 0.89].map(grey))
 
     private static func material(_ finish: Finish, light: Bool) -> CGGradient {
         let tones: [CGFloat]
         switch finish {
-        case .skin: tones = light ? [0.83, 0.63, 0.44] : [0.96, 0.81, 0.53]
-        case .farSkin: tones = light ? [0.63, 0.48, 0.32] : [0.70, 0.57, 0.40]
-        case .jersey: tones = light ? [0.67, 0.45, 0.22] : [0.88, 0.67, 0.33]
-        case .shorts: tones = light ? [0.39, 0.24, 0.13] : [0.52, 0.33, 0.19]
-        case .shoe: tones = [0.82, 0.54, 0.26]
-        case .steel: tones = light ? [0.52, 0.37, 0.20] : [0.61, 0.42, 0.23]
-        case .pad: tones = light ? [0.40, 0.26, 0.16] : [0.48, 0.29, 0.18]
+        case .skin: tones = light ? [0.82, 0.62, 0.44] : [0.95, 0.84, 0.64]
+        case .farSkin: tones = light ? [0.62, 0.48, 0.32] : [0.72, 0.60, 0.46]
+        case .jersey: tones = light ? [0.65, 0.44, 0.24] : [0.94, 0.82, 0.56]
+        case .shorts: tones = light ? [0.38, 0.24, 0.14] : [0.46, 0.34, 0.24]
+        case .shoe: tones = [0.85, 0.62, 0.36]
+        case .steel: tones = light ? [0.52, 0.37, 0.20] : [0.54, 0.40, 0.26]
+        case .pad: tones = light ? [0.40, 0.26, 0.16] : [0.44, 0.31, 0.21]
         case .weight:
-            return shading([grey(1).copy(alpha: 0.38)!, grey(1).copy(alpha: 0)!, grey(0).copy(alpha: 0.44)!])
+            return shading([grey(1).copy(alpha: 0.34)!, grey(1).copy(alpha: 0)!, grey(0).copy(alpha: 0.36)!])
         }
         return shading(tones.map(grey))
     }
