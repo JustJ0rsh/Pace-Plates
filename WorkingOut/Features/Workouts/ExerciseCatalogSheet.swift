@@ -292,13 +292,8 @@ struct ExerciseCatalogSheet: View {
         selectedEquipment != nil || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var hasSavedAnyBuiltIn: Bool {
-        let userDefinedKeys = Set(allUnfilteredItems.filter(\.isUserDefined).map(\.normalizedName))
-        return preferences.savedNames.contains { !userDefinedKeys.contains($0) }
-    }
-
     private var showsSaveHint: Bool {
-        selectedTab == .catalog && !saveHintDismissed && !hasSavedAnyBuiltIn && !hasActiveFilters
+        selectedTab == .catalog && !saveHintDismissed && !hasActiveFilters
     }
 
     private var estimateTaskKey: String {
@@ -713,9 +708,9 @@ struct ExerciseCatalogSheet: View {
                 }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(AppTheme.secondaryTextColor)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 34, height: 34)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -799,7 +794,6 @@ struct ExerciseCatalogSheet: View {
             Spacer(minLength: 0)
 
             Button {
-                saveHintDismissed = true
                 showingFormPreviewIntro = false
             } label: {
                 Text("Got It")
@@ -847,11 +841,6 @@ struct ExerciseCatalogSheet: View {
         .padding(18)
         .frame(width: 252)
         .background(sheetBackground)
-        .onAppear {
-            if !saveHintDismissed {
-                saveHintDismissed = true
-            }
-        }
     }
 
     private func formPreviewSheet(for item: PickerExerciseItem) -> some View {
