@@ -494,8 +494,10 @@ struct ExerciseCatalogSheet: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(AppTheme.textColor)
                 .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .contentShape(Circle())
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Close")
         .accessibilityIdentifier("exercise_picker.close")
@@ -1000,8 +1002,10 @@ struct ExerciseCatalogSheet: View {
                 .background {
                     if isMultiSelect { Circle().fill(AppTheme.accentColor) }
                 }
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .contentShape(Circle())
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(isMultiSelect ? "Done Selecting Multiple" : "Select Multiple")
         .accessibilityIdentifier("exercise_picker.multi_select")
@@ -1662,11 +1666,14 @@ struct ExerciseCatalogSheet: View {
                 definition = resolution.definition
             }
             let name = definition?.name ?? item.name
+            let resolvedMuscleGroup = definition.map {
+                ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: $0.muscleGroup)
+            } ?? item.muscleGroup
             selections.append(ExerciseCatalogSelection(
                 definitionID: definition?.id,
                 name: name,
                 normalizedName: ExerciseCatalogMetadata.normalize(name),
-                muscleGroup: item.muscleGroup,
+                muscleGroup: resolvedMuscleGroup,
                 equipment: item.equipment,
                 illustration: item.illustration,
                 isUserDefined: definition?.isUserDefined ?? item.isUserDefined
@@ -1710,6 +1717,7 @@ struct ExerciseCatalogSheet: View {
         let categoryChanged = editingMuscleGroup != item.muscleGroup
 
         var finalNormalizedName = item.normalizedName
+        var materializedDefinition: ExerciseDefinition? = item.definition
 
         if let exercise = item.definition {
             let previousGroup = exercise.muscleGroup
@@ -1761,6 +1769,7 @@ struct ExerciseCatalogSheet: View {
                 }
                 return
             }
+            materializedDefinition = resolution.definition
         }
 
         // Only write an equipment tag when the user actually changed it, so opening and saving
@@ -1768,18 +1777,44 @@ struct ExerciseCatalogSheet: View {
         if editingEquipment != item.equipment {
             preferences.setEquipmentOverride(editingEquipment, for: finalNormalizedName)
         }
-        refreshPickedItem(item, newNormalizedName: finalNormalizedName)
+        refreshPickedItem(item, newNormalizedName: finalNormalizedName, updatedDefinition: materializedDefinition)
         editingItem = nil
     }
 
     /// Rebuilds the catalog rows and swaps a queued multi-select entry for its refreshed row in
     /// place, so an "Add (n)" batch keeps its order and commits the edited name/group/equipment.
-    private func refreshPickedItem(_ item: PickerExerciseItem, newNormalizedName: String) {
+    private func refreshPickedItem(
+        _ item: PickerExerciseItem,
+        newNormalizedName: String,
+        updatedDefinition: ExerciseDefinition?
+    ) {
         cachedCatalogItems = buildUnfilteredItems()
         guard let index = pickedItems.firstIndex(where: { picked in
             if let id = item.definition?.id, picked.definition?.id == id { return true }
             return picked.normalizedName == item.normalizedName
         }) else { return }
+        if let updatedDefinition {
+            let name = updatedDefinition.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = ExerciseCatalogMetadata.normalize(name)
+            let group = ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: updatedDefinition.muscleGroup)
+            let resolved = ExerciseCatalogMetadata.resolve(
+                name: name,
+                muscleGroup: group,
+                equipmentOverride: preferences.equipmentOverride(for: normalized)
+            )
+            pickedItems[index] = PickerExerciseItem(
+                id: "def-\(String(describing: updatedDefinition.persistentModelID))-\(normalized)",
+                normalizedName: normalized,
+                name: name,
+                muscleGroup: group,
+                equipment: resolved.equipment,
+                illustration: resolved.illustration,
+                definition: updatedDefinition,
+                isUserDefined: updatedDefinition.isUserDefined,
+                searchKeys: ExerciseCatalogMetadata.searchKeys(forName: name)
+            )
+            return
+        }
         let refreshed = item.definition.flatMap { def in cachedCatalogItems.first { $0.definition?.id == def.id } }
             ?? cachedCatalogItems.first { $0.normalizedName == newNormalizedName }
         guard let refreshed else { return }

@@ -528,12 +528,17 @@ private struct CoachMovementChoiceEditor: View {
             TextField("Movement name", text: $choice.name)
             TextField("Equipment (comma separated)", text: $equipment)
                 .onChange(of: equipment) { _, value in choice.equipment = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-            Picker("Catalog identity", selection: $choice.catalogExerciseId) {
+            Picker("Catalog identity", selection: Binding(
+                get: { choice.catalogExerciseId },
+                set: { id in
+                    choice.catalogExerciseId = id
+                    if let entry = catalog.first(where: { $0.id.uuidString == id }) {
+                        choice.name = entry.name
+                    }
+                }
+            )) {
                 Text("Custom / unresolved").tag(Optional<String>.none)
                 ForEach(catalog) { Text($0.name).tag(Optional($0.id.uuidString)) }
-            }
-            .onChange(of: choice.catalogExerciseId) { _, id in
-                if let entry = catalog.first(where: { $0.id.uuidString == id }) { choice.name = entry.name }
             }
             Text("Authored movement key: \(choice.key)").font(.caption.monospaced())
             Text("The same key must retain a compatible name, equipment, and catalog identity throughout the program.").font(.caption).foregroundStyle(.secondary)
