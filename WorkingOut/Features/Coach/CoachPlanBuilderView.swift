@@ -246,6 +246,7 @@ struct CoachStrengthTemplateEditor: View {
     @Query(sort: \ExerciseDefinition.name) private var exercises: [ExerciseDefinition]
     @State private var selectedExercise: UUID?
     @State private var customName = ""
+    @State private var showingCatalog = false
     var body: some View {
         Form {
             TextField("Title", text: $value.title)
@@ -258,6 +259,10 @@ struct CoachStrengthTemplateEditor: View {
                 .onMove { value.exercises.move(fromOffsets: $0, toOffset: $1) }
             }
             Section("Add from your exercise library") {
+                Button { showingCatalog = true } label: {
+                    Label("Browse Exercise Catalog", systemImage: "square.grid.2x2")
+                }
+                .accessibilityIdentifier("coach.strength.browse_catalog")
                 Picker("Exercise", selection: $selectedExercise) {
                     Text("Choose exercise").tag(Optional<UUID>.none)
                     ForEach(exercises) { Text($0.name).tag(Optional($0.id)) }
@@ -273,6 +278,20 @@ struct CoachStrengthTemplateEditor: View {
                 Button("Add Custom Exercise") { add(.init(key: UUID().uuidString, name: customName)); customName = "" }.disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.scrollDismissesKeyboard(.interactively).toolbar { EditButton() }
+            .sheet(isPresented: $showingCatalog) {
+                ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
+                    for selection in selections {
+                        guard let choice = CoachCatalogChoice.choice(for: selection) else {
+                            return .failed("Couldn't link \"\(selection.name)\" to your exercise library. Nothing was added.")
+                        }
+                        // Reuse an identical key already in this session so key/name/equipment stay consistent.
+                        add(value.exercises.first { $0.exercise.key == choice.key }?.exercise ?? choice)
+                    }
+                    return .committed
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+            }
     }
     private func add(_ choice: CoachExerciseChoice) {
         value.exercises.append(.init(exercise: choice, prescriptionBasis: .total, loadBasis: .totalExternal,
@@ -474,12 +493,27 @@ private struct CoachSegmentIntensityEditor: View {
     private func removeEmptyIntensity() { if intensity?.rpe == nil && intensity?.pace == nil && intensity?.cue == nil { intensity = nil } }
 }
 
+/// Maps a pure-value catalog pick to the Coach authored-movement shape. Uses the same key and
+/// catalog identity convention as "Add from your exercise library" (the definition UUID string).
+enum CoachCatalogChoice {
+    static func choice(for selection: ExerciseCatalogSelection) -> CoachExerciseChoice? {
+        guard let id = selection.definitionID?.uuidString else { return nil }
+        return CoachExerciseChoice(key: id, name: selection.name,
+                                   equipment: [selection.equipment.rawValue], catalogExerciseId: id)
+    }
+}
+
 private struct CoachMovementChoiceEditor: View {
     @Binding var choice: CoachExerciseChoice
     @Query(sort: \ExerciseDefinition.name) private var catalog: [ExerciseDefinition]
     @State private var equipment = ""
+    @State private var showingCatalog = false
     var body: some View {
         Form {
+            Button { showingCatalog = true } label: {
+                Label("Choose from Exercise Catalog", systemImage: "square.grid.2x2")
+            }
+            .accessibilityIdentifier("coach.movement.browse_catalog")
             TextField("Movement name", text: $choice.name)
             TextField("Equipment (comma separated)", text: $equipment)
                 .onChange(of: equipment) { _, value in choice.equipment = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
@@ -495,6 +529,21 @@ private struct CoachMovementChoiceEditor: View {
             Button("Use a New Movement Identity") { choice.key = UUID().uuidString }
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Movement Choice")
             .onAppear { equipment = choice.equipment.joined(separator: ", ") }
+            .sheet(isPresented: $showingCatalog) {
+                ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
+                    guard let selection = selections.first, let picked = CoachCatalogChoice.choice(for: selection) else {
+                        return .failed("Couldn't link this exercise to your exercise library. Nothing was changed.")
+                    }
+                    // The authored key is kept; "Use a New Movement Identity" remains the explicit way to change it.
+                    choice.name = picked.name
+                    choice.catalogExerciseId = picked.catalogExerciseId
+                    choice.equipment = picked.equipment
+                    equipment = picked.equipment.joined(separator: ", ")
+                    return .committed
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+            }
     }
 }
 

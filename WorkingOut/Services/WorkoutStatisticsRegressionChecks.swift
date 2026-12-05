@@ -352,7 +352,117 @@ enum WorkoutStatisticsRegressionChecks {
         try check(historyRows.count == 1 && historyRows.first?.summaryText == "5 reps @ 60.0 kg",
                   "confirmed history sets use explicit planned actuals and omit unchecked or zero-actual targets")
 
+        // MARK: - @MainActor vs nonisolated background parity across every fixture above
+        try context.save()
+        let liveSessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+        try check(liveSessions.count >= 20, "parity covers every persisted statistics fixture")
+        for fixture in liveSessions {
+            let mainPrints = WorkoutStatistics.mainActorMeasurementFingerprints(in: fixture)
+            let backgroundPrints = WorkoutStatistics.backgroundMeasurementFingerprints(in: fixture)
+            try check(mainPrints == backgroundPrints,
+                      "MainActor and nonisolated measurements agree for \(fixture.title)")
+            try check(Self.strengthProjection(mainPrints, logs: fixture.exerciseLogs ?? [])
+                        == Self.strengthProjection(WorkoutStatistics.confirmedStrengthSets(in: fixture)),
+                      "nonisolated confirmed strength sets match MainActor measurements for \(fixture.title)")
+        }
+
+        // Same store read on the MainActor and on a detached background context (as the picker does).
+        let mainReader = ModelContext(container)
+        mainReader.autosaveEnabled = false
+        let mainSnapshot = Self.paritySnapshot(sessions: try mainReader.fetch(FetchDescriptor<WorkoutSession>()))
+        let mainActorFingerprints = Dictionary(uniqueKeysWithValues: try mainReader.fetch(FetchDescriptor<WorkoutSession>()).map {
+            ($0.id, WorkoutStatistics.mainActorMeasurementFingerprints(in: $0))
+        })
+        let backgroundBox = ParityResultBox()
+        let finished = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            let backgroundContext = ModelContext(container)
+            backgroundContext.autosaveEnabled = false
+            let sessions = (try? backgroundContext.fetch(FetchDescriptor<WorkoutSession>())) ?? []
+            backgroundBox.store(Self.paritySnapshot(sessions: sessions))
+            finished.signal()
+        }
+        finished.wait()
+        let backgroundSnapshot = backgroundBox.value
+        try check(backgroundSnapshot != nil && backgroundSnapshot?.fingerprints.count == mainSnapshot.fingerprints.count,
+                  "background context reads every fixture session")
+        try check(backgroundSnapshot?.fingerprints == mainSnapshot.fingerprints,
+                  "background-context measurements equal MainActor-context measurements")
+        try check(backgroundSnapshot?.fingerprints == mainActorFingerprints,
+                  "background measurements equal the @MainActor confirmedLogs projection")
+        try check(backgroundSnapshot?.strengthSets == mainSnapshot.strengthSets,
+                  "background confirmed strength sets equal MainActor-context strength sets")
+        for unit in ["kg", "lbs"] {
+            try check(backgroundSnapshot?.oneRepMax[unit] == mainSnapshot.oneRepMax[unit],
+                      "background Est. 1RM equals MainActor Est. 1RM in \(unit)")
+        }
+
         return count
+    }
+
+    // MARK: - Parity helpers
+
+    private struct StrengthKey: Hashable, Sendable {
+        let name: String
+        let reps: Int
+        let weightBits: UInt64
+        let unit: String
+    }
+
+    private struct ParitySnapshot: Equatable, Sendable {
+        var fingerprints: [UUID: [String]]
+        var strengthSets: [UUID: [StrengthKey: Int]]
+        var oneRepMax: [String: [String: Double]]
+    }
+
+    private final class ParityResultBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: ParitySnapshot?
+        func store(_ snapshot: ParitySnapshot) { lock.lock(); stored = snapshot; lock.unlock() }
+        var value: ParitySnapshot? { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    nonisolated private static func paritySnapshot(sessions: [WorkoutSession]) -> ParitySnapshot {
+        var fingerprints: [UUID: [String]] = [:]
+        var strengthSets: [UUID: [StrengthKey: Int]] = [:]
+        var allSets: [WorkoutStatistics.ConfirmedStrengthSet] = []
+        for session in sessions {
+            fingerprints[session.id] = WorkoutStatistics.backgroundMeasurementFingerprints(in: session)
+            let sets = WorkoutStatistics.confirmedStrengthSets(in: session)
+            strengthSets[session.id] = strengthProjection(sets)
+            allSets.append(contentsOf: sets)
+        }
+        var oneRepMax: [String: [String: Double]] = [:]
+        for unit in ["kg", "lbs"] {
+            oneRepMax[unit] = WorkoutStatistics.estimatedOneRepMaxByExercise(from: allSets, targetUnit: unit)
+        }
+        return ParitySnapshot(fingerprints: fingerprints, strengthSets: strengthSets, oneRepMax: oneRepMax)
+    }
+
+    nonisolated private static func strengthProjection(_ sets: [WorkoutStatistics.ConfirmedStrengthSet]) -> [StrengthKey: Int] {
+        var result: [StrengthKey: Int] = [:]
+        for set in sets {
+            result[StrengthKey(name: set.normalizedExerciseName, reps: set.reps,
+                               weightBits: set.weight.bitPattern, unit: set.weightUnit), default: 0] += 1
+        }
+        return result
+    }
+
+    /// The strength sets the MainActor measurement implies: positive reps, finite positive weight, a name.
+    private static func strengthProjection(_ fingerprints: [String], logs: [ExerciseLog]) -> [StrengthKey: Int] {
+        let logsByID = Dictionary(logs.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
+        var result: [StrengthKey: Int] = [:]
+        for print in fingerprints {
+            let parts = print.split(separator: "|").map(String.init)
+            guard parts.count == 4, parts[1] == "strength", let reps = Int(parts[2]),
+                  let bits = UInt64(parts[3]), let log = logsByID[parts[0]] else { continue }
+            let weight = Double(bitPattern: bits)
+            guard reps > 0, weight.isFinite, weight > 0 else { continue }
+            let name = WorkoutStatistics.normalizeExerciseName(log.exerciseDefinition?.name ?? log.exerciseName ?? "")
+            guard !name.isEmpty else { continue }
+            result[StrengthKey(name: name, reps: reps, weightBits: bits, unit: log.weightUnit), default: 0] += 1
+        }
+        return result
     }
 }
 #endif

@@ -334,6 +334,10 @@ enum ExerciseCatalogMetadata {
             let equipment = equipmentOverride ?? alias.equipment
             return (equipment, alias.illustration)
         }
+        // Plural / shorthand / alias-equivalent names ("DB Row", "Front Squat") share the entry's art.
+        if let entry = catalogEntry(matching: name) {
+            return (equipmentOverride ?? entry.equipment, entry.illustration)
+        }
 
         let inferredEquipment = equipmentOverride ?? inferEquipment(fromNormalized: key, muscleGroup: muscleGroup)
         let inferredIllustration = inferIllustration(fromNormalized: key, equipment: inferredEquipment, muscleGroup: muscleGroup)
@@ -376,17 +380,28 @@ enum ExerciseCatalogMetadata {
         if key.contains("leg press") { return .legPress }
         if key.contains("lunge") || key.contains("step up") { return .lunge }
         if key.contains("calf") { return .calfRaise }
+        // Hanging / lying leg & knee raises are core flexion, never a shoulder raise.
+        if key.contains("leg raise") || key.contains("knee raise") || key.contains("hanging raise") { return .crunch }
         if key.contains("glute bridge") { return .gluteBridge }
         if key.contains("hip thrust") { return .hipThrust }
         if key.contains("decline") && key.contains("press") { return .declinePress }
         if key.contains("incline") && key.contains("press") { return .inclinePress }
         if key.contains("bench") || key.contains("chest press") { return .benchPress }
+        // Rear-delt / reverse fly before the generic chest fly so it never renders as a pec fly.
+        if key.contains("reverse fly") || key.contains("rear delt") || key.contains("reverse flye") { return .reverseFly }
         if key.contains("fly") { return .chestFly }
         if key.contains("push up") { return .pushUp }
         if key.contains("pull up") || key.contains("chin up") { return .pullUp }
         if key.contains("pulldown") { return .latPulldown }
-        if key.contains("row") { return .row }
+        if key.contains("face pull") { return .facePull }
+        if key.contains("upright row") { return .uprightRow }
+        if key.contains("rowing") || key.contains("rower") { return .cardioRow }
+        // Word-boundary row match so "throw", "arrow", "narrow" never map to a row.
+        if containsWord(key, anyOf: ["row", "rows"]) { return .row }
         if key.contains("shoulder press") || key.contains("overhead press") || key.contains("military press") { return .shoulderPress }
+        // Hanging / lying leg & knee raises are core flexion, not shoulder raises.
+        if key.contains("front raise") { return .frontRaise }
+        if key.contains("calf raise") { return .calfRaise }
         if key.contains("raise") { return .lateralRaise }
         if key.contains("shrug") || key.contains("carry") { return .shrug }
         if key.contains("pushdown") { return .tricepPushdown }
@@ -408,5 +423,254 @@ enum ExerciseCatalogMetadata {
         case .bodyweight: return .genericBodyweight
         case .other: return .genericOther
         }
+    }
+
+    /// True when `key` (already normalized: lowercase, single-spaced) contains any of `words` as whole words.
+    static func containsWord(_ key: String, anyOf words: [String]) -> Bool {
+        let tokens = Set(key.split(separator: " ").map(String.init))
+        return words.contains { tokens.contains($0) }
+    }
+
+    // MARK: - Canonical aliases & near-duplicate detection (pure, read-only)
+
+    /// Token expansions applied before singularization (shorthand and glued compound words).
+    private static let tokenExpansions: [String: String] = [
+        "db": "dumbbell", "dbs": "dumbbell", "bb": "barbell", "kb": "kettlebell", "kbs": "kettlebell",
+        "pullup": "pull up", "pullups": "pull up", "pushup": "push up", "pushups": "push up",
+        "chinup": "chin up", "chinups": "chin up", "situp": "sit up", "situps": "sit up",
+        "stepup": "step up", "stepups": "step up", "skullcrusher": "skull crusher", "skullcrushers": "skull crusher",
+        "flye": "fly", "flyes": "fly", "flies": "fly", "triceps": "tricep", "biceps": "bicep",
+        "deadlifts": "deadlift", "hyperextension": "hyperextension"
+    ]
+
+    /// Singularizes one token conservatively ("presses" → "press", "crunches" → "crunch", "rows" → "row").
+    private static func singularize(_ token: String) -> String {
+        if token.count <= 2 { return token }
+        for suffix in ["sses", "ches", "shes", "xes"] where token.hasSuffix(suffix) {
+            return String(token.dropLast(2))
+        }
+        if token.hasSuffix("ies"), token.count > 4 { return String(token.dropLast(3)) + "y" }
+        if token.hasSuffix("ss") || token.hasSuffix("us") { return token }
+        if token.hasSuffix("s") { return String(token.dropLast()) }
+        return token
+    }
+
+    /// Canonical comparison key: normalized, shorthand expanded (`db`/`bb`/`kb`), glued words split
+    /// (`pullup`), possessive `s` dropped, and every token singularized. Never persisted.
+    static func canonicalKey(_ name: String) -> String {
+        let normalized = normalize(name)
+        guard !normalized.isEmpty else { return "" }
+        var tokens: [String] = []
+        for raw in normalized.split(separator: " ").map(String.init) {
+            if raw == "s" { continue } // "farmer's" → "farmer s"
+            let expanded = tokenExpansions[raw] ?? raw
+            for part in expanded.split(separator: " ").map(String.init) {
+                tokens.append(singularize(part))
+            }
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    /// Common gym shorthand and alternate names mapped to the existing catalog entry name.
+    /// Keys are canonical keys; targets must be names present in `entries`.
+    private static let aliasToEntryName: [String: String] = [
+        "rdl": "Romanian Deadlifts",
+        "romanian deadlift rdl": "Romanian Deadlifts",
+        "barbell rdl": "Romanian Deadlifts",
+        "ohp": "Military Press",
+        "overhead press": "Military Press",
+        "barbell overhead press": "Military Press",
+        "standing barbell press": "Military Press",
+        "back squat": "Squats",
+        "barbell squat": "Squats",
+        "barbell back squat": "Squats",
+        "barbell front squat": "Front Squats",
+        "bench": "Bench Press",
+        "flat bench": "Bench Press",
+        "flat bench press": "Bench Press",
+        "barbell bench press": "Bench Press",
+        "barbell bench": "Bench Press",
+        "incline bench": "Incline Bench Press",
+        "decline bench": "Decline Bench Press",
+        "dumbbell bench press": "Dumbbell Press",
+        "dumbbell bench": "Dumbbell Press",
+        "dumbbell chest press": "Dumbbell Press",
+        "dumbbell row": "Dumbbell Rows",
+        "one arm dumbbell row": "Dumbbell Rows",
+        "single arm dumbbell row": "Dumbbell Rows",
+        "barbell row": "Barbell Rows",
+        "bent over barbell row": "Bent Over Rows",
+        "lat pulldown": "Lat Pulldowns",
+        "pulldown": "Lat Pulldowns",
+        "pull up": "Pull-Ups",
+        "push up": "Push-Ups",
+        "dip": "Dips",
+        "tricep pushdown": "Tricep Pushdowns",
+        "rope pushdown": "Tricep Pushdowns (Cable)",
+        "skull crusher": "Skull Crushers",
+        "hamstring curl": "Leg Curls",
+        "seated leg curl": "Leg Curls",
+        "lying leg curl": "Leg Curls",
+        "quad extension": "Leg Extensions",
+        "hip adductor": "Hip Adduction",
+        "adductor machine": "Hip Adduction",
+        "hip abductor": "Hip Abduction",
+        "abductor machine": "Hip Abduction",
+        "standing calf raise": "Calf Raises",
+        "barbell hip thrust": "Hip Thrusts",
+        "farmer walk": "Farmer's Carry",
+        "farmer carry": "Farmer's Carry",
+        "back extension": "Hyperextensions",
+        "hyperextension": "Hyperextensions",
+        "rear delt fly": "Rear Delt Flyes",
+        "reverse fly": "Reverse Flyes",
+        "dumbbell lateral raise": "Lateral Raises",
+        "side raise": "Lateral Raises",
+        "dumbbell front raise": "Front Raises",
+        "kettlebell swing": "Kettlebell Swing",
+        "hanging leg raise": "Leg Raises",
+        "hanging knee raise": "Knee Raises",
+        "dumbbell shoulder press": "Dumbbell Shoulder Press",
+        "seated dumbbell press": "Dumbbell Shoulder Press",
+        "dumbbell curl": "Dumbbell Bicep Curls",
+        "barbell curl": "Bicep Curls",
+        "cable curl": "Cable Bicep Curls",
+        "treadmill": "Running",
+        "bike": "Stationary Bike",
+        "rower": "Rowing",
+        "erg": "Rowing",
+        "jump roping": "Jump Rope"
+    ]
+
+    private static let entriesByCanonicalKey: [String: CatalogExerciseEntry] = {
+        var map: [String: CatalogExerciseEntry] = [:]
+        for entry in entries {
+            let key = canonicalKey(entry.name)
+            if map[key] == nil { map[key] = entry }
+        }
+        return map
+    }()
+
+    private static let entryByName: [String: CatalogExerciseEntry] = {
+        var map: [String: CatalogExerciseEntry] = [:]
+        for entry in entries where map[entry.name] == nil { map[entry.name] = entry }
+        return map
+    }()
+
+    /// Canonical alias search terms per catalog entry (normalized name keyed), used by picker search.
+    static let searchAliasesByNormalizedName: [String: [String]] = {
+        var map: [String: [String]] = [:]
+        for (alias, target) in aliasToEntryName {
+            guard let entry = entryByName[target] else { continue }
+            map[entry.normalizedName, default: []].append(alias)
+        }
+        return map.mapValues { $0.sorted() }
+    }()
+
+    /// Bundled catalog entry that `name` refers to: exact normalized match first, then the
+    /// plural/shorthand-insensitive canonical key, then a known alias. Pure lookup; never writes.
+    static func catalogEntry(matching name: String) -> CatalogExerciseEntry? {
+        let normalized = normalize(name)
+        guard !normalized.isEmpty else { return nil }
+        if let exact = byNormalizedName[normalized] { return exact }
+        let canonical = canonicalKey(name)
+        if let byCanonical = entriesByCanonicalKey[canonical] { return byCanonical }
+        if let target = aliasToEntryName[canonical], let entry = entryByName[target] { return entry }
+        return nil
+    }
+
+    /// Precomputed search keys for an exercise: its normalized name, its canonical key, and the
+    /// canonical aliases of the catalog entry it resolves to. Compute once per row, not per keystroke.
+    static func searchKeys(forName name: String) -> [String] {
+        let normalizedName = normalize(name)
+        var keys = [normalizedName]
+        keys.append(canonicalKey(name)) // index 1 is always the canonical key
+        let entryKey = catalogEntry(matching: name)?.normalizedName ?? normalizedName
+        keys.append(contentsOf: searchAliasesByNormalizedName[entryKey] ?? [])
+        return keys
+    }
+
+    /// Matches a search query against precomputed `searchKeys(forName:)`. The normalized query must
+    /// be a substring of the name keys; canonical query forms ("pullup" → "pull up", "db row" →
+    /// "dumbbell row", plurals) also match, and alias keys ("rdl", "ohp") match by prefix.
+    static func searchMatches(normalizedQuery: String, canonicalQuery: String, keys: [String]) -> Bool {
+        guard !normalizedQuery.isEmpty else { return true }
+        guard let normalizedName = keys.first else { return false }
+        if normalizedName.contains(normalizedQuery) { return true }
+        guard !canonicalQuery.isEmpty else { return false }
+        if keys.count > 1, keys[1].contains(canonicalQuery) { return true }
+        return keys.dropFirst(2).contains { $0.hasPrefix(canonicalQuery) }
+    }
+
+    static func searchMatches(query: String, name: String) -> Bool {
+        searchMatches(normalizedQuery: normalize(query), canonicalQuery: canonicalKey(query), keys: searchKeys(forName: name))
+    }
+
+    /// Existing names that `candidate` is a near-duplicate of: same canonical key (ignoring plurals,
+    /// `db`/`bb`/`kb` shorthand and punctuation) or the same resolved catalog entry/alias.
+    /// Returned in the order provided. Pure; callers decide what to do with the result.
+    static func nearDuplicates(of candidate: String, among existingNames: [String]) -> [String] {
+        let canonical = canonicalKey(candidate)
+        guard !canonical.isEmpty else { return [] }
+        let candidateEntry = catalogEntry(matching: candidate)?.normalizedName
+        return existingNames.filter { existing in
+            if canonicalKey(existing) == canonical { return true }
+            if let candidateEntry, catalogEntry(matching: existing)?.normalizedName == candidateEntry { return true }
+            return false
+        }
+    }
+
+    /// Bodyweight movements whose new sets are prefilled with the user's latest body weight.
+    /// Assistance movements never qualify (their entered weight is a counterweight).
+    static func usesBodyweightPrefill(name: String) -> Bool {
+        let lower = name.lowercased()
+        if lower.contains("assisted") { return false }
+        let keywords = ["push-up", "push ups", "push-ups", "pull-up", "pull ups", "pull-ups", "chin-up", "chin ups",
+                        "dips", "plank", "bodyweight", "sit-up", "crunch", "burpee", "mountain climber", "pushups", "pullups"]
+        if keywords.contains(where: { lower.contains($0) }) { return true }
+        let direct: Set<String> = ["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"]
+        return direct.contains(name)
+    }
+
+    // MARK: - Launch-time synonym merges (read-only mirror)
+
+    /// Read-only mirror of the exact-name merges performed at launch by
+    /// `PersistenceController.unifySynonymousExerciseDefinitions()`. Used only to warn before a
+    /// user creates a custom exercise that would be merged into a built-in on the next launch.
+    /// Keep in sync with that function; this list never drives any data mutation.
+    static let launchSynonymMerges: [(from: String, to: String, muscleGroup: String)] = [
+        (from: "Flat Bench Press", to: "Bench Press", muscleGroup: "Chest"),
+        (from: "Incline Bench", to: "Incline Bench Press", muscleGroup: "Chest"),
+        (from: "Romanian Deadlifts (RDLs)", to: "Romanian Deadlifts", muscleGroup: "Back"),
+        (from: "Rows", to: "Barbell Rows", muscleGroup: "Back")
+    ]
+
+    /// The launch-time merge that would apply to `name` (matched on normalized name).
+    /// When `muscleGroup` is provided, only a merge in that exact group is returned, matching
+    /// the launch merge's exact name + group predicate.
+    static func launchSynonymMerge(forName name: String, muscleGroup: String? = nil)
+        -> (from: String, to: String, muscleGroup: String)? {
+        let normalized = normalize(name)
+        guard !normalized.isEmpty else { return nil }
+        return launchSynonymMerges.first { merge in
+            guard normalize(merge.from) == normalized else { return false }
+            if let muscleGroup { return merge.muscleGroup == muscleGroup }
+            return true
+        }
+    }
+
+    /// Muscle group to *display* for a persisted definition. Empty or `"Other"` groups that match a
+    /// catalog entry or alias (e.g. an imported "Hip Adduction") display under the catalog group.
+    /// Display-only: the stored record is never mutated.
+    static func displayMuscleGroup(name: String, storedGroup: String) -> String {
+        let trimmed = storedGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Other") == .orderedSame {
+            if let entry = catalogEntry(matching: name) { return entry.muscleGroup }
+            return "Other"
+        }
+        if let canonical = canonicalMuscleGroups.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return canonical
+        }
+        return trimmed
     }
 }

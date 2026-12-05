@@ -42,6 +42,17 @@ struct ExerciseThumbnailView: View {
     }
 }
 
+/// Read-only artwork lookup for rows outside the picker (workout headers, template rows).
+/// Applies this iPhone's equipment tag; never writes to SwiftData or preferences.
+@MainActor
+enum ExerciseCatalogArtwork {
+    static func resolve(name: String, storedMuscleGroup: String) -> (equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey) {
+        let group = ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: storedMuscleGroup)
+        let override = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: ExerciseCatalogMetadata.normalize(name))
+        return ExerciseCatalogMetadata.resolve(name: name, muscleGroup: group, equipmentOverride: override)
+    }
+}
+
 // The artwork is composed on a 100-unit tile. The endpoints are anatomical
 // landmarks, so the same cut of shirt, shorts and shoes follows each pose.
 private typealias Landmark = (x: CGFloat, y: CGFloat)

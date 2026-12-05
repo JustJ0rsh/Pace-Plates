@@ -132,4 +132,85 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(est1RM.waitForExistence(timeout: 10), app.debugDescription)
         attachScreenshot("06-picker-with-est-1rm")
     }
+
+    func testCustomExerciseCreationNeverDuplicatesBuiltInsAndDismissesCleanly() {
+        let app = launchApp()
+        defer { app.terminate() }
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), app.debugDescription)
+        let startWorkout = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(startWorkout.waitForExistence(timeout: 10), app.debugDescription)
+        reveal(startWorkout, in: app)
+        startWorkout.tap()
+
+        let addExercise = app.buttons["Add Exercise"]
+        reveal(addExercise, in: app)
+        addExercise.tap()
+
+        let searchField = app.searchFields["exercise_picker.search"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
+
+        // 1. A near-duplicate of a built-in ("front squat" vs "Front Squats") shows the inline
+        //    suggestion and Add reuses the built-in instead of creating a custom duplicate.
+        let addCustom = app.buttons["exercise_picker.add_custom"]
+        XCTAssertTrue(addCustom.waitForExistence(timeout: 5), app.debugDescription)
+        addCustom.tap()
+        let nameField = app.textFields["exercise_picker.custom.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 10), app.debugDescription)
+        nameField.tap()
+        nameField.typeText("front squat")
+        let useExisting = app.buttons["exercise_picker.custom.use_existing"]
+        XCTAssertTrue(useExisting.waitForExistence(timeout: 5), "Near-duplicate banner should offer Use Existing")
+        XCTAssertTrue(app.staticTexts["Front Squats (Barbell)"].exists, app.debugDescription)
+        attachScreenshot("custom-01-duplicate-banner")
+        app.buttons["exercise_picker.custom.add"].tap()
+
+        // Both the custom sheet and the picker dismiss; the set editor opens for the built-in.
+        let repsField = app.textFields["Reps"]
+        XCTAssertTrue(repsField.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(nameField.exists, "Custom exercise sheet should be dismissed")
+        XCTAssertFalse(searchField.exists, "Picker should be dismissed after adding")
+        XCTAssertTrue(app.staticTexts["Front Squats"].exists, "Set editor should use the built-in name")
+        app.navigationBars["Edit Set"].buttons["Cancel"].tap()
+        XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
+
+        // 2. The catalog still has exactly one Front Squats row and no custom duplicate.
+        reveal(addExercise, in: app)
+        addExercise.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
+        searchField.tap()
+        searchField.typeText("front squat")
+        let frontSquatRows = app.buttons.containing(.staticText, identifier: "Front Squats")
+        XCTAssertTrue(frontSquatRows.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(frontSquatRows.count, 1, "Exactly one Front Squats row should exist")
+        XCTAssertFalse(app.staticTexts["front squat"].exists, "No lowercase custom duplicate should be created")
+        XCTAssertFalse(app.staticTexts["Custom exercise"].exists, "The built-in must not be marked Custom")
+        XCTAssertTrue(frontSquatRows.firstMatch.label.contains("Barbell"),
+                      "Built-in equipment must not be overridden: \(frontSquatRows.firstMatch.label)")
+
+        // 3. A genuinely new name creates a custom exercise and dismisses both sheets cleanly.
+        addCustom.tap()
+        XCTAssertTrue(nameField.waitForExistence(timeout: 10), app.debugDescription)
+        nameField.tap()
+        nameField.typeText("Zercher Carry Drill")
+        XCTAssertFalse(app.buttons["exercise_picker.custom.use_existing"].exists, "No suggestion for a unique name")
+        app.buttons["exercise_picker.custom.add"].tap()
+        XCTAssertTrue(repsField.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(nameField.exists, "Custom exercise sheet should be dismissed")
+        repsField.typeText("5")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
+
+        // 4. Saved shows the new exercise under My Exercises.
+        reveal(addExercise, in: app)
+        addExercise.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["exercise_picker.tab.saved"].tap()
+        XCTAssertTrue(app.staticTexts["My Exercises"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Zercher Carry Drill"].exists, app.debugDescription)
+        attachScreenshot("custom-02-my-exercises")
+        app.buttons["exercise_picker.close"].tap()
+        XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
+    }
 }

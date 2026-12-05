@@ -211,6 +211,12 @@ struct WorkoutExercisesTile: View {
                         VStack(alignment: .leading, spacing: 10) {
                             // Header row: Exercise title + Add Set
                             HStack(alignment: .center, spacing: 8) {
+                                let art = ExerciseCatalogArtwork.resolve(
+                                    name: name,
+                                    storedMuscleGroup: logs.first?.exerciseDefinition?.muscleGroup ?? ""
+                                )
+                                ExerciseThumbnailView(illustration: art.illustration, equipment: art.equipment, size: 34)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 Text(name)
                                     .font(.headline)
                                 Spacer()

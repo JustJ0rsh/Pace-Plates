@@ -328,3 +328,38 @@ enum WorkoutStatistics {
             .contains(unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 }
+
+#if DEBUG
+/// Debug-only parity probes: the same per-log measurement projection computed by the
+/// @MainActor path and by the nonisolated background path, so regression checks can assert
+/// the duplicated implementations never drift apart. Read-only; never mutates models.
+extension WorkoutStatistics {
+    private static func parityFingerprint(_ log: ExerciseLog, _ measured: Measurement) -> String {
+        switch measured {
+        case let .strength(reps, weight):
+            return "\(log.id.uuidString)|strength|\(reps)|\(weight.bitPattern)"
+        case let .duration(seconds):
+            return "\(log.id.uuidString)|duration|\(seconds.bitPattern)"
+        }
+    }
+
+    static func mainActorMeasurementFingerprints(in session: WorkoutSession) -> [String] {
+        confirmedLogs(in: session).compactMap { log in
+            measurement(log, in: session).map { parityFingerprint(log, $0) }
+        }.sorted()
+    }
+
+    nonisolated static func backgroundMeasurementFingerprints(in session: WorkoutSession) -> [String] {
+        confirmedLogsNonisolated(in: session).compactMap { log in
+            measurementNonisolated(log, in: session).map { measured -> String in
+                switch measured {
+                case let .strength(reps, weight):
+                    return "\(log.id.uuidString)|strength|\(reps)|\(weight.bitPattern)"
+                case let .duration(seconds):
+                    return "\(log.id.uuidString)|duration|\(seconds.bitPattern)"
+                }
+            }
+        }.sorted()
+    }
+}
+#endif

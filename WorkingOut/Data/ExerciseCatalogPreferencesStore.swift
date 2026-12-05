@@ -73,11 +73,21 @@ final class ExerciseCatalogPreferencesStore {
     func setHidden(_ hidden: Bool, for normalizedName: String) {
         guard !normalizedName.isEmpty else { return }
         if hidden {
+            // Hiding never erases the bookmark: restoring a hidden exercise brings its Saved state back.
             hiddenNames.insert(normalizedName)
-            savedNames.remove(normalizedName)
         } else {
             hiddenNames.remove(normalizedName)
         }
+        persist()
+    }
+
+    /// Moves every device-local preference (bookmark, equipment tag, hidden flag) from one
+    /// normalized key to another, e.g. after renaming a custom exercise. No-op when equal.
+    func migrateKey(from oldKey: String, to newKey: String) {
+        guard !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return }
+        if savedNames.remove(oldKey) != nil { savedNames.insert(newKey) }
+        if hiddenNames.remove(oldKey) != nil { hiddenNames.insert(newKey) }
+        if let equipment = customEquipment.removeValue(forKey: oldKey) { customEquipment[newKey] = equipment }
         persist()
     }
 
