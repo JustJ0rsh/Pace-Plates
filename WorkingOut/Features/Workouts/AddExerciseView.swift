@@ -51,7 +51,7 @@ struct AddExerciseView: View {
 
         let bodyWeight = latestBodyWeight(preferredUnit: preferredWeightUnit)
         var created: [ExerciseLog] = []
-        for exercise in resolved {
+        for (selection, exercise) in zip(selections, resolved) {
             let allLogs = workoutSession.exerciseLogs ?? []
             let nextSetNumber = (allLogs
                 .filter { ($0.exerciseName ?? "") == exercise.name }
@@ -65,8 +65,15 @@ struct AddExerciseView: View {
                 exerciseOrder = (allLogs.map(\.exerciseOrder).max() ?? -1) + 1
             }
 
+            // The selection carries the display group (catalog group for legacy "Other" rows) and
+            // the resolved equipment including this device's equipment tag.
+            let isCardio = selection.muscleGroup.caseInsensitiveCompare("Cardio") == .orderedSame
             var defaultWeight: Double = 0
-            if ExerciseCatalogMetadata.usesBodyweightPrefill(name: exercise.name), let bodyWeight {
+            if ExerciseCatalogMetadata.usesBodyweightPrefill(
+                name: exercise.name,
+                muscleGroup: selection.muscleGroup,
+                equipmentOverride: selection.equipment
+            ), let bodyWeight {
                 defaultWeight = bodyWeight
             }
 
@@ -76,7 +83,8 @@ struct AddExerciseView: View {
                 weightUnit: preferredWeightUnit,
                 setNumber: nextSetNumber,
                 exerciseName: exercise.name,
-                exerciseOrder: exerciseOrder
+                exerciseOrder: exerciseOrder,
+                exerciseType: isCardio ? "cardio" : "strength"
             )
             log.exerciseDefinition = exercise
             log.workoutSession = workoutSession

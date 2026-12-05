@@ -28,7 +28,8 @@ struct CoachPlanBuilderView: View {
             Section("Session templates") {
                 ForEach(document.sessionTemplates.indices, id: \.self) { index in
                     NavigationLink(document.sessionTemplates[index].title) {
-                        CoachTemplateEditor(template: $document.sessionTemplates[index])
+                        CoachTemplateEditor(template: $document.sessionTemplates[index],
+                                            authoredChoices: CoachCatalogChoice.authoredChoices(in: document))
                     }.accessibilityIdentifier("coach.builder.template.\(document.sessionTemplates[index].id)")
                     Button("Duplicate \(document.sessionTemplates[index].title)") { duplicateTemplate(at: index) }.font(.caption)
                 }
@@ -219,10 +220,12 @@ struct CoachAuthoredNutritionEditor: View {
 
 struct CoachTemplateEditor: View {
     @Binding var template: CoachSessionTemplate
+    /// Movement choices authored anywhere in the program, reused when a catalog pick shares a key.
+    var authoredChoices: [CoachExerciseChoice] = []
     var body: some View {
         Group {
             switch template {
-            case .strength(let value): CoachStrengthTemplateEditor(value: Binding(get: { if case .strength(let value) = template { return value }; return value }, set: { template = .strength($0) }))
+            case .strength(let value): CoachStrengthTemplateEditor(value: Binding(get: { if case .strength(let value) = template { return value }; return value }, set: { template = .strength($0) }), authoredChoices: authoredChoices)
             case .running(let value): CoachCardioTemplateEditor(value: Binding(get: { if case .running(let value) = template { return value }; return value }, set: { template = .running($0) }))
             case .cardio(let value): CoachCardioTemplateEditor(value: Binding(get: { if case .cardio(let value) = template { return value }; return value }, set: { template = .cardio($0) }))
             case .recovery:
@@ -243,6 +246,7 @@ struct CoachTemplateEditor: View {
 
 struct CoachStrengthTemplateEditor: View {
     @Binding var value: CoachStrengthSession
+    var authoredChoices: [CoachExerciseChoice] = []
     @Query(sort: \ExerciseDefinition.name) private var exercises: [ExerciseDefinition]
     @State private var selectedExercise: UUID?
     @State private var customName = ""
@@ -253,7 +257,7 @@ struct CoachStrengthTemplateEditor: View {
             TextField("Notes", text: optional($value.notes), axis: .vertical)
             Section("Exercises") {
                 ForEach(value.exercises.indices, id: \.self) { index in
-                    NavigationLink(value.exercises[index].exercise.name) { CoachExercisePrescriptionEditor(value: $value.exercises[index]) }
+                    NavigationLink(value.exercises[index].exercise.name) { CoachExercisePrescriptionEditor(value: $value.exercises[index], authoredChoices: existingChoices) }
                 }
                 .onDelete { value.exercises.remove(atOffsets: $0) }
                 .onMove { value.exercises.move(fromOffsets: $0, toOffset: $1) }
@@ -269,7 +273,7 @@ struct CoachStrengthTemplateEditor: View {
                 }
                 Button("Add Exercise") {
                     if let definition = exercises.first(where: { $0.id == selectedExercise }) {
-                        add(.init(key: definition.id.uuidString, name: definition.name, catalogExerciseId: definition.id.uuidString))
+                        add(CoachCatalogChoice.choice(for: definition, existing: existingChoices))
                     }
                 }.disabled(selectedExercise == nil)
             }
@@ -281,17 +285,21 @@ struct CoachStrengthTemplateEditor: View {
             .sheet(isPresented: $showingCatalog) {
                 ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
                     for selection in selections {
-                        guard let choice = CoachCatalogChoice.choice(for: selection) else {
+                        // Reuses a choice already authored under this key anywhere in the program.
+                        guard let choice = CoachCatalogChoice.choice(for: selection, existing: existingChoices) else {
                             return .failed("Couldn't link \"\(selection.name)\" to your exercise library. Nothing was added.")
                         }
-                        // Reuse an identical key already in this session so key/name/equipment stay consistent.
-                        add(value.exercises.first { $0.exercise.key == choice.key }?.exercise ?? choice)
+                        add(choice)
                     }
                     return .committed
                 }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
             }
+    }
+    /// This session's live choices first, then the rest of the program's authored choices.
+    private var existingChoices: [CoachExerciseChoice] {
+        CoachCatalogChoice.authoredChoices(in: value) + authoredChoices
     }
     private func add(_ choice: CoachExerciseChoice) {
         value.exercises.append(.init(exercise: choice, prescriptionBasis: .total, loadBasis: .totalExternal,
@@ -301,6 +309,7 @@ struct CoachStrengthTemplateEditor: View {
 
 struct CoachExercisePrescriptionEditor: View {
     @Binding var value: CoachStrengthExercise
+    var authoredChoices: [CoachExerciseChoice] = []
     @State private var equipment = ""
     @State private var alternative = ""
     var body: some View {
@@ -324,7 +333,8 @@ struct CoachExercisePrescriptionEditor: View {
             Section("Equipment alternatives") {
                 ForEach((value.substitutions ?? []).indices, id: \.self) { index in
                     NavigationLink(value.substitutions?[index].name ?? "Alternative") {
-                        CoachMovementChoiceEditor(choice: Binding(get: { value.substitutions![index] }, set: { value.substitutions?[index] = $0 }))
+                        CoachMovementChoiceEditor(choice: Binding(get: { value.substitutions![index] }, set: { value.substitutions?[index] = $0 }),
+                                                  existingChoices: [value.exercise] + (value.substitutions ?? []) + authoredChoices)
                     }
                 }.onDelete { value.substitutions?.remove(atOffsets: $0) }
                 Text("Selecting an alternative preserves targets until review, clears suggested loads, and requires confirmation of the load basis in the workout.").font(.caption).foregroundStyle(.secondary)
@@ -493,18 +503,19 @@ private struct CoachSegmentIntensityEditor: View {
     private func removeEmptyIntensity() { if intensity?.rpe == nil && intensity?.pace == nil && intensity?.cue == nil { intensity = nil } }
 }
 
-/// Maps a pure-value catalog pick to the Coach authored-movement shape. Uses the same key and
-/// catalog identity convention as "Add from your exercise library" (the definition UUID string).
-enum CoachCatalogChoice {
-    static func choice(for selection: ExerciseCatalogSelection) -> CoachExerciseChoice? {
-        guard let id = selection.definitionID?.uuidString else { return nil }
-        return CoachExerciseChoice(key: id, name: selection.name,
-                                   equipment: [selection.equipment.rawValue], catalogExerciseId: id)
+/// Pure-value catalog picks use the same key and catalog identity convention as
+/// "Add from your exercise library" (the definition UUID string). Never copies local equipment tags.
+extension CoachCatalogChoice {
+    static func choice(for selection: ExerciseCatalogSelection, existing: [CoachExerciseChoice]) -> CoachExerciseChoice? {
+        guard let id = selection.definitionID else { return nil }
+        return choice(definitionID: id, name: selection.name, existing: existing)
     }
 }
 
 private struct CoachMovementChoiceEditor: View {
     @Binding var choice: CoachExerciseChoice
+    /// Choices authored elsewhere in the program; a relink adopts one sharing the picked key.
+    var existingChoices: [CoachExerciseChoice] = []
     @Query(sort: \ExerciseDefinition.name) private var catalog: [ExerciseDefinition]
     @State private var equipment = ""
     @State private var showingCatalog = false
@@ -531,13 +542,14 @@ private struct CoachMovementChoiceEditor: View {
             .onAppear { equipment = choice.equipment.joined(separator: ", ") }
             .sheet(isPresented: $showingCatalog) {
                 ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
-                    guard let selection = selections.first, let picked = CoachCatalogChoice.choice(for: selection) else {
+                    // Relinking adopts the picked movement's identity (an existing authored choice under
+                    // that key, else a fresh catalog choice) instead of rewriting the catalog ID of a
+                    // key that other sessions may share.
+                    guard let selection = selections.first,
+                          let picked = CoachCatalogChoice.choice(for: selection, existing: existingChoices) else {
                         return .failed("Couldn't link this exercise to your exercise library. Nothing was changed.")
                     }
-                    // The authored key is kept; "Use a New Movement Identity" remains the explicit way to change it.
-                    choice.name = picked.name
-                    choice.catalogExerciseId = picked.catalogExerciseId
-                    choice.equipment = picked.equipment
+                    choice = picked
                     equipment = picked.equipment.joined(separator: ", ")
                     return .committed
                 }
@@ -680,10 +692,7 @@ private struct CoachWorkoutLibraryPicker: View {
         do {
             let sourceRows = (template.exercises ?? []).sorted { $0.order < $1.order }
             guard !sourceRows.isEmpty else { throw CoachRepositoryError.invalidValue("library template containing exercise rows") }
-            var authoredChoices = document.sessionTemplates.flatMap { template -> [CoachExerciseChoice] in
-                guard case let .strength(session) = template else { return [] }
-                return session.exercises.flatMap { [$0.exercise] + ($0.substitutions ?? []) }
-            }
+            var authoredChoices = CoachCatalogChoice.authoredChoices(in: document)
             let rows = try sourceRows.map { source -> CoachStrengthExercise in
                 guard (0...20).contains(source.sets), (0...200).contains(source.reps) else {
                     throw CoachRepositoryError.invalidValue("legacy set/rep counts within the supported resource limits for \(source.name); nothing was truncated")

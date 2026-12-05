@@ -76,13 +76,16 @@ struct EditExerciseLogView: View {
         return nil
     }
     
-    private func isCalisthenics(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        if lower.contains("assisted") { return false }
-        let keywords = ["push-up", "push ups", "push-ups", "pull-up", "pull ups", "pull-ups", "chin-up", "chin ups", "dips", "plank", "bodyweight", "sit-up", "crunch", "burpee", "mountain climber", "pushups", "pullups"]
-        if keywords.contains(where: { lower.contains($0) }) { return true }
-        let direct = Set(["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"])
-        return direct.contains(name)
+    /// Same catalog-backed rule as the picker: bodyweight-equipment movements (honoring this
+    /// device's equipment tag), never assistance or cardio entries.
+    private var usesBodyweightPrefill: Bool {
+        let name = log.exerciseName ?? log.exerciseDefinition?.name ?? ""
+        let group = ExerciseCatalogMetadata.displayMuscleGroup(
+            name: name,
+            storedGroup: log.exerciseDefinition?.muscleGroup ?? ""
+        )
+        let override = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: ExerciseCatalogMetadata.normalize(name))
+        return ExerciseCatalogMetadata.usesBodyweightPrefill(name: name, muscleGroup: group, equipmentOverride: override)
     }
     
     // Helper to detect if this is a cardio exercise
@@ -324,7 +327,7 @@ struct EditExerciseLogView: View {
                     repsFocused = true
                 }
                 // Auto-fill bodyweight for calisthenics sets with empty weight
-                if !isCardioExercise, (Double(weightText) ?? 0) <= 0, let name = log.exerciseName, isCalisthenics(name) {
+                if !isCardioExercise, (Double(weightText) ?? 0) <= 0, usesBodyweightPrefill {
                     if let bw = latestBodyWeight(preferredUnit: preferredWeightUnit) {
                         weightText = Self.formatEditableWeight(bw)
                         weightUnit = preferredWeightUnit
@@ -411,47 +414,14 @@ struct EditExerciseLogView: View {
                         _ = removeLogFromSessionAndDelete(action: "cancel new set")
                     }
                 } else if !didSaveExplicitly {
-                    // Persist current edits when dismissed without tapping Done
-                    let snapshot = LogFieldSnapshot(log)
-                    if isCardioExercise {
-                        log.exerciseType = "cardio"
-                        log.durationSeconds = (durationMinutes * 60) + durationSeconds
-                        log.distance = Double(distanceText)
-                        log.distanceUnit = distanceUnit
-                        log.caloriesBurned = Int(caloriesText)
-                        log.avgHeartRate = Int(heartRateText)
-                        log.reps = 1
-                        log.weight = 0
-                        
-                        // Delete empty cardio sets
-                        if log.durationSeconds ?? 0 == 0 {
-                            if !removeLogFromSessionAndDelete(action: "remove empty cardio set") {
-                                snapshot.restore(to: log)
-                            }
-                            return
-                        }
-                    } else {
-                        log.exerciseType = "strength"
-                        let (reps, weight) = resolvedStrengthValues()
-                        log.reps = reps
-                        log.weight = weight
-                        log.weightUnit = weightUnit
-                        
-                        // Delete empty strength sets
-                        if reps == 0 {
-                            if !removeLogFromSessionAndDelete(action: "remove empty strength set") {
-                                snapshot.restore(to: log)
-                            }
-                            return
-                        }
+                    // Persist current edits when dismissed without tapping Done. Only a brand-new
+                    // empty draft is ever removed automatically; existing sets are always kept.
+                    if shouldRemoveEmptyDraft {
+                        _ = removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set")
+                        return
                     }
-                    
-                    // Persist isolation choice only for strength work
-                    log.isIsolated = isCardioExercise ? false : isIsolated
-                    
-                    // Save notes
-                    log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
-                    
+                    let snapshot = LogFieldSnapshot(log)
+                    applyDraftFields()
                     if !PersistenceSave.commit(modelContext, action: "save changes") {
                         // Never leave unsaved field edits queued on the shared context.
                         snapshot.restore(to: log)
@@ -463,37 +433,49 @@ struct EditExerciseLogView: View {
 
     @discardableResult
     private func removeLogFromSessionAndDelete(action: String) -> Bool {
-        let priorSession = log.workoutSession
-        let priorDefinition = log.exerciseDefinition
-        let priorIndex = priorSession?.exerciseLogs?.firstIndex { $0.id == log.id }
-        if var arr = priorSession?.exerciseLogs {
-            arr.removeAll { $0.id == log.id }
-            priorSession?.exerciseLogs = arr
-        }
-        log.workoutSession = nil
-        modelContext.delete(log)
-        let saved = PersistenceSave.commit(modelContext, action: action) { message in
-            saveErrorMessage = message
-        }
-        if saved {
-            didDeleteNewDraft = true
-        } else {
-            // A failed save must never leave a pending delete queued on the shared workout
-            // context (the next unrelated autosave would silently remove this set). Re-inserting
-            // the model cancels the pending delete; then restore its relationships exactly.
-            modelContext.insert(log)
-            log.exerciseDefinition = priorDefinition
-            log.workoutSession = priorSession
-            if let priorSession {
-                var arr = priorSession.exerciseLogs ?? []
-                if !arr.contains(where: { $0.id == log.id }) {
-                    let index = min(priorIndex ?? arr.count, arr.count)
-                    arr.insert(log, at: index)
-                    priorSession.exerciseLogs = arr
-                }
+        let removed = ExerciseLogRemoval.remove(log, in: modelContext) { context in
+            PersistenceSave.commit(context, action: action) { message in
+                saveErrorMessage = message
             }
         }
-        return saved
+        if removed { didDeleteNewDraft = true }
+        return removed
+    }
+
+    /// True only for a brand-new draft that holds no data, decided from local state before any
+    /// field is written. Existing sets (zero-rep timed holds, notes, cardio with distance or
+    /// calories) are never removed except by an explicit delete.
+    private var shouldRemoveEmptyDraft: Bool {
+        guard isNew else { return false }
+        if isCardioExercise {
+            return (durationMinutes * 60) + durationSeconds == 0
+        }
+        let (reps, _) = resolvedStrengthValues()
+        return reps == 0 && (log.durationSeconds ?? 0) == 0
+    }
+
+    /// Writes the editor's local fields onto `log`. Callers snapshot first and restore on a failed save.
+    private func applyDraftFields() {
+        if isCardioExercise {
+            log.exerciseType = "cardio"
+            log.durationSeconds = (durationMinutes * 60) + durationSeconds
+            log.distance = Double(distanceText)
+            log.distanceUnit = distanceUnit
+            log.caloriesBurned = Int(caloriesText)
+            log.avgHeartRate = Int(heartRateText)
+            // Default values for strength fields
+            log.reps = 1
+            log.weight = 0
+        } else {
+            log.exerciseType = "strength"
+            let (reps, weight) = resolvedStrengthValues()
+            log.reps = reps
+            log.weight = weight
+            log.weightUnit = weightUnit
+        }
+        // Isolation applies only to strength work; store nil notes when empty.
+        log.isIsolated = isCardioExercise ? false : isIsolated
+        log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
     }
 
     /// Strength values to persist from the text fields.
@@ -555,66 +537,17 @@ struct EditExerciseLogView: View {
     }
 
     private func saveAndDismiss() {
-        let snapshot = LogFieldSnapshot(log)
-
-        if isCardioExercise {
-            // Save cardio data
-            log.exerciseType = "cardio"
-            log.durationSeconds = (durationMinutes * 60) + durationSeconds
-            log.distance = Double(distanceText)
-            log.distanceUnit = distanceUnit
-            log.caloriesBurned = Int(caloriesText)
-            log.avgHeartRate = Int(heartRateText)
-            // Set default values for strength fields
-            log.reps = 1
-            log.weight = 0
-            
-            // Delete empty cardio sets (no duration = meaningless)
-            if log.durationSeconds ?? 0 == 0 {
-                guard removeLogFromSessionAndDelete(action: "remove empty cardio set") else {
-                    snapshot.restore(to: log)
-                    return
-                }
-                didSaveExplicitly = true
-                repsFocused = false
-                weightFocused = false
-                durationFocused = false
-                distanceFocused = false
-                notesFocused = false
-                dismissKeyboard()
-                dismiss()
+        if shouldRemoveEmptyDraft {
+            // Nothing was written to `log`; a failed removal leaves it exactly as saved.
+            guard removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set") else {
                 return
             }
-        } else {
-            // Save strength data
-            log.exerciseType = "strength"
-            let (reps, weight) = resolvedStrengthValues()
-            log.reps = reps
-            log.weight = weight
-            log.weightUnit = weightUnit
-            
-            // Delete empty strength sets (no reps = meaningless)
-            if reps == 0 {
-                guard removeLogFromSessionAndDelete(action: "remove empty strength set") else {
-                    snapshot.restore(to: log)
-                    return
-                }
-                didSaveExplicitly = true
-                repsFocused = false
-                weightFocused = false
-                durationFocused = false
-                distanceFocused = false
-                notesFocused = false
-                dismissKeyboard()
-                dismiss()
-                return
-            }
+            finishAndDismiss()
+            return
         }
-        
-        // Save notes (store nil if empty to save space)
-        log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
-        log.isIsolated = isCardioExercise ? false : isIsolated
-        
+
+        let snapshot = LogFieldSnapshot(log)
+        applyDraftFields()
         let saved = PersistenceSave.commit(modelContext, action: "save changes") { message in
             saveErrorMessage = message
         }
@@ -622,6 +555,10 @@ struct EditExerciseLogView: View {
             snapshot.restore(to: log)
             return
         }
+        finishAndDismiss()
+    }
+
+    private func finishAndDismiss() {
         didSaveExplicitly = true
         repsFocused = false
         weightFocused = false

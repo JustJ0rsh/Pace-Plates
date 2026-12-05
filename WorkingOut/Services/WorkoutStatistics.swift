@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// Read-only workout statistics. Manual entries are logged values; planned
 /// targets contribute only after their set is checked. No history is rewritten.
@@ -43,6 +44,16 @@ enum WorkoutStatistics {
 
     nonisolated static func isAssistanceExerciseName(_ normalizedName: String) -> Bool {
         normalizedName.contains("assisted")
+    }
+
+    /// Lowercased `CoachLoadBasis` raw values that record a real external load. Only these mark a
+    /// bodyweight movement's logged weight as an external load (e.g. for the picker's Est. 1RM badge);
+    /// `assistance`, empty, and unrecognized values never qualify.
+    nonisolated static let recognizedExternalLoadBases: Set<String> = ["totalexternal", "perimplement", "addedtobodyweight"]
+
+    nonisolated static func isRecognizedExternalLoadBasis(_ raw: String?) -> Bool {
+        let basis = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return recognizedExternalLoadBases.contains(basis)
     }
 
     nonisolated static func confirmedStrengthSets(in session: WorkoutSession) -> [ConfirmedStrengthSet] {
@@ -326,6 +337,33 @@ enum WorkoutStatistics {
     nonisolated private static func isWeightUnit(_ unit: String) -> Bool {
         ["kg", "kgs", "kilogram", "kilograms", "lb", "lbs", "pound", "pounds"]
             .contains(unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+}
+
+/// Removes one `ExerciseLog` from its workout without ever leaving a pending delete (or a
+/// half-applied edit) queued on the shared context when the save fails.
+enum ExerciseLogRemoval {
+    /// 1. Flushes unrelated pending edits first so a later rollback can only undo this removal;
+    ///    if that flush fails, stops before touching `log`.
+    /// 2. Detaches `log` from its session, deletes it, and saves.
+    /// 3. On a failed save, rolls the (otherwise clean) context back, restoring `log` and its
+    ///    session membership exactly as last saved.
+    @MainActor
+    static func remove(_ log: ExerciseLog, in context: ModelContext, save: (ModelContext) -> Bool) -> Bool {
+        if context.hasChanges {
+            guard save(context) else { return false }
+        }
+        if let session = log.workoutSession, var logs = session.exerciseLogs {
+            logs.removeAll { $0.id == log.id }
+            session.exerciseLogs = logs
+        }
+        log.workoutSession = nil
+        context.delete(log)
+        guard save(context) else {
+            context.rollback()
+            return false
+        }
+        return true
     }
 }
 

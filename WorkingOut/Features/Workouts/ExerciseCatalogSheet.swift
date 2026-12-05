@@ -4,8 +4,8 @@ import SwiftData
 /// Pure value result of a catalog pick. No live SwiftData model crosses the sheet boundary:
 /// callers re-resolve `definitionID` in their own context when they need the model.
 struct ExerciseCatalogSelection: Hashable, Sendable, Identifiable {
-    /// Persisted `ExerciseDefinition.id`. `nil` only in contexts that do not materialize
-    /// definitions (Templates), where an on-demand catalog entry is referenced by name.
+    /// Persisted `ExerciseDefinition.id`. Every pick is materialized before it is handed to the
+    /// caller, so this is non-`nil` in practice; callers still treat `nil` as a failed link.
     let definitionID: UUID?
     let name: String
     let normalizedName: String
@@ -42,7 +42,6 @@ private struct PickerExerciseItem: Identifiable {
     let definition: ExerciseDefinition?
     let isUserDefined: Bool
     let searchKeys: [String]
-    let usesBodyweightPrefill: Bool
 }
 
 private struct PickerSection: Identifiable {
@@ -51,15 +50,13 @@ private struct PickerSection: Identifiable {
     var id: String { title }
 }
 
-/// Shared Liquid Glass exercise catalog used by Workouts, Templates and Coach.
+/// Shared Liquid Glass exercise catalog used by Workouts and Coach.
 struct ExerciseCatalogSheet: View {
     enum Mode { case single, multiple }
 
     enum Context {
-        case workout, template, coach
+        case workout, coach
 
-        /// Workouts and Coach need a persisted `ExerciseDefinition` per pick; Templates store names only.
-        var materializesDefinitions: Bool { self != .template }
         /// Workouts save definitions together with their new logs (one atomic commit, with rollback).
         var callerPersists: Bool { self == .workout }
     }
@@ -112,6 +109,18 @@ struct ExerciseCatalogSheet: View {
     @State private var showingHiddenExercises = false
     @State private var pendingDeleteDefinition: ExerciseDefinition? = nil
     @State private var errorMessage: String? = nil
+    /// Save failures while the custom/edit child sheet is presented render inline in that sheet,
+    /// never as the parent's `.alert` (which cannot present over a child sheet).
+    @State private var childErrorMessage: String? = nil
+    /// Single-select pick from the custom-exercise sheet, committed only after that sheet has
+    /// finished dismissing so the parent can commit/dismiss (or show its alert) cleanly.
+    @State private var pendingChildCommit: PendingChildCommit? = nil
+
+    private struct PendingChildCommit {
+        let items: [PickerExerciseItem]
+        /// Device-local equipment tag applied only if the commit inserted the new definition.
+        let localEquipmentTag: (normalizedName: String, equipment: ExerciseEquipment)?
+    }
 
     @Namespace private var tabNamespace
     @FocusState private var isSearchFocused: Bool
@@ -190,8 +199,7 @@ struct ExerciseCatalogSheet: View {
                 illustration: resolved.illustration,
                 definition: def,
                 isUserDefined: def.isUserDefined,
-                searchKeys: ExerciseCatalogMetadata.searchKeys(forName: trimmed),
-                usesBodyweightPrefill: ExerciseCatalogMetadata.usesBodyweightPrefill(name: trimmed)
+                searchKeys: ExerciseCatalogMetadata.searchKeys(forName: trimmed)
             )
         }
 
@@ -216,8 +224,7 @@ struct ExerciseCatalogSheet: View {
             illustration: entry.illustration,
             definition: nil,
             isUserDefined: false,
-            searchKeys: ExerciseCatalogMetadata.searchKeys(forName: entry.name),
-            usesBodyweightPrefill: ExerciseCatalogMetadata.usesBodyweightPrefill(name: entry.name)
+            searchKeys: ExerciseCatalogMetadata.searchKeys(forName: entry.name)
         )
     }
 
@@ -355,7 +362,7 @@ struct ExerciseCatalogSheet: View {
                 activeSection = groups.first
             }
         }
-        .sheet(isPresented: $showingAddCustomExercise) {
+        .sheet(isPresented: $showingAddCustomExercise, onDismiss: runPendingChildCommit) {
             customExerciseSheet
         }
         .sheet(isPresented: $showingHiddenExercises) {
@@ -499,6 +506,8 @@ struct ExerciseCatalogSheet: View {
             newExerciseName = ""
             selectedMuscleGroup = muscleGroups.contains(activeSection ?? "") ? (activeSection ?? "Legs") : "Legs"
             selectedNewEquipment = selectedEquipment ?? .barbell
+            childErrorMessage = nil
+            pendingChildCommit = nil
             showingAddCustomExercise = true
         } label: {
             Image(systemName: "plus")
@@ -730,8 +739,9 @@ struct ExerciseCatalogSheet: View {
                     exerciseRow(item)
 
                     if index < items.count - 1 {
-                        Divider()
-                            .overlay(Color.white.opacity(themeOption == .light ? 0.0 : 0.04))
+                        Rectangle()
+                            .fill(themeOption == .light ? Color.black.opacity(0.08) : Color.white.opacity(0.08))
+                            .frame(height: 0.5)
                             .padding(.leading, 76)
                             .padding(.trailing, 18)
                     }
@@ -750,12 +760,12 @@ struct ExerciseCatalogSheet: View {
         }
     }
 
-    /// Bodyweight-prefill movements (Push-Ups, Pull-Ups, Plank, Dips…) only show Est. 1RM when a
-    /// set recorded an explicit external load basis; otherwise the "load" is just body weight.
+    /// Bodyweight-equipment movements (Push-Ups, Pull-Ups, Plank, Dips…) only show Est. 1RM when a
+    /// set recorded a recognized external load basis; otherwise the "load" is just body weight.
     private func displayedOneRepMax(for item: PickerExerciseItem) -> Double? {
         guard let value = estimated1RMByName[item.normalizedName],
               value.isFinite, value > 0, value <= WorkoutStatistics.maxDisplayableEstimate else { return nil }
-        if item.usesBodyweightPrefill && !explicitLoadNames.contains(item.normalizedName) { return nil }
+        if item.equipment == .bodyweight && !explicitLoadNames.contains(item.normalizedName) { return nil }
         return value
     }
 
@@ -777,7 +787,7 @@ struct ExerciseCatalogSheet: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 6) {
                         Text(item.name)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.callout.weight(.semibold))
                             .foregroundStyle(AppTheme.textColor)
                             .multilineTextAlignment(.leading)
 
@@ -800,7 +810,7 @@ struct ExerciseCatalogSheet: View {
                     }
 
                     Text(item.equipment.displayName)
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryTextColor)
 
                     if let est1RM {
@@ -836,7 +846,7 @@ struct ExerciseCatalogSheet: View {
             beginEditing(item)
         }
         .accessibilityAction(named: "Hide from Picker") {
-            preferences.setHidden(true, for: item.normalizedName)
+            hideFromPicker(item)
         }
         .contextMenu {
             Button {
@@ -863,7 +873,7 @@ struct ExerciseCatalogSheet: View {
             Divider()
 
             Button {
-                preferences.setHidden(true, for: item.normalizedName)
+                hideFromPicker(item)
             } label: {
                 Label("Hide from Picker", systemImage: "eye.slash")
             }
@@ -876,6 +886,12 @@ struct ExerciseCatalogSheet: View {
                 }
             }
         }
+    }
+
+    /// Hidden rows can no longer be seen or deselected, so they also leave a multi-select batch.
+    private func hideFromPicker(_ item: PickerExerciseItem) {
+        preferences.setHidden(true, for: item.normalizedName)
+        pickedItems.removeAll { $0.normalizedName == item.normalizedName }
     }
 
     private func oneRepMaxBadge(value: Double) -> some View {
@@ -1146,6 +1162,15 @@ struct ExerciseCatalogSheet: View {
                     }
                 }
 
+                if let childErrorMessage {
+                    Section {
+                        Text(childErrorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("exercise_picker.custom.error")
+                    }
+                }
+
                 Section {
                     Text(reusesExisting
                          ? "This name matches an existing exercise, so Add uses it instead of creating a duplicate."
@@ -1169,7 +1194,7 @@ struct ExerciseCatalogSheet: View {
                     Button("Add") {
                         addCustomExercise()
                     }
-                    .disabled(trimmedName.isEmpty || isCommittingSelection)
+                    .disabled(!ExerciseCatalogMetadata.isUsableExerciseName(trimmedName) || isCommittingSelection)
                     .accessibilityIdentifier("exercise_picker.custom.add")
                 }
             }
@@ -1178,18 +1203,34 @@ struct ExerciseCatalogSheet: View {
 
     /// "Use Existing" routes through normal selection: no custom duplicate, no equipment override.
     private func useExisting(_ item: PickerExerciseItem) {
-        showingAddCustomExercise = false
+        childErrorMessage = nil
         newExerciseName = ""
         if isMultiSelect {
             if !pickedKeys.contains(item.normalizedName) { pickedItems.append(item) }
         } else {
-            commit([item])
+            pendingChildCommit = PendingChildCommit(items: [item], localEquipmentTag: nil)
+        }
+        showingAddCustomExercise = false
+    }
+
+    /// Runs after the custom-exercise sheet has fully dismissed.
+    private func runPendingChildCommit() {
+        guard let pending = pendingChildCommit else { return }
+        pendingChildCommit = nil
+        let tag = pending.localEquipmentTag
+        commit(pending.items) { [preferences] insertedNew in
+            // Device-local equipment tag only after the definition committed.
+            if insertedNew, let tag {
+                preferences.setHidden(false, for: tag.normalizedName)
+                preferences.setEquipmentOverride(tag.equipment, for: tag.normalizedName)
+            }
         }
     }
 
     private func addCustomExercise() {
         let trimmed = newExerciseName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isCommittingSelection else { return }
+        guard ExerciseCatalogMetadata.isUsableExerciseName(trimmed), !isCommittingSelection else { return }
+        childErrorMessage = nil
 
         // A name that is the same as an existing built-in, on-demand catalog entry, or exercise is
         // reused as-is: never marked user-defined and its equipment tag is never overwritten.
@@ -1214,8 +1255,7 @@ struct ExerciseCatalogSheet: View {
             illustration: resolved.illustration,
             definition: nil,
             isUserDefined: true,
-            searchKeys: ExerciseCatalogMetadata.searchKeys(forName: trimmed),
-            usesBodyweightPrefill: ExerciseCatalogMetadata.usesBodyweightPrefill(name: trimmed)
+            searchKeys: ExerciseCatalogMetadata.searchKeys(forName: trimmed)
         )
         let applyLocalPreferences = { [preferences] in
             // Device-local equipment tag only after the definition committed.
@@ -1235,7 +1275,7 @@ struct ExerciseCatalogSheet: View {
             )
             if resolution.insertedNew {
                 let saved = PersistenceSave.commit(modelContext, action: "create custom exercise") { message in
-                    errorMessage = message
+                    childErrorMessage = message
                 }
                 guard saved else {
                     modelContext.delete(resolution.definition)
@@ -1256,18 +1296,16 @@ struct ExerciseCatalogSheet: View {
                 illustration: customItem.illustration,
                 definition: resolution.definition,
                 isUserDefined: resolution.definition.isUserDefined,
-                searchKeys: customItem.searchKeys,
-                usesBodyweightPrefill: customItem.usesBodyweightPrefill
+                searchKeys: customItem.searchKeys
             )
             if !pickedKeys.contains(normalized) { pickedItems.append(item) }
             return
         }
 
-        commit([customItem]) { insertedNew in
-            if insertedNew { applyLocalPreferences() }
-            newExerciseName = ""
-            showingAddCustomExercise = false
-        }
+        // Close the child sheet first; the commit runs from its onDismiss handoff.
+        pendingChildCommit = PendingChildCommit(items: [customItem], localEquipmentTag: (normalized, chosenEquipment))
+        newExerciseName = ""
+        showingAddCustomExercise = false
     }
 
     // MARK: - Hidden, History & Edit Sheets
@@ -1401,22 +1439,28 @@ struct ExerciseCatalogSheet: View {
         editingRenameAllowed = item.definition.map { def in
             def.isUserDefined && loggedSetCount(for: def) == 0
         } ?? false
+        childErrorMessage = nil
         editingItem = item
     }
 
-    /// Logged sets linked to a definition by relationship or by its exact logged name.
+    /// Logged sets linked to a definition by relationship, or (only when none are linked) unlinked
+    /// legacy sets whose logged name normalizes to the definition's name.
     /// Fails closed: any fetch error counts as "has history".
     private func loggedSetCount(for definition: ExerciseDefinition) -> Int {
         let definitionID = definition.id
-        let name = definition.name
+        let targetNormalized = ExerciseCatalogMetadata.normalize(definition.name)
         do {
             let linked = try modelContext.fetchCount(
                 FetchDescriptor<ExerciseLog>(predicate: #Predicate { $0.exerciseDefinition?.id == definitionID })
             )
-            let named = try modelContext.fetchCount(
-                FetchDescriptor<ExerciseLog>(predicate: #Predicate { $0.exerciseName == name })
+            if linked > 0 { return linked }
+            guard !targetNormalized.isEmpty else { return 0 }
+            let unlinked = try modelContext.fetch(
+                FetchDescriptor<ExerciseLog>(predicate: #Predicate<ExerciseLog> { $0.exerciseDefinition == nil })
             )
-            return linked + named
+            return unlinked.reduce(0) { count, log in
+                ExerciseCatalogMetadata.normalize(log.exerciseName ?? "") == targetNormalized ? count + 1 : count
+            }
         } catch {
             return 1
         }
@@ -1426,6 +1470,7 @@ struct ExerciseCatalogSheet: View {
         let trimmed = editingName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != item.name else { return nil }
         if trimmed.isEmpty { return "Enter a name." }
+        if !ExerciseCatalogMetadata.isUsableExerciseName(trimmed) { return "Use at least one letter or number." }
         let others = allUnfilteredItems.filter { $0.normalizedName != item.normalizedName }
         if let clash = ExerciseCatalogMetadata.nearDuplicates(of: trimmed, among: others.map(\.name)).first {
             return "“\(clash)” already exists."
@@ -1437,8 +1482,23 @@ struct ExerciseCatalogSheet: View {
         return nil
     }
 
+    /// Blocks a rename *or* category-only edit that would make this definition match a launch-time
+    /// synonym merge (exact name + group), which would silently merge it away on the next launch.
+    private func editSynonymMergeMessage(for item: PickerExerciseItem) -> String? {
+        let trimmed = editingName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wantsRename = editingRenameAllowed && trimmed != item.name && !trimmed.isEmpty
+        let categoryChanged = editingMuscleGroup != item.muscleGroup
+        guard wantsRename || categoryChanged else { return nil }
+        let effectiveName = wantsRename ? trimmed : (item.definition?.name ?? item.name)
+        guard let merge = ExerciseCatalogMetadata.launchSynonymMerge(forName: effectiveName, muscleGroup: editingMuscleGroup) else {
+            return nil
+        }
+        return "“\(merge.from)” in \(merge.muscleGroup) is merged into “\(merge.to)” each time the app launches. Choose a different name or category."
+    }
+
     private func editExerciseSheet(for item: PickerExerciseItem) -> some View {
         let renameError = editingRenameAllowed ? renameValidationMessage(for: item) : nil
+        let synonymError = editSynonymMergeMessage(for: item)
         let isCustom = item.definition?.isUserDefined == true
 
         return NavigationStack {
@@ -1465,11 +1525,17 @@ struct ExerciseCatalogSheet: View {
 
                 Section("Category") {
                     Picker("Muscle Group", selection: $editingMuscleGroup) {
-                        ForEach(allEditableMuscleGroups(including: item.muscleGroup), id: \.self) { group in
+                        ForEach(allEditableMuscleGroups(for: item), id: \.self) { group in
                             Text(group).tag(group)
                         }
                     }
                     .pickerStyle(.menu)
+                    if let synonymError {
+                        Text(synonymError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("exercise_picker.edit.synonym_error")
+                    }
                 }
 
                 Section("Equipment (This iPhone)") {
@@ -1479,6 +1545,15 @@ struct ExerciseCatalogSheet: View {
                         }
                     }
                     .pickerStyle(.menu)
+                }
+
+                if let childErrorMessage {
+                    Section {
+                        Text(childErrorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("exercise_picker.edit.error")
+                    }
                 }
 
                 Section {
@@ -1501,17 +1576,24 @@ struct ExerciseCatalogSheet: View {
                     Button("Save") {
                         saveExerciseEdit(for: item)
                     }
-                    .disabled(renameError != nil)
+                    .disabled(renameError != nil || synonymError != nil)
                 }
             }
         }
     }
 
-    private func allEditableMuscleGroups(including current: String) -> [String] {
-        if muscleGroups.contains(current) || current.isEmpty {
-            return muscleGroups
+    /// Editable groups for `item`. A catalog-matched exercise is never offered `"Other"` (its
+    /// display group is already the specific catalog group); imported `"Other"` rows keep it.
+    private func allEditableMuscleGroups(for item: PickerExerciseItem) -> [String] {
+        let current = item.muscleGroup
+        var groups = muscleGroups
+        if !current.isEmpty && !groups.contains(current) { groups.append(current) }
+        if current.caseInsensitiveCompare("Other") != .orderedSame,
+           let entry = ExerciseCatalogMetadata.catalogEntry(matching: item.name),
+           entry.muscleGroup.caseInsensitiveCompare("Other") != .orderedSame {
+            groups.removeAll { $0 == "Other" }
         }
-        return muscleGroups + [current]
+        return groups
     }
 
     // MARK: - Async Off-Main Read-Only Est. 1RM Projection
@@ -1533,9 +1615,8 @@ struct ExerciseCatalogSheet: View {
             }
             if Task.isCancelled { return ([:], []) }
             var explicit: Set<String> = []
-            for set in confirmedSets {
-                let basis = set.loadBasis?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-                if !basis.isEmpty && basis != "assistance" { explicit.insert(set.normalizedExerciseName) }
+            for set in confirmedSets where WorkoutStatistics.isRecognizedExternalLoadBasis(set.loadBasis) {
+                explicit.insert(set.normalizedExerciseName)
             }
             return (WorkoutStatistics.estimatedOneRepMaxByExercise(from: confirmedSets, targetUnit: targetUnit), explicit)
         }.value
@@ -1569,7 +1650,7 @@ struct ExerciseCatalogSheet: View {
         var selections: [ExerciseCatalogSelection] = []
         for item in items {
             var definition = item.definition
-            if definition == nil && (context.materializesDefinitions || item.isUserDefined) {
+            if definition == nil {
                 let resolution = ExerciseCatalogResolver.findOrCreate(
                     name: item.name,
                     muscleGroup: item.muscleGroup,
@@ -1592,7 +1673,7 @@ struct ExerciseCatalogSheet: View {
             ))
         }
 
-        // Contexts whose caller does not save (Coach, Templates) get their new definitions
+        // Contexts whose caller does not save (Coach) get their new definitions
         // committed here first, so a returned definitionID always refers to a persisted row.
         if !context.callerPersists && !inserted.isEmpty {
             let saved = PersistenceSave.commit(modelContext, action: "add catalog exercise") { message in
@@ -1624,6 +1705,8 @@ struct ExerciseCatalogSheet: View {
         let trimmedName = editingName.trimmingCharacters(in: .whitespacesAndNewlines)
         let wantsRename = editingRenameAllowed && trimmedName != item.name && !trimmedName.isEmpty
         if wantsRename, renameValidationMessage(for: item) != nil { return }
+        if editSynonymMergeMessage(for: item) != nil { return }
+        childErrorMessage = nil
         let categoryChanged = editingMuscleGroup != item.muscleGroup
 
         var finalNormalizedName = item.normalizedName
@@ -1642,7 +1725,7 @@ struct ExerciseCatalogSheet: View {
             }
             if changed {
                 let saved = PersistenceSave.commit(modelContext, action: "edit exercise") { message in
-                    errorMessage = message
+                    childErrorMessage = message
                 }
                 guard saved else {
                     exercise.muscleGroup = previousGroup
@@ -1668,7 +1751,7 @@ struct ExerciseCatalogSheet: View {
                 resolution.definition.muscleGroup = editingMuscleGroup
             }
             let saved = PersistenceSave.commit(modelContext, action: "edit exercise category") { message in
-                errorMessage = message
+                childErrorMessage = message
             }
             guard saved else {
                 if resolution.insertedNew {
@@ -1685,7 +1768,22 @@ struct ExerciseCatalogSheet: View {
         if editingEquipment != item.equipment {
             preferences.setEquipmentOverride(editingEquipment, for: finalNormalizedName)
         }
+        refreshPickedItem(item, newNormalizedName: finalNormalizedName)
         editingItem = nil
+    }
+
+    /// Rebuilds the catalog rows and swaps a queued multi-select entry for its refreshed row in
+    /// place, so an "Add (n)" batch keeps its order and commits the edited name/group/equipment.
+    private func refreshPickedItem(_ item: PickerExerciseItem, newNormalizedName: String) {
+        cachedCatalogItems = buildUnfilteredItems()
+        guard let index = pickedItems.firstIndex(where: { picked in
+            if let id = item.definition?.id, picked.definition?.id == id { return true }
+            return picked.normalizedName == item.normalizedName
+        }) else { return }
+        let refreshed = item.definition.flatMap { def in cachedCatalogItems.first { $0.definition?.id == def.id } }
+            ?? cachedCatalogItems.first { $0.normalizedName == newNormalizedName }
+        guard let refreshed else { return }
+        pickedItems[index] = refreshed
     }
 
     private func deleteExerciseDefinition(_ exercise: ExerciseDefinition) {

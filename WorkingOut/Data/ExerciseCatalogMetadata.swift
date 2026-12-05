@@ -620,16 +620,29 @@ enum ExerciseCatalogMetadata {
         }
     }
 
-    /// Bodyweight movements whose new sets are prefilled with the user's latest body weight.
-    /// Assistance movements never qualify (their entered weight is a counterweight).
-    static func usesBodyweightPrefill(name: String) -> Bool {
-        let lower = name.lowercased()
-        if lower.contains("assisted") { return false }
-        let keywords = ["push-up", "push ups", "push-ups", "pull-up", "pull ups", "pull-ups", "chin-up", "chin ups",
-                        "dips", "plank", "bodyweight", "sit-up", "crunch", "burpee", "mountain climber", "pushups", "pullups"]
-        if keywords.contains(where: { lower.contains($0) }) { return true }
-        let direct: Set<String> = ["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"]
-        return direct.contains(name)
+    /// Bodyweight movements whose new sets are prefilled with the user's latest body weight:
+    /// exactly the exercises the catalog resolves to `.bodyweight` equipment (honoring a
+    /// device-local equipment tag). Assistance movements never qualify (their entered weight is a
+    /// counterweight), and neither do cardio entries such as Burpees or Running.
+    static func usesBodyweightPrefill(
+        name: String,
+        muscleGroup: String = "",
+        equipmentOverride: ExerciseEquipment? = nil
+    ) -> Bool {
+        let normalized = normalize(name)
+        guard !normalized.isEmpty else { return false }
+        if WorkoutStatistics.isAssistanceExerciseName(normalized) { return false }
+        let trimmedGroup = muscleGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An unknown group falls back to the catalog entry's group so cardio entries stay excluded.
+        let group = trimmedGroup.isEmpty ? (catalogEntry(matching: name)?.muscleGroup ?? "") : trimmedGroup
+        if group.caseInsensitiveCompare("Cardio") == .orderedSame { return false }
+        return resolve(name: name, muscleGroup: group, equipmentOverride: equipmentOverride).equipment == .bodyweight
+    }
+
+    /// A name is usable only if it contains at least one letter or number, so punctuation-only
+    /// names ("---", "!!!") can never become an exercise whose normalized key is empty.
+    static func isUsableExerciseName(_ name: String) -> Bool {
+        !normalize(name).isEmpty
     }
 
     // MARK: - Launch-time synonym merges (read-only mirror)
@@ -645,17 +658,15 @@ enum ExerciseCatalogMetadata {
         (from: "Rows", to: "Barbell Rows", muscleGroup: "Back")
     ]
 
-    /// The launch-time merge that would apply to `name` (matched on normalized name).
-    /// When `muscleGroup` is provided, only a merge in that exact group is returned, matching
-    /// the launch merge's exact name + group predicate.
+    /// The launch-time merge that would apply to `name`. Matches exactly like the launch merge's
+    /// predicate (`name == from && muscleGroup == group`, case-sensitive) on the trimmed name, so
+    /// "rows" or "Rows" in Chest is never flagged. A `nil` muscle group matches any group.
     static func launchSynonymMerge(forName name: String, muscleGroup: String? = nil)
         -> (from: String, to: String, muscleGroup: String)? {
-        let normalized = normalize(name)
-        guard !normalized.isEmpty else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
         return launchSynonymMerges.first { merge in
-            guard normalize(merge.from) == normalized else { return false }
-            if let muscleGroup { return merge.muscleGroup == muscleGroup }
-            return true
+            trimmed == merge.from && (muscleGroup == nil || merge.muscleGroup == muscleGroup)
         }
     }
 

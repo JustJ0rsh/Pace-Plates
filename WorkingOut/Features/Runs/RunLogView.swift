@@ -85,9 +85,13 @@ struct RunLogView: View {
     @State private var visibleRunCount: Int = 30
     @State private var hasInitializedRunPagination: Bool = false
     @State private var hasLoadedInitialHistory: Bool = false
+    /// Set when a save/remote change requested a reload; survives disappearance so the next
+    /// appearance catches up, and is cleared only by a successful `reloadHistory()`.
+    @State private var hasPendingHistoryReload: Bool = false
     @State private var historyReloadTask: Task<Void, Never>? = nil
     @State private var reconcilePlanTask: Task<Void, Never>? = nil
     @State private var lastReconciledRunCount: Int = -1
+    @State private var lastReconciledPlanID: UUID? = nil
     @State private var lastStepsFetchAt: Date? = nil
     @State private var healthChangeDebounceTask: Task<Void, Never>? = nil
     @State private var quickViewSession: RunningSession? = nil
@@ -671,7 +675,7 @@ struct RunLogView: View {
                 
             }
             .onAppear {
-                if !hasLoadedInitialHistory {
+                if !hasLoadedInitialHistory || hasPendingHistoryReload {
                     hasLoadedInitialHistory = true
                     reloadHistory()
                 }
@@ -699,7 +703,9 @@ struct RunLogView: View {
                 } else {
                     visibleRunCount = min(visibleRunCount, newCount)
                 }
-                scheduleAssistantPlanReconciliationIfNeeded()
+                if !launchConfiguration.shouldSkipAutomationSideEffects {
+                    scheduleAssistantPlanReconciliationIfNeeded()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in scheduleDebouncedHistoryReload() }
             .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in scheduleDebouncedHistoryReload() }
@@ -821,6 +827,10 @@ struct RunLogView: View {
             historyPage = page.sessions
             historyResultCount = page.matchingCount
             totalRunCount = page.totalCount
+            hasPendingHistoryReload = false
+            if !launchConfiguration.shouldSkipAutomationSideEffects {
+                scheduleAssistantPlanReconciliationIfNeeded()
+            }
         } catch {
             saveErrorMessage = "Activity history couldn't be loaded. Please try again."
         }
@@ -988,6 +998,7 @@ struct RunLogView: View {
     }
 
     private func scheduleDebouncedHistoryReload() {
+        hasPendingHistoryReload = true
         historyReloadTask?.cancel()
         historyReloadTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 180_000_000)
@@ -996,13 +1007,21 @@ struct RunLogView: View {
         }
     }
 
+    /// Reconciles once per (run count, active plan) pair. Keyed on the plan's identity, never its
+    /// `updatedAt` (which reconciliation itself bumps), so a newly activated plan with an unchanged
+    /// run count is still reconciled and reconciliation never re-triggers itself.
     private func scheduleAssistantPlanReconciliationIfNeeded() {
-        guard totalRunCount != lastReconciledRunCount else { return }
+        guard let activePlanID = RunAssistantService.shared.activePlan(context: modelContext)?.id else {
+            lastReconciledPlanID = nil
+            return
+        }
+        guard totalRunCount != lastReconciledRunCount || activePlanID != lastReconciledPlanID else { return }
         reconcilePlanTask?.cancel()
         reconcilePlanTask = Task { @MainActor in
             await Task.yield()
             guard !Task.isCancelled else { return }
             lastReconciledRunCount = totalRunCount
+            lastReconciledPlanID = activePlanID
             reconcileAssistantPlanCompletions()
         }
     }

@@ -397,6 +397,116 @@ enum WorkoutStatisticsRegressionChecks {
                       "background Est. 1RM equals MainActor Est. 1RM in \(unit)")
         }
 
+        // ExerciseLogRemoval: a failed delete never leaves a pending delete or half-applied edit
+        // queued on the shared context, and never discards unrelated pending edits.
+        let removalSession = session("Removal Fixture")
+        let removalTarget = log(removalSession, reps: 6, weight: 20)
+        let removalNeighbor = log(removalSession, reps: 3, weight: 15)
+        try context.save()
+        removalNeighbor.notes = "Unrelated pending edit"
+        var removalSaveCalls = 0
+        let failedRemoval = ExerciseLogRemoval.remove(removalTarget, in: context) { ctx in
+            removalSaveCalls += 1
+            return removalSaveCalls == 1 ? (try? ctx.save()) != nil : false
+        }
+        try check(!failedRemoval && removalSaveCalls == 2,
+                  "failed delete save reports failure after flushing unrelated edits first")
+        try check(!context.hasChanges, "failed delete leaves nothing queued on the shared context")
+        try check(!removalTarget.isDeleted && removalTarget.workoutSession?.id == removalSession.id
+                    && (removalSession.exerciseLogs ?? []).contains { $0.id == removalTarget.id },
+                  "failed delete restores the log and its session membership")
+        try context.save()
+        let removalTargetID = removalTarget.id, removalNeighborID = removalNeighbor.id
+        let removalFresh = ModelContext(container)
+        let freshLogs = try removalFresh.fetch(FetchDescriptor<ExerciseLog>())
+        try check(freshLogs.contains { $0.id == removalTargetID && $0.workoutSession?.id == removalSession.id },
+                  "failed delete followed by a real save keeps the log persisted")
+        try check(freshLogs.first { $0.id == removalNeighborID }?.notes == "Unrelated pending edit",
+                  "failed delete never discards an unrelated pending edit")
+        removalNeighbor.notes = "Second pending edit"
+        let failedFlush = ExerciseLogRemoval.remove(removalTarget, in: context) { _ in false }
+        try check(!failedFlush && !removalTarget.isDeleted && removalTarget.workoutSession?.id == removalSession.id,
+                  "a failed flush stops before the log is detached or deleted")
+        try context.save()
+        let removed = ExerciseLogRemoval.remove(removalTarget, in: context) { (try? $0.save()) != nil }
+        let afterRemoval = try ModelContext(container).fetch(FetchDescriptor<ExerciseLog>())
+        try check(removed && !afterRemoval.contains { $0.id == removalTargetID }
+                    && afterRemoval.first { $0.id == removalNeighborID }?.notes == "Second pending edit",
+                  "a successful removal deletes only the target log")
+
+        // Recognized external load bases (picker Est. 1RM gate for bodyweight movements).
+        for basis in ["totalExternal", "perImplement", "addedToBodyweight", " TotalExternal "] {
+            try check(WorkoutStatistics.isRecognizedExternalLoadBasis(basis), "\(basis) is a recognized external load basis")
+        }
+        for basis in [nil, "", "assistance", "bodyweight", "bogus"] as [String?] {
+            try check(!WorkoutStatistics.isRecognizedExternalLoadBasis(basis),
+                      "\(basis ?? "nil") is not a recognized external load basis")
+        }
+
+        #if os(iOS) || PACE_CATALOG_HOST_CHECKS
+        // Catalog metadata and Coach catalog choices. Compiled into the app's Debug build; on the
+        // host these need ExerciseCatalogMetadata/Resolver and CoachPlanValidator in the compile set.
+        try check(!ExerciseCatalogMetadata.usesBodyweightPrefill(name: "Cable Crunch", muscleGroup: "Core"),
+                  "Cable Crunch (cable) never prefills body weight")
+        for name in ["Push Up", "Push-Ups", "Pull-Ups", "Wall Sits", "Plank"] {
+            try check(ExerciseCatalogMetadata.usesBodyweightPrefill(name: name), "\(name) prefills body weight")
+        }
+        for name in ["Assisted Pull-Ups", "Assisted Dips"] {
+            try check(!ExerciseCatalogMetadata.usesBodyweightPrefill(name: name, equipmentOverride: .bodyweight),
+                      "\(name) never prefills body weight")
+        }
+        try check(!ExerciseCatalogMetadata.usesBodyweightPrefill(name: "Burpees", muscleGroup: "Cardio")
+                    && !ExerciseCatalogMetadata.usesBodyweightPrefill(name: "Burpees"),
+                  "cardio bodyweight entries never prefill body weight")
+        try check(!ExerciseCatalogMetadata.isUsableExerciseName("---") && !ExerciseCatalogMetadata.isUsableExerciseName("!!!")
+                    && !ExerciseCatalogMetadata.isUsableExerciseName("   ") && ExerciseCatalogMetadata.isUsableExerciseName("Row 2"),
+                  "punctuation-only exercise names are rejected")
+        try check(ExerciseCatalogMetadata.launchSynonymMerge(forName: "rows", muscleGroup: "Back") == nil
+                    && ExerciseCatalogMetadata.launchSynonymMerge(forName: "Rows", muscleGroup: "Back") != nil
+                    && ExerciseCatalogMetadata.launchSynonymMerge(forName: " Rows ", muscleGroup: "Back") != nil
+                    && ExerciseCatalogMetadata.launchSynonymMerge(forName: "Rows", muscleGroup: "Chest") == nil,
+                  "launch synonym merge matches exact trimmed name and exact group only")
+
+        let benchID = UUID()
+        let inlineChoice = CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press", existing: [])
+        try check(inlineChoice.key == benchID.uuidString && inlineChoice.catalogExerciseId == benchID.uuidString
+                    && inlineChoice.equipment.isEmpty, "new Coach catalog choice never carries local equipment tags")
+        var authoredBench = inlineChoice
+        authoredBench.equipment = ["Barbell"]
+        let phase = CoachPhase(title: "Phase 1", advanceMode: .scheduled)
+        let pattern = CoachWeekPattern(title: "Week pattern 1")
+        var coachDocument = CoachPlanDocument(title: "Fixture", goal: "Strength", phases: [phase],
+                                              weekPatterns: [pattern], weeks: [.init(phaseId: phase.id, weekPatternId: pattern.id)])
+        let strengthSet = CoachStrengthSet(role: .working, target: .reps(min: 8, max: 12))
+        coachDocument.sessionTemplates.append(.strength(.init(title: "A", exercises: [
+            .init(exercise: authoredBench, prescriptionBasis: .total, loadBasis: .totalExternal, sets: [strengthSet])
+        ])))
+        let catalogChoice = CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press",
+                                                      existing: CoachCatalogChoice.authoredChoices(in: coachDocument))
+        try check(catalogChoice == authoredBench, "catalog pick reuses the program's authored choice verbatim")
+        coachDocument.sessionTemplates.append(.strength(.init(title: "B", exercises: [
+            .init(exercise: catalogChoice, prescriptionBasis: .total, loadBasis: .totalExternal, sets: [strengthSet],
+                  substitutions: [CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press",
+                                                            existing: CoachCatalogChoice.authoredChoices(in: coachDocument))])
+        ])))
+        // The app bundle carries the schema; the host run reads it from the source tree.
+        let schemaURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/Coach/coach-plan-v1.schema.json")
+        let validator = CoachPlanValidator(schemaData: try? Data(contentsOf: schemaURL))
+        var validationIssues: [CoachValidationIssue] = []
+        do { _ = try validator.validate(coachDocument) } catch let error as CoachValidationError { validationIssues = error.issues }
+        try check(validationIssues.isEmpty,
+                  "mixing inline and catalog choices for one definition validates with no key conflicts: \(validationIssues.map(\.message))")
+        // Control: the old behavior (a fresh choice ignoring the authored equipment) is flagged.
+        var leakingDocument = coachDocument
+        leakingDocument.sessionTemplates.append(.strength(.init(title: "C", exercises: [
+            .init(exercise: inlineChoice, prescriptionBasis: .total, loadBasis: .totalExternal, sets: [strengthSet])
+        ])))
+        var leakingIssues: [CoachValidationIssue] = []
+        do { _ = try validator.validate(leakingDocument) } catch let error as CoachValidationError { leakingIssues = error.issues }
+        try check(leakingIssues.contains { $0.path.hasSuffix(".key") }, "conflicting choices under one key are still rejected")
+        #endif
+
         return count
     }
 

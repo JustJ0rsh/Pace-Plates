@@ -81,3 +81,31 @@ enum ExerciseCatalogResolver {
         return created
     }
 }
+
+/// Maps a catalog pick to the Coach authored-movement shape. Uses the definition UUID string as
+/// both key and catalog identity, reuses any choice already authored anywhere in the program
+/// under that key verbatim (so name/equipment never conflict across sessions), and never copies
+/// this device's local equipment tags into the program.
+enum CoachCatalogChoice {
+    /// Every authored movement choice in the document: strength exercises and their substitutions.
+    static func authoredChoices(in document: CoachPlanDocument) -> [CoachExerciseChoice] {
+        document.sessionTemplates.flatMap { template -> [CoachExerciseChoice] in
+            guard case let .strength(session) = template else { return [] }
+            return authoredChoices(in: session)
+        }
+    }
+
+    static func authoredChoices(in session: CoachStrengthSession) -> [CoachExerciseChoice] {
+        session.exercises.flatMap { [$0.exercise] + ($0.substitutions ?? []) }
+    }
+
+    static func choice(definitionID: UUID, name: String, existing: [CoachExerciseChoice]) -> CoachExerciseChoice {
+        let key = definitionID.uuidString
+        if let reused = existing.first(where: { $0.key == key }) { return reused }
+        return CoachExerciseChoice(key: key, name: name, equipment: [], catalogExerciseId: key)
+    }
+
+    static func choice(for definition: ExerciseDefinition, existing: [CoachExerciseChoice]) -> CoachExerciseChoice {
+        choice(definitionID: definition.id, name: definition.name, existing: existing)
+    }
+}
