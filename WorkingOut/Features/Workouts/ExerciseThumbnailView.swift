@@ -1,3 +1,5 @@
+import ImageIO
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -5,7 +7,10 @@ struct ExerciseThumbnailView: View {
     let illustration: ExerciseIllustrationKey
     let equipment: ExerciseEquipment
     var size: CGFloat = 52
+    var animated: Bool = false
+
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppTheme.storageKey) private var theme = AppThemeOption.appDefault.rawValue
 
     private static let cache: NSCache<NSString, UIImage> = {
@@ -14,31 +19,265 @@ struct ExerciseThumbnailView: View {
         return cache
     }()
 
+    private var isLightTheme: Bool {
+        theme == AppThemeOption.light.rawValue
+    }
+
+    private var targetPixels: Int {
+        max(1, Int((size * displayScale).rounded(.up)))
+    }
+
     private var thumbnail: UIImage {
-        let pixels = max(1, Int((size * displayScale).rounded(.up)))
-        let key = "\(illustration.rawValue)/\(equipment.rawValue)/\(theme)/\(pixels)" as NSString
+        let pixels = targetPixels
+        let key = "gif-v1/\(illustration.rawValue)/\(equipment.rawValue)/\(theme)/\(pixels)" as NSString
         if let image = Self.cache.object(forKey: key) { return image }
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
         let extent = CGSize(width: pixels, height: pixels)
+
+        let gifFrame = ExerciseGIFAssetStore.staticFrame(for: illustration, maxPixels: min(pixels, 256))
         let image = UIGraphicsImageRenderer(size: extent, format: format).image { renderer in
             let context = renderer.cgContext
             context.scaleBy(x: extent.width / 100, y: extent.height / 100)
-            ExerciseArtwork(context: context, light: theme == AppThemeOption.light.rawValue,
-                            accent: UIColor(AppTheme.accentColor).cgColor).draw(illustration, equipment)
+            let artwork = ExerciseArtwork(
+                context: context,
+                light: isLightTheme,
+                accent: UIColor(AppTheme.accentColor).cgColor
+            )
+            if let gifFrame {
+                artwork.drawTileBackdrop {
+                    let inset: CGFloat = 4
+                    let drawRect = CGRect(x: inset, y: inset, width: 100 - inset * 2, height: 100 - inset * 2)
+                    context.interpolationQuality = .high
+                    context.saveGState()
+                    context.translateBy(x: 0, y: 100)
+                    context.scaleBy(x: 1, y: -1)
+                    context.draw(gifFrame, in: drawRect)
+                    context.restoreGState()
+                }
+            } else {
+                artwork.draw(illustration, equipment)
+            }
         }
         Self.cache.setObject(image, forKey: key, cost: pixels * pixels * 4)
         return image
     }
 
     var body: some View {
-        Image(uiImage: thumbnail)
-            .renderingMode(.original)
-            .resizable()
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        Group {
+            if animated, !reduceMotion,
+               let decoded = ExerciseGIFAssetStore.animation(for: illustration, maxPixels: min(targetPixels, 256)) {
+                ZStack {
+                    ExerciseTileBackdropView(size: size, isLight: isLightTheme)
+                    AnimatedExerciseGIFLayerView(
+                        animation: decoded,
+                        cacheKey: "\(illustration.rawValue)/\(min(targetPixels, 256))",
+                        scale: displayScale
+                    )
+                    .padding(size * 0.04)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.20, style: .continuous))
+                }
+                .frame(width: size, height: size)
+            } else {
+                Image(uiImage: thumbnail)
+                    .renderingMode(.original)
+                    .resizable()
+                    .frame(width: size, height: size)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ExerciseTileBackdropView: View {
+    let size: CGFloat
+    let isLight: Bool
+
+    var body: some View {
+        let radius = size * 0.22
+        let colors: [Color] = isLight
+            ? [Color(white: 0.98), Color(white: 0.94), Color(white: 0.89)]
+            : [Color(white: 0.22), Color(white: 0.19), Color(white: 0.17)]
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(LinearGradient(colors: colors, startPoint: UnitPoint(x: 0.18, y: 0.01), endPoint: UnitPoint(x: 0.78, y: 0.99)))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(Color(white: isLight ? 0.79 : 0.34), lineWidth: max(0.75, size * 0.011))
+            )
+            .padding(size * 0.01)
+    }
+}
+
+private final class DecodedExerciseGIF: NSObject {
+    let frames: [CGImage]
+    let keyTimes: [NSNumber]
+    let totalDuration: CFTimeInterval
+
+    init(frames: [CGImage], keyTimes: [NSNumber], totalDuration: CFTimeInterval) {
+        self.frames = frames
+        self.keyTimes = keyTimes
+        self.totalDuration = totalDuration
+    }
+}
+
+private enum ExerciseGIFAssetStore {
+    private static let animationCache: NSCache<NSString, DecodedExerciseGIF> = {
+        let cache = NSCache<NSString, DecodedExerciseGIF>()
+        cache.countLimit = 10
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    static func resourceURL(for key: ExerciseIllustrationKey) -> URL? {
+        Bundle.main.url(forResource: key.rawValue, withExtension: "gif", subdirectory: "ExerciseGIFs")
+            ?? Bundle.main.url(forResource: key.rawValue, withExtension: "gif")
+    }
+
+    static func staticFrame(for key: ExerciseIllustrationKey, maxPixels: Int) -> CGImage? {
+        guard let url = resourceURL(for: key),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, maxPixels),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    static func animation(for key: ExerciseIllustrationKey, maxPixels: Int) -> DecodedExerciseGIF? {
+        let clampedPixels = max(64, min(maxPixels, 256))
+        let cacheKey = "\(key.rawValue)/\(clampedPixels)" as NSString
+        if let cached = animationCache.object(forKey: cacheKey) {
+            return cached
+        }
+        guard let url = resourceURL(for: key),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let count = CGImageSourceGetCount(source)
+        guard count > 0 else { return nil }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: clampedPixels,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+
+        var frames: [CGImage] = []
+        var durations: [CFTimeInterval] = []
+        frames.reserveCapacity(count)
+        durations.reserveCapacity(count)
+
+        for index in 0..<count {
+            guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
+                continue
+            }
+            frames.append(frame)
+            durations.append(frameDelay(at: index, in: source))
+        }
+        guard !frames.isEmpty else { return nil }
+
+        let total = max(0.2, durations.reduce(0, +))
+        var keyTimes: [NSNumber] = [0]
+        var elapsed: CFTimeInterval = 0
+        for duration in durations {
+            elapsed += duration
+            keyTimes.append(NSNumber(value: min(1.0, elapsed / total)))
+        }
+
+        let decoded = DecodedExerciseGIF(frames: frames, keyTimes: keyTimes, totalDuration: total)
+        let bytesPerFrame = clampedPixels * clampedPixels * 4
+        animationCache.setObject(decoded, forKey: cacheKey, cost: bytesPerFrame * frames.count)
+        return decoded
+    }
+
+    private static func frameDelay(at index: Int, in source: CGImageSource) -> CFTimeInterval {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+              let gifProps = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] else {
+            return 0.15
+        }
+        let raw = (gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+            ?? (gifProps[kCGImagePropertyGIFDelayTime] as? Double)
+            ?? 0.15
+        return raw < 0.02 ? 0.12 : raw
+    }
+}
+
+/// Plays a decoded GIF frame sequence on CoreAnimation's render server (`CAKeyframeAnimation`
+/// on `CALayer.contents`), preserving exact per-frame GIF timing with zero main-thread frame work.
+private struct AnimatedExerciseGIFLayerView: UIViewRepresentable {
+    let animation: DecodedExerciseGIF
+    let cacheKey: String
+    let scale: CGFloat
+
+    final class HostView: UIView {
+        let imageLayer = CALayer()
+        var currentKey: String?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            imageLayer.contentsGravity = .resizeAspect
+            layer.addSublayer(imageLayer)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            imageLayer.frame = bounds
+            CATransaction.commit()
+        }
+
+        func configure(animation: DecodedExerciseGIF, key: String, scale: CGFloat) {
+            imageLayer.contentsScale = scale
+            guard currentKey != key || imageLayer.animation(forKey: "exerciseGIF") == nil else {
+                return
+            }
+            currentKey = key
+            imageLayer.removeAnimation(forKey: "exerciseGIF")
+            imageLayer.contents = animation.frames.first
+
+            guard animation.frames.count > 1 else { return }
+            let keyframe = CAKeyframeAnimation(keyPath: "contents")
+            keyframe.values = animation.frames
+            keyframe.keyTimes = animation.keyTimes
+            keyframe.duration = animation.totalDuration
+            keyframe.calculationMode = .discrete
+            keyframe.repeatCount = .infinity
+            keyframe.isRemovedOnCompletion = false
+            imageLayer.add(keyframe, forKey: "exerciseGIF")
+        }
+
+        func stop() {
+            imageLayer.removeAllAnimations()
+            imageLayer.contents = nil
+            currentKey = nil
+        }
+    }
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.configure(animation: animation, key: cacheKey, scale: scale)
+        return view
+    }
+
+    func updateUIView(_ uiView: HostView, context: Context) {
+        uiView.configure(animation: animation, key: cacheKey, scale: scale)
+    }
+
+    static func dismantleUIView(_ uiView: HostView, coordinator: ()) {
+        uiView.stop()
     }
 }
 
@@ -331,6 +570,22 @@ private struct ExerciseArtwork {
         case .machine, .cable: rail(offset(hand, -4, 1), offset(hand, 5, -1), 3.4, .weight)
         case .bodyweight, .other: break
         }
+    }
+
+    func drawTileBackdrop(_ drawContent: () -> Void) {
+        let tile = CGPath(roundedRect: CGRect(x: 1, y: 1, width: 98, height: 98),
+                          cornerWidth: 22, cornerHeight: 22, transform: nil)
+        gradient(tile, light ? Self.lightTile : Self.darkTile,
+                 from: CGPoint(x: 18, y: 1), to: CGPoint(x: 78, y: 99))
+        context.addPath(tile)
+        context.setStrokeColor(Self.grey(light ? 0.79 : 0.34))
+        context.setLineWidth(1.1)
+        context.strokePath()
+        context.saveGState()
+        context.addPath(tile)
+        context.clip()
+        drawContent()
+        context.restoreGState()
     }
 
     func draw(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {

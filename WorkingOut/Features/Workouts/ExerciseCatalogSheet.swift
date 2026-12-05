@@ -100,6 +100,8 @@ struct ExerciseCatalogSheet: View {
     @State private var selectedNewEquipment: ExerciseEquipment = .barbell
 
     @State private var historyExerciseName: String? = nil
+    @State private var previewingItem: PickerExerciseItem? = nil
+    @State private var showingFormPreviewIntro = false
     @State private var editingItem: PickerExerciseItem? = nil
     @State private var editingName: String = ""
     @State private var editingMuscleGroup: String = "Legs"
@@ -375,6 +377,16 @@ struct ExerciseCatalogSheet: View {
         }
         .sheet(item: $editingItem) { item in
             editExerciseSheet(for: item)
+        }
+        .sheet(item: $previewingItem) { item in
+            formPreviewSheet(for: item)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showingFormPreviewIntro) {
+            formPreviewIntroSheet
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
         .alert(
             "Delete Custom Exercise?",
@@ -669,15 +681,32 @@ struct ExerciseCatalogSheet: View {
     }
 
     private var saveHintBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "bookmark")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.accentColor)
-                .accessibilityHidden(true)
-            Text("Press and hold any exercise to save it")
-                .font(.footnote)
-                .foregroundStyle(AppTheme.secondaryTextColor)
-            Spacer(minLength: 8)
+        HStack(spacing: 12) {
+            Button {
+                showingFormPreviewIntro = true
+            } label: {
+                HStack(spacing: 12) {
+                    ExerciseThumbnailView(
+                        illustration: .backSquat,
+                        equipment: .barbell,
+                        size: 40,
+                        animated: true
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Press & hold any exercise")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textColor)
+                        Text("Preview animated form, save, or edit")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryTextColor)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Press and hold any exercise to preview animated form, save, or edit. Double-tap for quick guide.")
+
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                     saveHintDismissed = true
@@ -687,21 +716,179 @@ struct ExerciseCatalogSheet: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.secondaryTextColor)
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss tip")
             .accessibilityIdentifier("exercise_picker.save_hint.dismiss")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 4)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
         .background(
-            Capsule().fill(AppTheme.accentColor.opacity(themeOption == .light ? 0.08 : 0.12))
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(AppTheme.accentColor.opacity(themeOption == .light ? 0.08 : 0.13))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AppTheme.accentColor.opacity(themeOption == .light ? 0.16 : 0.22), lineWidth: 0.75)
+                )
         )
         .padding(.trailing, 18)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("exercise_picker.save_hint")
+    }
+
+    private var formPreviewIntroSheet: some View {
+        VStack(spacing: 18) {
+            ExerciseThumbnailView(
+                illustration: .backSquat,
+                equipment: .barbell,
+                size: 164,
+                animated: true
+            )
+            .padding(.top, 8)
+
+            VStack(spacing: 6) {
+                Text("Preview Form Instantly")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(AppTheme.textColor)
+                Text("Every exercise includes a clean form demo without cluttering your list.")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondaryTextColor)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 8)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentColor)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Press & hold any exercise")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textColor)
+                        Text("Watch the animated movement preview and jump to history or edit tags.")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryTextColor)
+                    }
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "bookmark.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentColor)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Save your go-to lifts")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textColor)
+                        Text("Long-press to bookmark favorites so they live right in Saved.")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryTextColor)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(cardSurfaceColor)
+            )
+
+            Spacer(minLength: 0)
+
+            Button {
+                saveHintDismissed = true
+                showingFormPreviewIntro = false
+            } label: {
+                Text("Got It")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 48)
+                    .background(AppTheme.accentColor, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("exercise_picker.intro.got_it")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(sheetBackground.ignoresSafeArea())
+    }
+
+    private func exerciseContextPreview(for item: PickerExerciseItem) -> some View {
+        let est1RM = displayedOneRepMax(for: item)
+        return VStack(spacing: 12) {
+            ExerciseThumbnailView(
+                illustration: item.illustration,
+                equipment: item.equipment,
+                size: 188,
+                animated: true
+            )
+
+            VStack(spacing: 4) {
+                Text(item.name)
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.textColor)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                Text("\(item.muscleGroup) • \(item.equipment.displayName)")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondaryTextColor)
+
+                if let est1RM {
+                    oneRepMaxBadge(value: est1RM)
+                        .padding(.top, 2)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 252)
+        .background(sheetBackground)
+        .onAppear {
+            if !saveHintDismissed {
+                saveHintDismissed = true
+            }
+        }
+    }
+
+    private func formPreviewSheet(for item: PickerExerciseItem) -> some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                ExerciseThumbnailView(
+                    illustration: item.illustration,
+                    equipment: item.equipment,
+                    size: 204,
+                    animated: true
+                )
+                VStack(spacing: 4) {
+                    Text(item.name)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(AppTheme.textColor)
+                        .multilineTextAlignment(.center)
+                    Text("\(item.muscleGroup) • \(item.equipment.displayName)")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondaryTextColor)
+                    if let est1RM = displayedOneRepMax(for: item) {
+                        oneRepMaxBadge(value: est1RM)
+                            .padding(.top, 4)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(sheetBackground.ignoresSafeArea())
+            .navigationTitle("Form Preview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { previewingItem = nil }
+                }
+            }
+        }
     }
 
     private var hiddenFooterButton: some View {
@@ -838,6 +1025,9 @@ struct ExerciseCatalogSheet: View {
         .buttonStyle(.plain)
         .disabled(isCommittingSelection)
         .accessibilityAddTraits(isPicked ? [.isSelected] : [])
+        .accessibilityAction(named: "Preview Form") {
+            previewingItem = item
+        }
         .accessibilityAction(named: isBookmarked ? "Remove from Saved" : "Save Exercise") {
             preferences.toggleSaved(normalizedName: item.normalizedName)
         }
@@ -887,6 +1077,8 @@ struct ExerciseCatalogSheet: View {
                     Label("Delete Custom Exercise", systemImage: "trash")
                 }
             }
+        } preview: {
+            exerciseContextPreview(for: item)
         }
     }
 
@@ -1096,7 +1288,7 @@ struct ExerciseCatalogSheet: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        ExerciseThumbnailView(illustration: preview.illustration, equipment: selectedNewEquipment, size: 56)
+                        ExerciseThumbnailView(illustration: preview.illustration, equipment: selectedNewEquipment, size: 60, animated: true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(trimmedName.isEmpty ? "New Exercise" : trimmedName)
                                 .font(.headline)
@@ -1504,9 +1696,38 @@ struct ExerciseCatalogSheet: View {
         let renameError = editingRenameAllowed ? renameValidationMessage(for: item) : nil
         let synonymError = editSynonymMergeMessage(for: item)
         let isCustom = item.definition?.isUserDefined == true
+        let previewName = editingRenameAllowed
+            ? (editingName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? item.name : editingName.trimmingCharacters(in: .whitespacesAndNewlines))
+            : item.name
+        let editPreview = ExerciseCatalogMetadata.resolve(
+            name: previewName,
+            muscleGroup: editingMuscleGroup,
+            equipmentOverride: editingEquipment
+        )
 
         return NavigationStack {
             Form {
+                Section {
+                    HStack(spacing: 14) {
+                        ExerciseThumbnailView(
+                            illustration: editPreview.illustration,
+                            equipment: editingEquipment,
+                            size: 64,
+                            animated: true
+                        )
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(previewName)
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.textColor)
+                                .lineLimit(2)
+                            Text("\(editingMuscleGroup) • \(editingEquipment.displayName)")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondaryTextColor)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
                 Section("Exercise Name") {
                     if editingRenameAllowed {
                         TextField("Exercise Name", text: $editingName)
