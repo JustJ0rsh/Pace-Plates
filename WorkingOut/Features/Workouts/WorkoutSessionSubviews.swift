@@ -10,7 +10,6 @@ struct WorkoutDetailsTile: View {
     @Binding var showingDatePicker: Bool
     var titleFocused: FocusState<Bool>.Binding
     var notesFocused: FocusState<Bool>.Binding
-    let onSelectAllTitle: () -> Void
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -37,21 +36,26 @@ struct WorkoutDetailsTile: View {
                 Text("Title")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                TextField("Workout Title", text: $titleText)
-                    .padding(14)
-                    .background(AppTheme.secondaryBackgroundColor)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .foregroundColor(AppTheme.textColor)
-                    .tint(AppTheme.accentColor)
-                    .focused(titleFocused)
-                    .onTapGesture { onSelectAllTitle() }
-                    .onChange(of: titleFocused.wrappedValue) { _, newValue in
-                        if newValue {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                onSelectAllTitle()
-                            }
+                HStack(spacing: 8) {
+                    TextField("Workout Title", text: $titleText)
+                        .foregroundColor(AppTheme.textColor)
+                        .tint(AppTheme.accentColor)
+                        .focused(titleFocused)
+
+                    if titleFocused.wrappedValue && !titleText.isEmpty {
+                        Button {
+                            titleText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear workout title")
                     }
+                }
+                .padding(14)
+                .background(AppTheme.secondaryBackgroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             HStack(spacing: 8) {
                 Text("Date: \(session.date.formatted())")

@@ -93,8 +93,7 @@ struct WorkoutSessionDetailView: View {
                     notesBuffer: $notesBuffer,
                     showingDatePicker: $showingDatePicker,
                     titleFocused: $titleFocused,
-                    notesFocused: $notesFocused,
-                    onSelectAllTitle: selectAllText
+                    notesFocused: $notesFocused
                 )
 
                 if session.healthWorkoutUUID != nil {
@@ -500,14 +499,6 @@ struct WorkoutSessionDetailView: View {
         
         return text
         }
-    
-    private func selectAllText() {
-        #if os(iOS)
-        DispatchQueue.main.async {
-            UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
-        }
-        #endif
-    }
     
     private var shareMenu: some View {
         Menu {

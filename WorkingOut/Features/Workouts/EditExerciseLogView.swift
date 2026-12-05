@@ -38,23 +38,30 @@ struct EditExerciseLogView: View {
         self.log = log
         self.isNew = isNew
         
-        // Initialize strength fields
-        _repsText = State(initialValue: String(log.reps))
-        _weightText = State(initialValue: String(format: "%.1f", log.weight))
+        // Initialize strength fields (leave empty when zero so placeholders show without select-all chrome)
+        _repsText = State(initialValue: log.reps > 0 ? String(log.reps) : "")
+        _weightText = State(initialValue: log.weight > 0 ? Self.formatEditableWeight(log.weight) : "")
         _weightUnit = State(initialValue: log.weightUnit)
         
         // Initialize cardio fields
         let totalSeconds = log.durationSeconds ?? 0
         _durationMinutes = State(initialValue: totalSeconds / 60)
         _durationSeconds = State(initialValue: totalSeconds % 60)
-        _distanceText = State(initialValue: log.distance != nil ? String(format: "%.2f", log.distance!) : "")
+        _distanceText = State(initialValue: (log.distance ?? 0) > 0 ? String(format: "%.2f", log.distance!) : "")
         _distanceUnit = State(initialValue: log.distanceUnit ?? "mi")
-        _caloriesText = State(initialValue: log.caloriesBurned != nil ? String(log.caloriesBurned!) : "")
-        _heartRateText = State(initialValue: log.avgHeartRate != nil ? String(log.avgHeartRate!) : "")
+        _caloriesText = State(initialValue: (log.caloriesBurned ?? 0) > 0 ? String(log.caloriesBurned!) : "")
+        _heartRateText = State(initialValue: (log.avgHeartRate ?? 0) > 0 ? String(log.avgHeartRate!) : "")
         
         // Initialize notes field
         _notesText = State(initialValue: log.notes ?? "")
         _isIsolated = State(initialValue: log.isIsolated)
+    }
+
+    private static func formatEditableWeight(_ value: Double) -> String {
+        if value.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f", value)
+        }
+        return String(format: "%.1f", value)
     }
     
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
@@ -199,27 +206,32 @@ struct EditExerciseLogView: View {
                         HStack {
                             Text("Reps")
                             Spacer()
-                            TextField("Reps", text: $repsText)
+                            TextField("0", text: $repsText)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($repsFocused)
-                                .onChange(of: repsFocused) { oldValue, newValue in
-                                    if newValue { selectAllText() }
+                                .accessibilityLabel("Reps")
+                                .onChange(of: repsFocused) { _, isFocused in
+                                    if isFocused && repsText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                                        repsText = ""
+                                    }
                                 }
-                                .onTapGesture { selectAllText() }
                         }
 
                         HStack {
                             Text("Weight")
                             Spacer()
-                            TextField("Weight", text: $weightText)
+                            TextField("0.0", text: $weightText)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($weightFocused)
-                                .onChange(of: weightFocused) { oldValue, newValue in
-                                    if newValue { selectAllText() }
+                                .accessibilityLabel("Weight")
+                                .onChange(of: weightFocused) { _, isFocused in
+                                    let trimmed = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if isFocused && (trimmed == "0" || trimmed == "0.0") {
+                                        weightText = ""
+                                    }
                                 }
-                                .onTapGesture { selectAllText() }
                         }
 
                         Picker("Unit", selection: $weightUnit) {
@@ -314,7 +326,7 @@ struct EditExerciseLogView: View {
                 // Auto-fill bodyweight for calisthenics sets with empty weight
                 if !isCardioExercise, (Double(weightText) ?? 0) <= 0, let name = log.exerciseName, isCalisthenics(name) {
                     if let bw = latestBodyWeight(preferredUnit: preferredWeightUnit) {
-                        weightText = String(format: "%.1f", bw)
+                        weightText = Self.formatEditableWeight(bw)
                         weightUnit = preferredWeightUnit
                     }
                 }
@@ -417,8 +429,10 @@ struct EditExerciseLogView: View {
                         }
                     } else {
                         log.exerciseType = "strength"
-                        let reps = Int(repsText) ?? log.reps
-                        let weight = Double(weightText) ?? log.weight
+                        let trimmedReps = repsText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedWeight = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let reps = trimmedReps.isEmpty ? 0 : (Int(trimmedReps) ?? log.reps)
+                        let weight = trimmedWeight.isEmpty ? 0 : (Double(trimmedWeight) ?? log.weight)
                         log.reps = reps
                         log.weight = weight
                         log.weightUnit = weightUnit
@@ -501,8 +515,10 @@ struct EditExerciseLogView: View {
         } else {
             // Save strength data
             log.exerciseType = "strength"
-            let reps = Int(repsText) ?? log.reps
-            let weight = Double(weightText) ?? log.weight
+            let trimmedReps = repsText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedWeight = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reps = trimmedReps.isEmpty ? 0 : (Int(trimmedReps) ?? log.reps)
+            let weight = trimmedWeight.isEmpty ? 0 : (Double(trimmedWeight) ?? log.weight)
             log.reps = reps
             log.weight = weight
             log.weightUnit = weightUnit
@@ -573,14 +589,6 @@ struct EditExerciseLogView: View {
         notesFocused = false
         dismissKeyboard()
         dismiss()
-    }
-
-    private func selectAllText() {
-        #if os(iOS)
-        DispatchQueue.main.async {
-            UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
-        }
-        #endif
     }
 
     private func showHistoryForExercise(name: String) { historyExerciseName = name }
