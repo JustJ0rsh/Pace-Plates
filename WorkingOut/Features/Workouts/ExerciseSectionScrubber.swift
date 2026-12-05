@@ -7,6 +7,7 @@ struct ExerciseSectionScrubber: View {
     let activeSection: String?
     let onSelectSection: (String) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDragging = false
     @State private var draggedSection: String?
     @State private var tickFrames: [String: CGRect] = [:]
@@ -33,12 +34,13 @@ struct ExerciseSectionScrubber: View {
                         Capsule()
                             .fill(isActive ? AppTheme.accentColor : AppTheme.secondaryTextColor.opacity(0.45))
                             .frame(width: isActive ? 16 : 7, height: isActive ? 3 : 2)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
+                            .frame(width: 16, height: 3, alignment: .trailing)
                             .onGeometryChange(for: CGRect.self) { proxy in
                                 proxy.frame(in: .named(coordinateSpaceName))
                             } action: { frame in
                                 tickFrames[section] = frame
                             }
-                            .animation(.snappy(duration: 0.16), value: isActive)
                     }
                 }
                 .padding(.vertical, 12)
@@ -50,7 +52,7 @@ struct ExerciseSectionScrubber: View {
                     DragGesture(minimumDistance: 0, coordinateSpace: .named(coordinateSpaceName))
                         .onChanged { value in
                             if !isDragging {
-                                withAnimation(.snappy(duration: 0.15)) {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                     isDragging = true
                                 }
                             }
@@ -62,7 +64,7 @@ struct ExerciseSectionScrubber: View {
                             }
                         }
                         .onEnded { _ in
-                            withAnimation(.snappy(duration: 0.2)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                 isDragging = false
                                 draggedSection = nil
                             }

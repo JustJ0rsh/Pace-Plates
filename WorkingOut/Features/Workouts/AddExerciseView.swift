@@ -24,6 +24,7 @@ struct AddExerciseView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: [SortDescriptor<ExerciseDefinition>(\.name)]) private var exerciseDefinitions: [ExerciseDefinition]
 
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
@@ -191,14 +192,6 @@ struct AddExerciseView: View {
         }
     }
 
-    private var groupedItems: [String: [PickerExerciseItem]] {
-        Dictionary(grouping: filteredItems, by: \.muscleGroup)
-    }
-
-    private var sortedMuscleGroups: [String] {
-        ExerciseCatalogMetadata.sortMuscleGroups(Array(groupedItems.keys))
-    }
-
     private var hasActiveFilters: Bool {
         selectedEquipment != nil || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -211,7 +204,9 @@ struct AddExerciseView: View {
     // MARK: - Body
 
     var body: some View {
-        ZStack {
+        let itemsByGroup = Dictionary(grouping: filteredItems, by: \.muscleGroup)
+        let groups = ExerciseCatalogMetadata.sortMuscleGroups(Array(itemsByGroup.keys))
+        return ZStack {
             sheetBackground.ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -223,7 +218,7 @@ struct AddExerciseView: View {
                 equipmentFilterRow
                     .padding(.bottom, 10)
 
-                exerciseListContent
+                exerciseListContent(groups: groups, itemsByGroup: itemsByGroup)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -236,7 +231,7 @@ struct AddExerciseView: View {
         .task(id: estimateTaskKey) {
             await loadEstimatedOneRepMaxes()
         }
-        .onChange(of: sortedMuscleGroups) { _, newGroups in
+        .onChange(of: groups) { _, newGroups in
             if let current = activeSection, newGroups.contains(current) { return }
             activeSection = newGroups.first
         }
@@ -246,7 +241,7 @@ struct AddExerciseView: View {
         .onAppear {
             cachedCatalogItems = buildUnfilteredItems()
             if activeSection == nil {
-                activeSection = sortedMuscleGroups.first
+                activeSection = groups.first
             }
         }
         .sheet(isPresented: $showingAddCustomExercise) {
@@ -389,7 +384,7 @@ struct AddExerciseView: View {
                 let isSelected = pillTab == tab
                 Button {
                     guard selectedTab != tab else { return }
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         pillTab = tab
                     }
                     selectedTab = tab
@@ -471,10 +466,10 @@ struct AddExerciseView: View {
 
     // MARK: - Exercise List & Scrubber
 
-    private var exerciseListContent: some View {
+    private func exerciseListContent(groups: [String], itemsByGroup: [String: [PickerExerciseItem]]) -> some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .trailing) {
-                if sortedMuscleGroups.isEmpty {
+                if groups.isEmpty {
                     emptyStateView
                 } else {
                     ScrollView {
@@ -483,8 +478,8 @@ struct AddExerciseView: View {
                                 .frame(height: 0.5)
                                 .id(topScrollAnchorID)
 
-                            ForEach(sortedMuscleGroups, id: \.self) { group in
-                                sectionBlock(for: group)
+                            ForEach(groups, id: \.self) { group in
+                                sectionBlock(for: group, items: itemsByGroup[group] ?? [])
                                     .id(group)
                             }
 
@@ -500,37 +495,35 @@ struct AddExerciseView: View {
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { visibleIDs in
-                        if let firstVisible = sortedMuscleGroups.first(where: { visibleIDs.contains($0) }) {
+                        if let firstVisible = groups.first(where: { visibleIDs.contains($0) }) {
                             activeSection = firstVisible
                         }
                     }
                     .onChange(of: searchText) { _, _ in
-                        resetScrollToTop(proxy: proxy)
+                        resetScrollToTop(proxy: proxy, firstGroup: groups.first)
                     }
                     .onChange(of: selectedEquipment) { _, _ in
-                        resetScrollToTop(proxy: proxy)
+                        resetScrollToTop(proxy: proxy, firstGroup: groups.first)
                     }
                     .onChange(of: selectedTab) { _, _ in
-                        resetScrollToTop(proxy: proxy)
+                        resetScrollToTop(proxy: proxy, firstGroup: groups.first)
                     }
                 }
 
                 ExerciseSectionScrubber(
-                    sections: sortedMuscleGroups,
+                    sections: groups,
                     activeSection: activeSection
                 ) { targetSection in
                     activeSection = targetSection
-                    withAnimation(.snappy(duration: 0.18)) {
-                        proxy.scrollTo(targetSection, anchor: .top)
-                    }
+                    proxy.scrollTo(targetSection, anchor: .top)
                 }
                 .padding(.trailing, 4)
             }
         }
     }
 
-    private func resetScrollToTop(proxy: ScrollViewProxy) {
-        activeSection = sortedMuscleGroups.first
+    private func resetScrollToTop(proxy: ScrollViewProxy, firstGroup: String?) {
+        activeSection = firstGroup
         proxy.scrollTo(topScrollAnchorID, anchor: .top)
     }
 
@@ -558,9 +551,8 @@ struct AddExerciseView: View {
         .accessibilityIdentifier("exercise_picker.manage_hidden")
     }
 
-    private func sectionBlock(for group: String) -> some View {
-        let items = groupedItems[group] ?? []
-        return VStack(alignment: .leading, spacing: 10) {
+    private func sectionBlock(for group: String, items: [PickerExerciseItem]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text(group)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AppTheme.secondaryTextColor)
@@ -601,7 +593,7 @@ struct AddExerciseView: View {
                 selectItem(item)
             } label: {
                 HStack(spacing: 14) {
-                    ExerciseThumbnailView(illustration: item.illustration, size: 52)
+                    ExerciseThumbnailView(illustration: item.illustration, equipment: item.equipment, size: 52)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.name)
@@ -728,7 +720,7 @@ struct AddExerciseView: View {
                     description: Text("Bookmark exercises from Catalog or add a custom exercise. Saved bookmarks and custom equipment tags are stored on this iPhone.")
                 )
                 Button("Browse Catalog") {
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         pillTab = .catalog
                     }
                     selectedTab = .catalog
@@ -742,10 +734,8 @@ struct AddExerciseView: View {
                 )
                 if hasActiveFilters {
                     Button("Clear Filters") {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            selectedEquipment = nil
-                            searchText = ""
-                        }
+                        selectedEquipment = nil
+                        searchText = ""
                     }
                     .buttonStyle(.bordered)
                 }

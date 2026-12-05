@@ -20,31 +20,58 @@ enum ExerciseEquipment: String, CaseIterable, Identifiable, Codable, Sendable {
 
 enum ExerciseIllustrationKey: String, Codable, Sendable {
     case backSquat
+    case bodyweightSquat
+    case wallSit
+    case smithSquat
     case frontSquat
     case splitSquat
     case deadlift
+    case romanianDeadlift
+    case goodMorning
+    case backExtension
     case gobletSquat
     case hackSquat
     case hipAdduction
+    case hipAbduction
     case legCurl
     case legExtension
     case legPress
     case lunge
     case calfRaise
     case hipThrust
+    case gluteBridge
+    case stepUp
     case benchPress
     case inclinePress
+    case declinePress
+    case smithPress
+    case smithInclinePress
+    case smithDeclinePress
     case chestFly
+    case inclineFly
+    case declineFly
     case pushUp
+    case wallPushUp
+    case kneePushUp
     case pullUp
     case latPulldown
     case row
+    case chestSupportedRow
+    case tBarRow
+    case facePull
+    case uprightRow
     case shoulderPress
     case lateralRaise
+    case frontRaise
+    case reverseFly
     case shrug
     case bicepCurl
+    case preacherCurl
+    case concentrationCurl
+    case wristCurl
     case tricepPushdown
     case tricepExtension
+    case skullCrusher
     case dip
     case plank
     case crunch
@@ -119,49 +146,49 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Front Squats", muscleGroup: "Legs", equipment: .barbell, illustration: .frontSquat),
         CatalogExerciseEntry(name: "Bulgarian Split Squats", muscleGroup: "Legs", equipment: .dumbbell, illustration: .splitSquat),
         CatalogExerciseEntry(name: "Goblet Squats", muscleGroup: "Legs", equipment: .dumbbell, illustration: .gobletSquat),
-        CatalogExerciseEntry(name: "Bodyweight Squats", muscleGroup: "Legs", equipment: .bodyweight, illustration: .backSquat),
+        CatalogExerciseEntry(name: "Bodyweight Squats", muscleGroup: "Legs", equipment: .bodyweight, illustration: .bodyweightSquat),
         CatalogExerciseEntry(name: "Hack Squat", muscleGroup: "Legs", equipment: .machine, illustration: .hackSquat),
-        CatalogExerciseEntry(name: "Smith Machine Squat", muscleGroup: "Legs", equipment: .machine, illustration: .hackSquat),
+        CatalogExerciseEntry(name: "Smith Machine Squat", muscleGroup: "Legs", equipment: .machine, illustration: .smithSquat),
         CatalogExerciseEntry(name: "Leg Press", muscleGroup: "Legs", equipment: .machine, illustration: .legPress),
         CatalogExerciseEntry(name: "Leg Extensions", muscleGroup: "Legs", equipment: .machine, illustration: .legExtension),
         CatalogExerciseEntry(name: "Leg Curls", muscleGroup: "Legs", equipment: .machine, illustration: .legCurl),
         CatalogExerciseEntry(name: "Hip Adduction", muscleGroup: "Legs", equipment: .machine, illustration: .hipAdduction, isOnDemandCatalogEntry: true),
-        CatalogExerciseEntry(name: "Hip Abduction", muscleGroup: "Legs", equipment: .machine, illustration: .hipAdduction, isOnDemandCatalogEntry: true),
+        CatalogExerciseEntry(name: "Hip Abduction", muscleGroup: "Legs", equipment: .machine, illustration: .hipAbduction, isOnDemandCatalogEntry: true),
         CatalogExerciseEntry(name: "Lunges", muscleGroup: "Legs", equipment: .dumbbell, illustration: .lunge),
         CatalogExerciseEntry(name: "Walking Lunges", muscleGroup: "Legs", equipment: .dumbbell, illustration: .lunge),
-        CatalogExerciseEntry(name: "Step-Ups", muscleGroup: "Legs", equipment: .dumbbell, illustration: .lunge),
+        CatalogExerciseEntry(name: "Step-Ups", muscleGroup: "Legs", equipment: .dumbbell, illustration: .stepUp),
         CatalogExerciseEntry(name: "Calf Raises", muscleGroup: "Legs", equipment: .machine, illustration: .calfRaise),
         CatalogExerciseEntry(name: "Hip Thrusts", muscleGroup: "Legs", equipment: .barbell, illustration: .hipThrust),
-        CatalogExerciseEntry(name: "Glute Bridges", muscleGroup: "Legs", equipment: .bodyweight, illustration: .hipThrust),
-        CatalogExerciseEntry(name: "Wall Sits", muscleGroup: "Legs", equipment: .bodyweight, illustration: .backSquat),
+        CatalogExerciseEntry(name: "Glute Bridges", muscleGroup: "Legs", equipment: .bodyweight, illustration: .gluteBridge),
+        CatalogExerciseEntry(name: "Wall Sits", muscleGroup: "Legs", equipment: .bodyweight, illustration: .wallSit),
         CatalogExerciseEntry(name: "Kettlebell Swing", muscleGroup: "Legs", equipment: .kettlebell, illustration: .kettlebellSwing, isOnDemandCatalogEntry: true),
         CatalogExerciseEntry(name: "Kettlebell Goblet Squat", muscleGroup: "Legs", equipment: .kettlebell, illustration: .gobletSquat, isOnDemandCatalogEntry: true),
 
         // MARK: Chest
         CatalogExerciseEntry(name: "Bench Press", muscleGroup: "Chest", equipment: .barbell, illustration: .benchPress),
         CatalogExerciseEntry(name: "Incline Bench Press", muscleGroup: "Chest", equipment: .barbell, illustration: .inclinePress),
-        CatalogExerciseEntry(name: "Decline Bench Press", muscleGroup: "Chest", equipment: .barbell, illustration: .benchPress),
+        CatalogExerciseEntry(name: "Decline Bench Press", muscleGroup: "Chest", equipment: .barbell, illustration: .declinePress),
         CatalogExerciseEntry(name: "Dumbbell Press", muscleGroup: "Chest", equipment: .dumbbell, illustration: .benchPress),
         CatalogExerciseEntry(name: "Incline Dumbbell Press", muscleGroup: "Chest", equipment: .dumbbell, illustration: .inclinePress),
-        CatalogExerciseEntry(name: "Decline Dumbbell Press", muscleGroup: "Chest", equipment: .dumbbell, illustration: .benchPress),
+        CatalogExerciseEntry(name: "Decline Dumbbell Press", muscleGroup: "Chest", equipment: .dumbbell, illustration: .declinePress),
         CatalogExerciseEntry(name: "Push-Ups", muscleGroup: "Chest", equipment: .bodyweight, illustration: .pushUp),
-        CatalogExerciseEntry(name: "Knee Push-Ups", muscleGroup: "Chest", equipment: .bodyweight, illustration: .pushUp),
-        CatalogExerciseEntry(name: "Wall Push-Ups", muscleGroup: "Chest", equipment: .bodyweight, illustration: .pushUp),
+        CatalogExerciseEntry(name: "Knee Push-Ups", muscleGroup: "Chest", equipment: .bodyweight, illustration: .kneePushUp),
+        CatalogExerciseEntry(name: "Wall Push-Ups", muscleGroup: "Chest", equipment: .bodyweight, illustration: .wallPushUp),
         CatalogExerciseEntry(name: "Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .chestFly),
-        CatalogExerciseEntry(name: "Incline Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .chestFly),
-        CatalogExerciseEntry(name: "Decline Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .chestFly),
+        CatalogExerciseEntry(name: "Incline Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .inclineFly),
+        CatalogExerciseEntry(name: "Decline Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .declineFly),
         CatalogExerciseEntry(name: "Cable Chest Fly", muscleGroup: "Chest", equipment: .cable, illustration: .chestFly, isOnDemandCatalogEntry: true),
         CatalogExerciseEntry(name: "Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
         CatalogExerciseEntry(name: "Incline Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .inclinePress),
         CatalogExerciseEntry(name: "Flat Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
-        CatalogExerciseEntry(name: "Decline Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
-        CatalogExerciseEntry(name: "Smith Machine Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
-        CatalogExerciseEntry(name: "Smith Machine Incline Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .inclinePress),
-        CatalogExerciseEntry(name: "Smith Machine Decline Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
+        CatalogExerciseEntry(name: "Decline Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .declinePress),
+        CatalogExerciseEntry(name: "Smith Machine Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .smithPress),
+        CatalogExerciseEntry(name: "Smith Machine Incline Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .smithInclinePress),
+        CatalogExerciseEntry(name: "Smith Machine Decline Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .smithDeclinePress),
 
         // MARK: Back
         CatalogExerciseEntry(name: "Deadlifts", muscleGroup: "Back", equipment: .barbell, illustration: .deadlift),
-        CatalogExerciseEntry(name: "Romanian Deadlifts", muscleGroup: "Back", equipment: .barbell, illustration: .deadlift),
+        CatalogExerciseEntry(name: "Romanian Deadlifts", muscleGroup: "Back", equipment: .barbell, illustration: .romanianDeadlift),
         CatalogExerciseEntry(name: "Pull-Ups", muscleGroup: "Back", equipment: .bodyweight, illustration: .pullUp),
         CatalogExerciseEntry(name: "Assisted Pull-Ups", muscleGroup: "Back", equipment: .machine, illustration: .pullUp),
         CatalogExerciseEntry(name: "Lat Pulldowns", muscleGroup: "Back", equipment: .cable, illustration: .latPulldown),
@@ -172,12 +199,12 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Dumbbell Rows", muscleGroup: "Back", equipment: .dumbbell, illustration: .row),
         CatalogExerciseEntry(name: "Bent Over Rows", muscleGroup: "Back", equipment: .barbell, illustration: .row),
         CatalogExerciseEntry(name: "Barbell Rows", muscleGroup: "Back", equipment: .barbell, illustration: .row),
-        CatalogExerciseEntry(name: "T-Bar Row", muscleGroup: "Back", equipment: .barbell, illustration: .row),
-        CatalogExerciseEntry(name: "Chest-Supported Row", muscleGroup: "Back", equipment: .machine, illustration: .row),
-        CatalogExerciseEntry(name: "Face Pulls", muscleGroup: "Back", equipment: .cable, illustration: .row),
-        CatalogExerciseEntry(name: "Reverse Flyes", muscleGroup: "Back", equipment: .dumbbell, illustration: .lateralRaise),
-        CatalogExerciseEntry(name: "Good Mornings", muscleGroup: "Back", equipment: .barbell, illustration: .deadlift),
-        CatalogExerciseEntry(name: "Hyperextensions", muscleGroup: "Back", equipment: .bodyweight, illustration: .deadlift),
+        CatalogExerciseEntry(name: "T-Bar Row", muscleGroup: "Back", equipment: .barbell, illustration: .tBarRow),
+        CatalogExerciseEntry(name: "Chest-Supported Row", muscleGroup: "Back", equipment: .machine, illustration: .chestSupportedRow),
+        CatalogExerciseEntry(name: "Face Pulls", muscleGroup: "Back", equipment: .cable, illustration: .facePull),
+        CatalogExerciseEntry(name: "Reverse Flyes", muscleGroup: "Back", equipment: .dumbbell, illustration: .reverseFly),
+        CatalogExerciseEntry(name: "Good Mornings", muscleGroup: "Back", equipment: .barbell, illustration: .goodMorning),
+        CatalogExerciseEntry(name: "Hyperextensions", muscleGroup: "Back", equipment: .bodyweight, illustration: .backExtension),
 
         // MARK: Shoulders
         CatalogExerciseEntry(name: "Military Press", muscleGroup: "Shoulders", equipment: .barbell, illustration: .shoulderPress),
@@ -188,11 +215,11 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Lateral Raises", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .lateralRaise),
         CatalogExerciseEntry(name: "Lateral Raises (Light)", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .lateralRaise),
         CatalogExerciseEntry(name: "Cable Lateral Raises", muscleGroup: "Shoulders", equipment: .cable, illustration: .lateralRaise),
-        CatalogExerciseEntry(name: "Front Raises", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .lateralRaise),
-        CatalogExerciseEntry(name: "Front Raises (Light)", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .lateralRaise),
-        CatalogExerciseEntry(name: "Rear Delt Flyes", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .lateralRaise),
+        CatalogExerciseEntry(name: "Front Raises", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .frontRaise),
+        CatalogExerciseEntry(name: "Front Raises (Light)", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .frontRaise),
+        CatalogExerciseEntry(name: "Rear Delt Flyes", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .reverseFly),
         CatalogExerciseEntry(name: "Shrugs", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .shrug),
-        CatalogExerciseEntry(name: "Upright Rows", muscleGroup: "Shoulders", equipment: .barbell, illustration: .row),
+        CatalogExerciseEntry(name: "Upright Rows", muscleGroup: "Shoulders", equipment: .barbell, illustration: .uprightRow),
         CatalogExerciseEntry(name: "Kettlebell Clean & Press", muscleGroup: "Shoulders", equipment: .kettlebell, illustration: .shoulderPress, isOnDemandCatalogEntry: true),
 
         // MARK: Biceps
@@ -200,8 +227,8 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Dumbbell Bicep Curls", muscleGroup: "Biceps", equipment: .dumbbell, illustration: .bicepCurl),
         CatalogExerciseEntry(name: "Machine Bicep Curls", muscleGroup: "Biceps", equipment: .machine, illustration: .bicepCurl),
         CatalogExerciseEntry(name: "Hammer Curls", muscleGroup: "Biceps", equipment: .dumbbell, illustration: .bicepCurl),
-        CatalogExerciseEntry(name: "Preacher Curls", muscleGroup: "Biceps", equipment: .barbell, illustration: .bicepCurl),
-        CatalogExerciseEntry(name: "Concentration Curls", muscleGroup: "Biceps", equipment: .dumbbell, illustration: .bicepCurl),
+        CatalogExerciseEntry(name: "Preacher Curls", muscleGroup: "Biceps", equipment: .barbell, illustration: .preacherCurl),
+        CatalogExerciseEntry(name: "Concentration Curls", muscleGroup: "Biceps", equipment: .dumbbell, illustration: .concentrationCurl),
         CatalogExerciseEntry(name: "Reverse Grip Curls", muscleGroup: "Biceps", equipment: .barbell, illustration: .bicepCurl),
         CatalogExerciseEntry(name: "Cable Bicep Curls", muscleGroup: "Biceps", equipment: .cable, illustration: .bicepCurl, isOnDemandCatalogEntry: true),
 
@@ -210,13 +237,13 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Tricep Pushdowns (Cable)", muscleGroup: "Triceps", equipment: .cable, illustration: .tricepPushdown),
         CatalogExerciseEntry(name: "Overhead Tricep Extension (Dumbbell)", muscleGroup: "Triceps", equipment: .dumbbell, illustration: .tricepExtension),
         CatalogExerciseEntry(name: "Tricep Extensions", muscleGroup: "Triceps", equipment: .cable, illustration: .tricepExtension),
-        CatalogExerciseEntry(name: "Skull Crushers", muscleGroup: "Triceps", equipment: .barbell, illustration: .tricepExtension),
+        CatalogExerciseEntry(name: "Skull Crushers", muscleGroup: "Triceps", equipment: .barbell, illustration: .skullCrusher),
         CatalogExerciseEntry(name: "Close Grip Bench Press", muscleGroup: "Triceps", equipment: .barbell, illustration: .benchPress),
         CatalogExerciseEntry(name: "Dips", muscleGroup: "Triceps", equipment: .bodyweight, illustration: .dip),
 
         // MARK: Forearms
-        CatalogExerciseEntry(name: "Wrist Curls", muscleGroup: "Forearms", equipment: .dumbbell, illustration: .bicepCurl),
-        CatalogExerciseEntry(name: "Reverse Wrist Curls", muscleGroup: "Forearms", equipment: .dumbbell, illustration: .bicepCurl),
+        CatalogExerciseEntry(name: "Wrist Curls", muscleGroup: "Forearms", equipment: .dumbbell, illustration: .wristCurl),
+        CatalogExerciseEntry(name: "Reverse Wrist Curls", muscleGroup: "Forearms", equipment: .dumbbell, illustration: .wristCurl),
         CatalogExerciseEntry(name: "Farmer's Carry", muscleGroup: "Forearms", equipment: .dumbbell, illustration: .shrug),
 
         // MARK: Core
@@ -270,8 +297,8 @@ enum ExerciseCatalogMetadata {
         "bulgarian split squat": (.dumbbell, .splitSquat),
         "deadlift": (.barbell, .deadlift),
         "barbell deadlift": (.barbell, .deadlift),
-        "romanian deadlift": (.barbell, .deadlift),
-        "rdl": (.barbell, .deadlift),
+        "romanian deadlift": (.barbell, .romanianDeadlift),
+        "rdl": (.barbell, .romanianDeadlift),
         "goblet squat": (.dumbbell, .gobletSquat),
         "leg curl": (.machine, .legCurl),
         "seated leg curl": (.machine, .legCurl),
@@ -338,15 +365,20 @@ enum ExerciseCatalogMetadata {
         if key.contains("goblet") { return .gobletSquat }
         if key.contains("front squat") { return .frontSquat }
         if key.contains("hack squat") { return .hackSquat }
-        if key.contains("squat") { return .backSquat }
-        if key.contains("deadlift") || key.contains("rdl") { return .deadlift }
-        if key.contains("adduction") || key.contains("abduction") { return .hipAdduction }
+        if key.contains("wall sit") { return .wallSit }
+        if key.contains("squat") { return equipment == .bodyweight ? .bodyweightSquat : .backSquat }
+        if key.contains("romanian") || key.contains("rdl") { return .romanianDeadlift }
+        if key.contains("deadlift") { return .deadlift }
+        if key.contains("abduction") { return .hipAbduction }
+        if key.contains("adduction") { return .hipAdduction }
         if key.contains("leg curl") || key.contains("hamstring curl") { return .legCurl }
         if key.contains("leg extension") { return .legExtension }
         if key.contains("leg press") { return .legPress }
         if key.contains("lunge") || key.contains("step up") { return .lunge }
         if key.contains("calf") { return .calfRaise }
-        if key.contains("hip thrust") || key.contains("glute bridge") { return .hipThrust }
+        if key.contains("glute bridge") { return .gluteBridge }
+        if key.contains("hip thrust") { return .hipThrust }
+        if key.contains("decline") && key.contains("press") { return .declinePress }
         if key.contains("incline") && key.contains("press") { return .inclinePress }
         if key.contains("bench") || key.contains("chest press") { return .benchPress }
         if key.contains("fly") { return .chestFly }
