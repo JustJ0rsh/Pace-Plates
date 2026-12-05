@@ -92,6 +92,7 @@ struct ExerciseCatalogSheet: View {
     @State private var estimated1RMByName: [String: Double] = [:]
     @State private var explicitLoadNames: Set<String> = []
     @State private var activeSection: String? = nil
+    @State private var scrollPosition = ScrollPosition(edge: .top)
     @State private var isCommittingSelection = false
 
     @State private var showingAddCustomExercise = false
@@ -128,7 +129,6 @@ struct ExerciseCatalogSheet: View {
     @FocusState private var isSearchFocused: Bool
 
     private let muscleGroups = ExerciseCatalogMetadata.canonicalMuscleGroups
-    private let topScrollAnchorID = "exercise_picker_scroll_top"
 
     init(
         mode: Mode,
@@ -608,6 +608,10 @@ struct ExerciseCatalogSheet: View {
 
     // MARK: - Exercise List & Scrubber
 
+    private var filterScrollIdentity: String {
+        "\(selectedTab.rawValue)-\(selectedEquipment?.rawValue ?? "all")"
+    }
+
     private func exerciseListContent(sections: [PickerSection]) -> some View {
         let groups = sections.map(\.title)
         return ScrollViewReader { proxy in
@@ -616,45 +620,64 @@ struct ExerciseCatalogSheet: View {
                     emptyStateView
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            Color.clear
-                                .frame(height: 0.5)
-                                .id(topScrollAnchorID)
-
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             if showsSaveHint {
                                 saveHintBanner
+                                    .padding(.bottom, 16)
                             }
 
-                            ForEach(sections) { section in
-                                sectionBlock(for: section.title, items: section.items)
+                            ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
+                                Text(section.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.secondaryTextColor)
+                                    .padding(.leading, 8)
+                                    .padding(.top, sectionIndex == 0 ? 4 : 18)
+                                    .padding(.bottom, 8)
+                                    .accessibilityAddTraits(.isHeader)
                                     .id(section.title)
+
+                                ForEach(Array(section.items.enumerated()), id: \.element.id) { rowIndex, item in
+                                    groupedExerciseRow(
+                                        item,
+                                        isFirst: rowIndex == 0,
+                                        isLast: rowIndex == section.items.count - 1
+                                    )
+                                    .id("\(section.title)::\(item.id)")
+                                }
                             }
 
                             if !preferences.hiddenNames.isEmpty {
                                 hiddenFooterButton
-                                    .padding(.top, 4)
+                                    .padding(.top, 20)
                             }
                         }
                         .scrollTargetLayout()
                         .padding(.horizontal, 16)
-                        .padding(.top, 0)
+                        .padding(.top, 4)
                         .padding(.bottom, 24)
                     }
+                    .id(filterScrollIdentity)
+                    .scrollPosition($scrollPosition)
                     .scrollEdgeEffectStyle(.soft, for: .top)
                     .scrollDismissesKeyboard(.interactively)
                     .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { visibleIDs in
-                        if let firstVisible = groups.first(where: { visibleIDs.contains($0) }) {
+                        let visibleSections = Set(visibleIDs.map { id in
+                            if let range = id.range(of: "::") {
+                                return String(id[..<range.lowerBound])
+                            }
+                            return id
+                        })
+                        if let firstVisible = groups.first(where: { visibleSections.contains($0) }) {
                             activeSection = firstVisible
                         }
                     }
                     .onChange(of: searchText) { _, _ in
-                        resetScrollToTop(proxy: proxy, firstGroup: groups.first)
+                        activeSection = groups.first
+                        scrollPosition.scrollTo(edge: .top)
                     }
-                    .onChange(of: selectedEquipment) { _, _ in
-                        resetScrollToTop(proxy: proxy, firstGroup: groups.first)
-                    }
-                    .onChange(of: selectedTab) { _, _ in
-                        resetScrollToTop(proxy: proxy, firstGroup: groups.first)
+                    .onChange(of: filterScrollIdentity) { _, _ in
+                        activeSection = groups.first
+                        scrollPosition = ScrollPosition(edge: .top)
                     }
                 }
 
@@ -668,11 +691,6 @@ struct ExerciseCatalogSheet: View {
                 .padding(.trailing, 4)
             }
         }
-    }
-
-    private func resetScrollToTop(proxy: ScrollViewProxy, firstGroup: String?) {
-        activeSection = firstGroup
-        proxy.scrollTo(topScrollAnchorID, anchor: .top)
     }
 
     private var saveHintBanner: some View {
@@ -904,38 +922,32 @@ struct ExerciseCatalogSheet: View {
         .accessibilityIdentifier("exercise_picker.manage_hidden")
     }
 
-    private func sectionBlock(for group: String, items: [PickerExerciseItem]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(group)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.secondaryTextColor)
-                .padding(.leading, 8)
-                .accessibilityAddTraits(.isHeader)
+    private func groupedExerciseRow(_ item: PickerExerciseItem, isFirst: Bool, isLast: Bool) -> some View {
+        let topRadius: CGFloat = isFirst ? 24 : 0
+        let bottomRadius: CGFloat = isLast ? 24 : 0
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: topRadius,
+            bottomLeadingRadius: bottomRadius,
+            bottomTrailingRadius: bottomRadius,
+            topTrailingRadius: topRadius,
+            style: .continuous
+        )
 
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    exerciseRow(item)
+        return VStack(spacing: 0) {
+            exerciseRow(item)
+                .padding(.top, isFirst ? 6 : 0)
+                .padding(.bottom, isLast ? 6 : 0)
 
-                    if index < items.count - 1 {
-                        Rectangle()
-                            .fill(themeOption == .light ? Color.black.opacity(0.08) : Color.white.opacity(0.08))
-                            .frame(height: 0.5)
-                            .padding(.leading, 76)
-                            .padding(.trailing, 18)
-                    }
-                }
+            if !isLast {
+                Rectangle()
+                    .fill(themeOption == .light ? Color.black.opacity(0.08) : Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+                    .padding(.leading, 76)
+                    .padding(.trailing, 18)
             }
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(cardSurfaceColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(cardBorderColor, lineWidth: themeOption == .light ? 1 : 0)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
+        .background(shape.fill(cardSurfaceColor))
+        .clipShape(shape)
     }
 
     /// Bodyweight-equipment movements (Push-Ups, Pull-Ups, Plank, Dips…) only show Est. 1RM when a

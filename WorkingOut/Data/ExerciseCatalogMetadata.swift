@@ -178,9 +178,9 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Incline Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .inclineFly),
         CatalogExerciseEntry(name: "Decline Chest Flyes", muscleGroup: "Chest", equipment: .dumbbell, illustration: .declineFly),
         CatalogExerciseEntry(name: "Cable Chest Fly", muscleGroup: "Chest", equipment: .cable, illustration: .chestFly, isOnDemandCatalogEntry: true),
-        CatalogExerciseEntry(name: "Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
+        CatalogExerciseEntry(name: "Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .genericMachine),
         CatalogExerciseEntry(name: "Incline Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .inclinePress),
-        CatalogExerciseEntry(name: "Flat Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .benchPress),
+        CatalogExerciseEntry(name: "Flat Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .genericMachine),
         CatalogExerciseEntry(name: "Decline Machine Chest Press", muscleGroup: "Chest", equipment: .machine, illustration: .declinePress),
         CatalogExerciseEntry(name: "Smith Machine Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .smithPress),
         CatalogExerciseEntry(name: "Smith Machine Incline Bench Press", muscleGroup: "Chest", equipment: .machine, illustration: .smithInclinePress),
@@ -200,7 +200,7 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Bent Over Rows", muscleGroup: "Back", equipment: .barbell, illustration: .row),
         CatalogExerciseEntry(name: "Barbell Rows", muscleGroup: "Back", equipment: .barbell, illustration: .row),
         CatalogExerciseEntry(name: "T-Bar Row", muscleGroup: "Back", equipment: .barbell, illustration: .tBarRow),
-        CatalogExerciseEntry(name: "Chest-Supported Row", muscleGroup: "Back", equipment: .machine, illustration: .chestSupportedRow),
+        CatalogExerciseEntry(name: "Chest-Supported Row", muscleGroup: "Back", equipment: .dumbbell, illustration: .chestSupportedRow),
         CatalogExerciseEntry(name: "Face Pulls", muscleGroup: "Back", equipment: .cable, illustration: .facePull),
         CatalogExerciseEntry(name: "Reverse Flyes", muscleGroup: "Back", equipment: .dumbbell, illustration: .reverseFly),
         CatalogExerciseEntry(name: "Good Mornings", muscleGroup: "Back", equipment: .barbell, illustration: .goodMorning),
@@ -220,7 +220,7 @@ enum ExerciseCatalogMetadata {
         CatalogExerciseEntry(name: "Rear Delt Flyes", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .reverseFly),
         CatalogExerciseEntry(name: "Shrugs", muscleGroup: "Shoulders", equipment: .dumbbell, illustration: .shrug),
         CatalogExerciseEntry(name: "Upright Rows", muscleGroup: "Shoulders", equipment: .barbell, illustration: .uprightRow),
-        CatalogExerciseEntry(name: "Kettlebell Clean & Press", muscleGroup: "Shoulders", equipment: .kettlebell, illustration: .shoulderPress, isOnDemandCatalogEntry: true),
+        CatalogExerciseEntry(name: "Kettlebell Clean & Press", muscleGroup: "Shoulders", equipment: .kettlebell, illustration: .genericKettlebell, isOnDemandCatalogEntry: true),
 
         // MARK: Biceps
         CatalogExerciseEntry(name: "Bicep Curls", muscleGroup: "Biceps", equipment: .dumbbell, illustration: .bicepCurl),
@@ -314,7 +314,36 @@ enum ExerciseCatalogMetadata {
         "hip thrust": (.barbell, .hipThrust),
         "calf raise": (.machine, .calfRaise),
         "kettlebell swings": (.kettlebell, .kettlebellSwing),
+        "barbell curl": (.barbell, .genericBarbell),
+        "barbell bicep curl": (.barbell, .genericBarbell),
+        "ez bar curl": (.barbell, .genericBarbell),
+        "abductor": (.machine, .hipAbduction),
+        "adductor": (.machine, .hipAdduction),
+        "hip abductor": (.machine, .hipAbduction),
+        "hip adductor": (.machine, .hipAdduction),
+        "seated abductor": (.machine, .hipAbduction),
+        "seated adductor": (.machine, .hipAdduction),
+        "seated hip abductor": (.machine, .hipAbduction),
+        "seated hip adductor": (.machine, .hipAdduction),
+        "leg abductor": (.machine, .hipAbduction),
+        "leg adductor": (.machine, .hipAdduction),
+        "outer thigh": (.machine, .hipAbduction),
+        "inner thigh": (.machine, .hipAdduction),
+        "outer thigh machine": (.machine, .hipAbduction),
+        "inner thigh machine": (.machine, .hipAdduction),
     ]
+
+    /// Strips read-only workout template suffixes like `" - Set 1"` or `" - Warm-up"` for lookup.
+    private static func stripTemplateSuffix(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(
+            of: #"\s*-\s*(set\s*\d+|warm[\s-]*up|working\s*set\s*\d*)$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) else {
+            return trimmed
+        }
+        return String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     static var onDemandCatalogEntries: [CatalogExerciseEntry] {
         entries.filter(\.isOnDemandCatalogEntry)
@@ -325,7 +354,8 @@ enum ExerciseCatalogMetadata {
         muscleGroup: String,
         equipmentOverride: ExerciseEquipment? = nil
     ) -> (equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey) {
-        let key = normalize(name)
+        let baseName = stripTemplateSuffix(name)
+        let key = normalize(baseName)
         if let entry = byNormalizedName[key] {
             let equipment = equipmentOverride ?? entry.equipment
             return (equipment, entry.illustration)
@@ -335,7 +365,7 @@ enum ExerciseCatalogMetadata {
             return (equipment, alias.illustration)
         }
         // Plural / shorthand / alias-equivalent names ("DB Row", "Front Squat") share the entry's art.
-        if let entry = catalogEntry(matching: name) {
+        if let entry = catalogEntry(matching: baseName) {
             return (equipmentOverride ?? entry.equipment, entry.illustration)
         }
 
@@ -345,17 +375,20 @@ enum ExerciseCatalogMetadata {
     }
 
     private static func inferEquipment(fromNormalized key: String, muscleGroup: String) -> ExerciseEquipment {
-        if key.contains("kettlebell") || key.hasPrefix("kb ") { return .kettlebell }
+        if key.contains("kettlebell") || containsWord(key, anyOf: ["kb", "kbs"]) { return .kettlebell }
+        if key.contains("band") || key.contains("banded") { return .other }
         if key.contains("cable") || key.contains("pulldown") || key.contains("pushdown") || key.contains("face pull") { return .cable }
-        if key.contains("smith") || key.contains("machine") || key.contains("leg press") || key.contains("hack squat")
-            || key.contains("leg curl") || key.contains("leg extension") || key.contains("adduction") || key.contains("abduction")
+        if key.contains("dumbbell") || containsWord(key, anyOf: ["db", "dbs"]) || key.contains("goblet") || key.contains("hammer curl") || key.contains("arnold") { return .dumbbell }
+        if key.contains("smith") || key.contains("machine") || key.contains("pec deck") || key.contains("leg press") || key.contains("hack squat")
+            || key.contains("leg curl") || key.contains("leg extension")
+            || (!key.contains("shoulder") && (key.contains("adduction") || key.contains("abduction") || key.contains("adductor") || key.contains("abductor") || key.contains("inner thigh") || key.contains("outer thigh")))
             || key.contains("elliptical") || key.contains("stationary bike") || key.contains("treadmill") { return .machine }
-        if key.contains("dumbbell") || key.hasPrefix("db ") || key.contains("goblet") || key.contains("hammer curl") || key.contains("arnold") { return .dumbbell }
-        if key.contains("barbell") || key.hasPrefix("bb ") || key.contains("deadlift") || key.contains("bench press")
+        if key.contains("barbell") || containsWord(key, anyOf: ["bb"]) || key.contains("deadlift") || key.contains("bench press")
             || key.contains("skull crusher") || key.contains("ez bar") || key.contains("good morning") { return .barbell }
-        if key.contains("bodyweight") || key.contains("push up") || key.contains("pull up") || key.contains("chin up")
+        if key.contains("bodyweight") || key.contains("air squat") || key.contains("push up") || key.contains("pull up") || key.contains("chin up")
             || key.contains("plank") || key.contains("crunch") || key.contains("burpee") || key.contains("dip")
-            || key.contains("wall sit") || key.contains("glute bridge") || key.contains("walking") || key.contains("running") { return .bodyweight }
+            || key.contains("wall sit") || key.contains("glute bridge") || key.contains("nordic") || key.contains("glute ham")
+            || key.contains("walking") || key.contains("running") { return .bodyweight }
         if muscleGroup.lowercased() == "core" { return .bodyweight }
         return .other
     }
@@ -365,49 +398,71 @@ enum ExerciseCatalogMetadata {
         equipment: ExerciseEquipment,
         muscleGroup: String
     ) -> ExerciseIllustrationKey {
+        // Explicit shoulder abduction must never map to seated hip abduction.
+        if key.contains("shoulder") && (key.contains("abduction") || key.contains("abductor")) { return .lateralRaise }
+        if key.contains("abduction") || key.contains("abductor") || key.contains("outer thigh") { return .hipAbduction }
+        if key.contains("adduction") || key.contains("adductor") || key.contains("inner thigh") { return .hipAdduction }
+        if key.contains("glute ham") || containsWord(key, anyOf: ["ghr"]) || key.contains("back extension") || key.contains("hyperextension") { return .backExtension }
+        if key.contains("nordic") { return .legCurl }
         if key.contains("split squat") { return .splitSquat }
         if key.contains("goblet") { return .gobletSquat }
         if key.contains("front squat") { return .frontSquat }
         if key.contains("hack squat") { return .hackSquat }
+        if key.contains("smith") && key.contains("squat") { return .smithSquat }
         if key.contains("wall sit") { return .wallSit }
         if key.contains("squat") { return equipment == .bodyweight ? .bodyweightSquat : .backSquat }
-        if key.contains("romanian") || key.contains("rdl") { return .romanianDeadlift }
+        if key.contains("romanian") || containsWord(key, anyOf: ["rdl", "rdls"]) { return .romanianDeadlift }
+        if key.contains("good morning") { return .goodMorning }
         if key.contains("deadlift") { return .deadlift }
-        if key.contains("abduction") { return .hipAbduction }
-        if key.contains("adduction") { return .hipAdduction }
         if key.contains("leg curl") || key.contains("hamstring curl") { return .legCurl }
         if key.contains("leg extension") { return .legExtension }
         if key.contains("leg press") { return .legPress }
-        if key.contains("lunge") || key.contains("step up") { return .lunge }
+        if key.contains("step up") { return .stepUp }
+        if key.contains("lunge") { return .lunge }
         if key.contains("calf") { return .calfRaise }
         // Hanging / lying leg & knee raises are core flexion, never a shoulder raise.
         if key.contains("leg raise") || key.contains("knee raise") || key.contains("hanging raise") { return .crunch }
         if key.contains("glute bridge") { return .gluteBridge }
         if key.contains("hip thrust") { return .hipThrust }
+        // Match dips before bench so "Bench Dips" never renders as Bench Press.
+        if key.contains("dip") { return .dip }
+        if key.contains("smith") && key.contains("incline") { return .smithInclinePress }
+        if key.contains("smith") && key.contains("decline") { return .smithDeclinePress }
+        if key.contains("smith") && (key.contains("bench") || key.contains("press")) { return .smithPress }
+        if key.contains("decline") && key.contains("fly") { return .declineFly }
+        if key.contains("incline") && key.contains("fly") { return .inclineFly }
         if key.contains("decline") && key.contains("press") { return .declinePress }
         if key.contains("incline") && key.contains("press") { return .inclinePress }
+        if key.contains("chest press") && equipment == .machine { return .genericMachine }
         if key.contains("bench") || key.contains("chest press") { return .benchPress }
-        // Rear-delt / reverse fly before the generic chest fly so it never renders as a pec fly.
-        if key.contains("reverse fly") || key.contains("rear delt") || key.contains("reverse flye") { return .reverseFly }
-        if key.contains("fly") { return .chestFly }
+        // Rear-delt / reverse fly before generic chest fly so it never renders as a pec fly.
+        if key.contains("reverse fly") || key.contains("rear delt") || key.contains("reverse flye") || key.contains("reverse pec deck") { return .reverseFly }
+        if key.contains("fly") || key.contains("pec deck") || key.contains("cable crossover") { return .chestFly }
+        if key.contains("wall push up") { return .wallPushUp }
+        if key.contains("knee push up") { return .kneePushUp }
         if key.contains("push up") { return .pushUp }
         if key.contains("pull up") || key.contains("chin up") { return .pullUp }
         if key.contains("pulldown") { return .latPulldown }
         if key.contains("face pull") { return .facePull }
         if key.contains("upright row") { return .uprightRow }
+        if key.contains("chest supported") && containsWord(key, anyOf: ["row", "rows"]) { return .chestSupportedRow }
+        if key.contains("t bar") || key.contains("landmine row") { return .tBarRow }
         if key.contains("rowing") || key.contains("rower") { return .cardioRow }
         // Word-boundary row match so "throw", "arrow", "narrow" never map to a row.
-        if containsWord(key, anyOf: ["row", "rows"]) { return .row }
-        if key.contains("shoulder press") || key.contains("overhead press") || key.contains("military press") { return .shoulderPress }
-        // Hanging / lying leg & knee raises are core flexion, not shoulder raises.
+        if containsWord(key, anyOf: ["row", "rows"]) { return equipment == .cable ? .genericCable : .row }
+        if key.contains("shoulder press") || key.contains("overhead press") || key.contains("military press") || key.contains("arnold") { return .shoulderPress }
         if key.contains("front raise") { return .frontRaise }
-        if key.contains("calf raise") { return .calfRaise }
-        if key.contains("raise") { return .lateralRaise }
-        if key.contains("shrug") || key.contains("carry") { return .shrug }
+        if key.contains("lateral raise") || key.contains("side raise") || key.contains("delt raise") || key.contains("y raise") { return .lateralRaise }
+        if key.contains("shrug") || key.contains("carry") || key.contains("farmer") { return .shrug }
         if key.contains("pushdown") { return .tricepPushdown }
-        if key.contains("tricep") || key.contains("skull") { return .tricepExtension }
-        if key.contains("dip") { return .dip }
-        if key.contains("curl") { return .bicepCurl }
+        if key.contains("skull") { return .skullCrusher }
+        if key.contains("tricep") { return .tricepExtension }
+        if key.contains("wrist curl") { return .wristCurl }
+        if key.contains("preacher") { return .preacherCurl }
+        if key.contains("concentration") { return .concentrationCurl }
+        if key.contains("curl") && !key.contains("leg") && !key.contains("hamstring") {
+            return equipment == .barbell ? .genericBarbell : .bicepCurl
+        }
         if key.contains("swing") && equipment == .kettlebell { return .kettlebellSwing }
         if key.contains("plank") { return .plank }
         if key.contains("crunch") || key.contains("sit up") || key.contains("twist") { return .crunch }
@@ -513,9 +568,23 @@ enum ExerciseCatalogMetadata {
         "lying leg curl": "Leg Curls",
         "quad extension": "Leg Extensions",
         "hip adductor": "Hip Adduction",
+        "adductor": "Hip Adduction",
         "adductor machine": "Hip Adduction",
+        "seated adductor": "Hip Adduction",
+        "seated hip adductor": "Hip Adduction",
+        "leg adductor": "Hip Adduction",
+        "inner thigh": "Hip Adduction",
+        "inner thigh machine": "Hip Adduction",
         "hip abductor": "Hip Abduction",
+        "abductor": "Hip Abduction",
         "abductor machine": "Hip Abduction",
+        "seated abductor": "Hip Abduction",
+        "seated hip abductor": "Hip Abduction",
+        "leg abductor": "Hip Abduction",
+        "outer thigh": "Hip Abduction",
+        "outer thigh machine": "Hip Abduction",
+        "air squat": "Bodyweight Squats",
+        "barbell deadlift": "Deadlifts",
         "standing calf raise": "Calf Raises",
         "barbell hip thrust": "Hip Thrusts",
         "farmer walk": "Farmer's Carry",
@@ -570,10 +639,11 @@ enum ExerciseCatalogMetadata {
     /// Bundled catalog entry that `name` refers to: exact normalized match first, then the
     /// plural/shorthand-insensitive canonical key, then a known alias. Pure lookup; never writes.
     static func catalogEntry(matching name: String) -> CatalogExerciseEntry? {
-        let normalized = normalize(name)
+        let baseName = stripTemplateSuffix(name)
+        let normalized = normalize(baseName)
         guard !normalized.isEmpty else { return nil }
         if let exact = byNormalizedName[normalized] { return exact }
-        let canonical = canonicalKey(name)
+        let canonical = canonicalKey(baseName)
         if let byCanonical = entriesByCanonicalKey[canonical] { return byCanonical }
         if let target = aliasToEntryName[canonical], let entry = entryByName[target] { return entry }
         return nil
@@ -672,11 +742,31 @@ enum ExerciseCatalogMetadata {
 
     /// Muscle group to *display* for a persisted definition. Empty or `"Other"` groups that match a
     /// catalog entry or alias (e.g. an imported "Hip Adduction") display under the catalog group.
+    /// Also regroups unambiguous hip/thigh abductor & adductor records stored under Shoulders/Delts.
     /// Display-only: the stored record is never mutated.
     static func displayMuscleGroup(name: String, storedGroup: String) -> String {
+        let baseName = stripTemplateSuffix(name)
+        let normalized = normalize(baseName)
         let trimmed = storedGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let isUnambiguousHipAbductionAdduction = !normalized.contains("shoulder")
+            && !normalized.contains("delt")
+            && (normalized.contains("abductor") || normalized.contains("adductor")
+                || normalized.contains("hip abduction") || normalized.contains("hip adduction")
+                || normalized.contains("inner thigh") || normalized.contains("outer thigh"))
+        if isUnambiguousHipAbductionAdduction,
+           trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("Other") == .orderedSame
+            || trimmed.caseInsensitiveCompare("Shoulders") == .orderedSame
+            || trimmed.caseInsensitiveCompare("Delts") == .orderedSame {
+            return "Legs"
+        }
+
         if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Other") == .orderedSame {
-            if let entry = catalogEntry(matching: name) { return entry.muscleGroup }
+            if let entry = catalogEntry(matching: baseName) { return entry.muscleGroup }
+            if normalized.contains("glute ham") || containsWord(normalized, anyOf: ["ghr"]) || normalized.contains("nordic") {
+                return "Legs"
+            }
             return "Other"
         }
         if let canonical = canonicalMuscleGroups.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {

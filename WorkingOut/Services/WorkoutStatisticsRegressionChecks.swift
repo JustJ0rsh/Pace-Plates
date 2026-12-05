@@ -467,6 +467,36 @@ enum WorkoutStatisticsRegressionChecks {
                     && ExerciseCatalogMetadata.launchSynonymMerge(forName: "Rows", muscleGroup: "Chest") == nil,
                   "launch synonym merge matches exact trimmed name and exact group only")
 
+        for name in ["Abductor", "Seated Abductor", "Outer Thigh", "Leg Abductor"] {
+            let art = ExerciseCatalogMetadata.resolve(name: name, muscleGroup: "Other")
+            try check(art.equipment == .machine && art.illustration == .hipAbduction, "\(name) maps to Legs hip abduction machine")
+            try check(ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Other") == "Legs"
+                        && ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Shoulders") == "Legs",
+                      "\(name) displays under Legs even if stored under Other or Shoulders")
+        }
+        for name in ["Adductor", "Seated Adductor", "Inner Thigh", "Leg Adductor"] {
+            let art = ExerciseCatalogMetadata.resolve(name: name, muscleGroup: "Other")
+            try check(art.equipment == .machine && art.illustration == .hipAdduction, "\(name) maps to Legs hip adduction machine")
+            try check(ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Other") == "Legs"
+                        && ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Delts") == "Legs",
+                      "\(name) displays under Legs even if stored under Other or Delts")
+        }
+        try check(ExerciseCatalogMetadata.resolve(name: "Dumbbell Shoulder Abduction", muscleGroup: "Shoulders").illustration == .lateralRaise,
+                  "shoulder abduction never maps to seated hip abduction")
+        try check(ExerciseCatalogMetadata.resolve(name: "Glute Ham Raise", muscleGroup: "").illustration == .backExtension
+                    && ExerciseCatalogMetadata.displayMuscleGroup(name: "Glute Ham Raise", storedGroup: "") == "Legs",
+                  "Glute Ham Raise maps to Legs posterior-chain artwork, never lateral raise")
+        try check(ExerciseCatalogMetadata.resolve(name: "Nordic Curl", muscleGroup: "").illustration == .legCurl
+                    && ExerciseCatalogMetadata.displayMuscleGroup(name: "Nordic Curl", storedGroup: "") == "Legs",
+                  "Nordic Curl maps to Legs leg curl, never bicep curl")
+        try check(ExerciseCatalogMetadata.resolve(name: "Bench Dips", muscleGroup: "").illustration == .dip,
+                  "Bench Dips maps to dips, never bench press")
+        try check(ExerciseCatalogMetadata.resolve(name: "DB Step Up", muscleGroup: "") == (.dumbbell, .stepUp),
+                  "DB Step Up resolves dumbbell step-up")
+        try check(ExerciseCatalogMetadata.displayMuscleGroup(name: "Back Squat - Set 1", storedGroup: "") == "Legs"
+                    && ExerciseCatalogMetadata.resolve(name: "Back Squat - Set 1", muscleGroup: "") == (.barbell, .backSquat),
+                  "template set suffixes resolve to the base exercise")
+
         let benchID = UUID()
         let inlineChoice = CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press", existing: [])
         try check(inlineChoice.key == benchID.uuidString && inlineChoice.catalogExerciseId == benchID.uuidString
