@@ -752,14 +752,14 @@ struct ExerciseCatalogSheet: View {
     }
 
     private var formPreviewIntroSheet: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             ExerciseThumbnailView(
                 illustration: .backSquat,
                 equipment: .barbell,
-                size: 164,
+                size: 128,
                 animated: true
             )
-            .padding(.top, 8)
+            .padding(.top, 18)
 
             VStack(spacing: 6) {
                 Text("Preview Form Instantly")
@@ -769,6 +769,7 @@ struct ExerciseCatalogSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondaryTextColor)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 8)
 
@@ -782,9 +783,10 @@ struct ExerciseCatalogSheet: View {
                         Text("Press & hold any exercise")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.textColor)
-                        Text("Watch the animated movement preview and jump to history or edit tags.")
+                        Text("Watch the animated movement preview, view history, or edit tags.")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondaryTextColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 HStack(alignment: .top, spacing: 12) {
@@ -799,6 +801,7 @@ struct ExerciseCatalogSheet: View {
                         Text("Long-press to bookmark favorites so they live right in Saved.")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondaryTextColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -1227,15 +1230,20 @@ struct ExerciseCatalogSheet: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(AppTheme.secondaryTextColor)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .contentShape(Circle())
                 .accessibilityLabel("Clear search")
+                .accessibilityIdentifier("exercise_picker.search.clear")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.leading, 16)
+        .padding(.trailing, searchText.isEmpty ? 16 : 8)
+        .padding(.vertical, 8)
         .frame(minHeight: 48)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .glassEffect(.regular, in: .capsule)
     }
 
     // MARK: - New Custom Exercise Sheet

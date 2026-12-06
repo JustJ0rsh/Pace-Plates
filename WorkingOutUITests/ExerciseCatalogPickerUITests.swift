@@ -213,4 +213,135 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         app.buttons["exercise_picker.close"].tap()
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
     }
+
+    func testFullCatalogQAFiltersIntroBannerMultiSelectLongPressAndAbductorMapping() {
+        let app = launchApp()
+        defer { app.terminate() }
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), app.debugDescription)
+
+        let startWorkout = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(startWorkout.waitForExistence(timeout: 10), app.debugDescription)
+        reveal(startWorkout, in: app)
+        startWorkout.tap()
+
+        let addExercise = app.buttons["Add Exercise"]
+        reveal(addExercise, in: app)
+        addExercise.tap()
+
+        let searchField = app.searchFields["exercise_picker.search"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
+
+        // 1. One-time intro banner: tapping opens guide, "Got It" keeps banner until X is tapped,
+        //    and tapping X permanently dismisses it across picker re-opens.
+        let introBanner = app.otherElements["exercise_picker.save_hint"]
+        let introText = app.staticTexts["Press & hold any exercise"]
+        XCTAssertTrue(introText.waitForExistence(timeout: 5), app.debugDescription)
+        introText.tap()
+
+        let gotIt = app.buttons["exercise_picker.intro.got_it"]
+        XCTAssertTrue(gotIt.waitForExistence(timeout: 5), "Tapping intro banner should open Preview Form Instantly sheet")
+        attachScreenshot("qa-01-intro-guide-sheet")
+        gotIt.tap()
+        XCTAssertTrue(introText.waitForExistence(timeout: 5), "Intro banner must stay visible until X is pressed")
+
+        let dismissHint = app.buttons["exercise_picker.save_hint.dismiss"]
+        XCTAssertTrue(dismissHint.waitForExistence(timeout: 5), app.debugDescription)
+        dismissHint.tap()
+        XCTAssertFalse(introText.waitForExistence(timeout: 2), "Tapping X should hide intro banner immediately")
+        XCTAssertFalse(introBanner.exists, "Intro banner container should be removed after pressing X")
+
+        // Close and reopen picker to confirm intro banner never comes back.
+        app.buttons["exercise_picker.close"].tap()
+        XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
+        addExercise.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(introText.waitForExistence(timeout: 2), "Intro banner must never reappear after X was pressed")
+
+        // 2. Equipment filter chips + downward scroll stability.
+        let barbellChip = app.buttons["exercise_picker.equipment.barbell"]
+        XCTAssertTrue(barbellChip.waitForExistence(timeout: 5), app.debugDescription)
+        barbellChip.tap()
+        app.swipeUp()
+        app.swipeUp()
+        attachScreenshot("qa-02-barbell-filter-scrolled")
+
+        // Machine sits past the right edge of the horizontal filter row on iPhone; scroll the chips left first.
+        let dumbbellChip = app.buttons["exercise_picker.equipment.dumbbell"]
+        XCTAssertTrue(dumbbellChip.waitForExistence(timeout: 5), app.debugDescription)
+        dumbbellChip.swipeLeft()
+
+        let machineChip = app.buttons["exercise_picker.equipment.machine"]
+        XCTAssertTrue(machineChip.waitForExistence(timeout: 5), app.debugDescription)
+        machineChip.tap()
+        app.swipeUp()
+        attachScreenshot("qa-03-machine-filter-scrolled")
+        machineChip.tap() // clear filter
+
+        // 3. Abductor & Adductor resolve under Legs / Machine (never Shoulders/Delts).
+        searchField.tap()
+        searchField.typeText("abductor")
+        let hipAbduction = app.buttons.containing(.staticText, identifier: "Hip Abduction").firstMatch
+        XCTAssertTrue(hipAbduction.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Legs"].exists, "Hip Abduction must appear under Legs")
+        XCTAssertFalse(app.staticTexts["Shoulders"].exists, "Hip Abduction must not appear under Shoulders")
+        XCTAssertTrue(hipAbduction.label.contains("Machine"), "Hip Abduction must show Machine: \(hipAbduction.label)")
+        attachScreenshot("qa-04-abductor-legs-machine")
+
+        let clearSearch = app.buttons["exercise_picker.search.clear"]
+        XCTAssertTrue(clearSearch.waitForExistence(timeout: 5), app.debugDescription)
+        clearSearch.tap()
+
+        searchField.tap()
+        searchField.typeText("adductor")
+        let hipAdduction = app.buttons.containing(.staticText, identifier: "Hip Adduction").firstMatch
+        XCTAssertTrue(hipAdduction.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Legs"].exists, "Hip Adduction must appear under Legs")
+        XCTAssertFalse(app.staticTexts["Shoulders"].exists, "Hip Adduction must not appear under Shoulders")
+        XCTAssertTrue(hipAdduction.label.contains("Machine"), "Hip Adduction must show Machine: \(hipAdduction.label)")
+        clearSearch.tap()
+
+        // Dismiss keyboard cleanly if visible.
+        if app.keyboards.buttons["Search"].exists {
+            app.keyboards.buttons["Search"].tap()
+        }
+
+        // 4. Long-press animated Form Preview context menu + Save Exercise + Saved tab verification.
+        let bwSquat = app.buttons.containing(.staticText, identifier: "Bodyweight Squats").firstMatch
+        XCTAssertTrue(bwSquat.waitForExistence(timeout: 8), app.debugDescription)
+        bwSquat.press(forDuration: 1.0)
+        let saveAction = app.buttons["Save Exercise"]
+        XCTAssertTrue(saveAction.waitForExistence(timeout: 5), "Long-press should present context menu with Save Exercise")
+        attachScreenshot("qa-05-long-press-form-preview")
+        saveAction.tap()
+
+        app.buttons["exercise_picker.tab.saved"].tap()
+        XCTAssertTrue(app.staticTexts["Bodyweight Squats"].waitForExistence(timeout: 8), "Saved tab should display bookmarked exercise")
+        attachScreenshot("qa-06-saved-tab-bookmarked")
+        app.buttons["exercise_picker.tab.catalog"].tap()
+
+        // 5. Center-tap multi-select toggle (must NOT activate underlying row) + Add (2) batch commit.
+        let multiSelect = app.buttons["exercise_picker.multi_select"]
+        XCTAssertTrue(multiSelect.waitForExistence(timeout: 5), app.debugDescription)
+        multiSelect.tap()
+        XCTAssertFalse(app.navigationBars["Edit Set"].exists, "Center-tapping multi-select must not open an underlying exercise row")
+
+        XCTAssertTrue(bwSquat.waitForExistence(timeout: 5), app.debugDescription)
+        bwSquat.tap()
+        let splitSquat = app.buttons.containing(.staticText, identifier: "Bulgarian Split Squats").firstMatch
+        XCTAssertTrue(splitSquat.waitForExistence(timeout: 5), app.debugDescription)
+        splitSquat.tap()
+
+        let addSelected = app.buttons["exercise_picker.add_selected"]
+        XCTAssertTrue(addSelected.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(addSelected.label, "Add (2)", app.debugDescription)
+        attachScreenshot("qa-07-multi-select-add-2")
+        addSelected.tap()
+
+        // Picker dismisses cleanly and both exercises are present in the workout session.
+        XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Bodyweight Squats"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Bulgarian Split Squats"].waitForExistence(timeout: 5), app.debugDescription)
+    }
 }
