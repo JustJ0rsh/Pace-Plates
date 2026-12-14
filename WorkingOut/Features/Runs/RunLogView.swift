@@ -459,6 +459,7 @@ struct RunLogView: View {
                                                             showDeleteConfirm = true
                                                         }
                                                     )
+                                                    .contentShape(Rectangle())
                                                 }
                                                 .buttonStyle(.plain)
                                                 .accessibilityIdentifier("runs.history.row." + String(describing: session.persistentModelID))
