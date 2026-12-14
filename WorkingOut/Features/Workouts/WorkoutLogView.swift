@@ -15,10 +15,6 @@ struct WorkoutLogView: View {
     @Query private var plannedSessions: [PlannedSession]
     @Query private var trainingPlans: [TrainingPlan]
     @Query(sort: [SortDescriptor<ExerciseDefinition>(\.name)]) private var exerciseDefinitions: [ExerciseDefinition]
-    @Query(filter: #Predicate<HealthWorkoutInboxItem> {
-        $0.statusRaw == "pending" && $0.healthDeletionObservedAt == nil
-    })
-    private var pendingInboxItems: [HealthWorkoutInboxItem]
     @State private var newSessionToOpen: WorkoutSession? = nil
     @State private var pastSessionID: UUID? = nil
     @State private var newlyCreatedSessionID: UUID? = nil
@@ -270,23 +266,7 @@ struct WorkoutLogView: View {
                         NavigationLink {
                             WearableInboxView()
                         } label: {
-                            Image(systemName: "tray.fill")
-                                .foregroundStyle(AppTheme.toolbarButtonColor)
-                                .overlay(alignment: .topTrailing) {
-                                    if !pendingInboxItems.isEmpty {
-                                        Text("\(min(pendingInboxItems.count, 99))")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .padding(3)
-                                            .frame(minWidth: 15)
-                                            .background(Color.red)
-                                            .clipShape(Capsule())
-                                            .offset(x: 8, y: -8)
-                                    }
-                                }
-                                .accessibilityLabel(pendingInboxItems.isEmpty
-                                    ? "Workout Inbox"
-                                    : "Workout Inbox, \(pendingInboxItems.count) pending")
+                            WearableInboxLabel()
                         }
                         .accessibilityIdentifier("workouts.wearableInbox")
 
@@ -534,6 +514,35 @@ struct WorkoutLogView: View {
     private func availableCategories() -> [String] {
         let groups = Set(exerciseDefinitions.map { $0.muscleGroup.trimmingCharacters(in: .whitespacesAndNewlines) })
         return groups.filter { !$0.isEmpty }.sorted()
+    }
+}
+
+// Keep inbox observation separate from the workout chart and history filters.
+private struct WearableInboxLabel: View {
+    @Query(filter: #Predicate<HealthWorkoutInboxItem> {
+        $0.statusRaw == "pending" && $0.healthDeletionObservedAt == nil
+    })
+    private var pendingInboxItems: [HealthWorkoutInboxItem]
+
+    var body: some View {
+        let pendingCount = WearableWorkoutInboxService.pendingBadgeCount(for: pendingInboxItems)
+        Image(systemName: "tray.fill")
+            .foregroundStyle(AppTheme.toolbarButtonColor)
+            .overlay(alignment: .topTrailing) {
+                if pendingCount > 0 {
+                    Text("\(min(pendingCount, 99))")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(3)
+                        .frame(minWidth: 15)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                        .offset(x: 8, y: -8)
+                }
+            }
+            .accessibilityLabel(pendingCount == 0
+                ? "Workout Inbox"
+                : "Workout Inbox, \(pendingCount) pending")
     }
 }
 

@@ -520,6 +520,62 @@ enum WearableWorkoutInboxService {
             return 0
         }
 
+        let kept = consolidate(items) { duplicate, canonical in
+            updateLinkedSession(for: canonical, sessions: sessions)
+            context.delete(duplicate)
+        }
+        let removedCount = items.count - kept.count
+        guard removedCount > 0 else { return 0 }
+        return PersistenceSave.commit(context, action: "repair wearable inbox duplicates")
+            ? removedCount
+            : 0
+    }
+
+    /// Preview late arrivals without saving, deleting restored records, or polling Health.
+    static func pendingBadgeCount(for items: [HealthWorkoutInboxItem]) -> Int {
+        guard items.count > 1 else { return items.count }
+
+        // Avoid pairwise matching for ordinary, separate workouts. Only a shared
+        // identifier, overlapping sessions or close start times can match.
+        var seen = Set<String>()
+        var previousEnd = Date.distantPast
+        let tolerance = max(fingerprintDateTolerance, crossSourceDateTolerance)
+        let needsReview = items.sorted { $0.startDate < $1.startDate }.contains { item in
+            if item.startDate.timeIntervalSince(previousEnd) <= tolerance { return true }
+            previousEnd = max(item.startDate, item.endDate)
+            var keys = knownHealthWorkoutUUIDs(for: item)
+            if let sync = normalizedString(item.healthSyncIdentifier) { keys.insert(sync) }
+            if let external = normalizedString(item.healthExternalUUID) { keys.insert(external) }
+            guard seen.isDisjoint(with: keys) else { return true }
+            seen.formUnion(keys)
+            return false
+        }
+        guard needsReview else { return items.count }
+
+        // Merging can add aliases or change the canonical source used by later
+        // matches. Replay the same rules on detached copies of pending rows.
+        let copies = items.map { item in
+            let copy = HealthWorkoutInboxItem(
+                id: item.id, healthWorkoutUUID: item.healthWorkoutUUID,
+                startDate: item.startDate, endDate: item.endDate,
+                activityType: item.activityType, duration: item.duration,
+                calories: item.calories, avgHeartRate: item.avgHeartRate,
+                sourceName: item.sourceName, sourceBundleIdentifier: item.sourceBundleIdentifier,
+                healthSyncIdentifier: item.healthSyncIdentifier, healthSyncVersion: item.healthSyncVersion,
+                healthExternalUUID: item.healthExternalUUID,
+                alternateHealthWorkoutUUIDsRaw: item.alternateHealthWorkoutUUIDsRaw
+            )
+            copy.createdAt = item.createdAt
+            copy.linkedWorkoutSessionID = item.linkedWorkoutSessionID
+            return copy
+        }
+        return consolidate(copies) { _, _ in }.count
+    }
+
+    private static func consolidate(
+        _ items: [HealthWorkoutInboxItem],
+        didMerge: (HealthWorkoutInboxItem, HealthWorkoutInboxItem) -> Void
+    ) -> [HealthWorkoutInboxItem] {
         let sortedItems = items.sorted {
             let leftScore = canonicalScore($0)
             let rightScore = canonicalScore($1)
@@ -528,7 +584,6 @@ enum WearableWorkoutInboxService {
         }
 
         var canonicalItems: [HealthWorkoutInboxItem] = []
-        var removedCount = 0
 
         for item in sortedItems {
             guard let canonical = canonicalItems.first(where: {
@@ -539,15 +594,9 @@ enum WearableWorkoutInboxService {
             }
 
             merge(item, into: canonical)
-            updateLinkedSession(for: canonical, sessions: sessions)
-            context.delete(item)
-            removedCount += 1
+            didMerge(item, canonical)
         }
-
-        guard removedCount > 0 else { return 0 }
-        return PersistenceSave.commit(context, action: "repair wearable inbox duplicates")
-            ? removedCount
-            : 0
+        return canonicalItems
     }
 
     private static func importedWorkout(

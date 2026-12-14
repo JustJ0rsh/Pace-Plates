@@ -256,8 +256,10 @@ final class WorkingOutUITests: XCTestCase {
         let app = launchApp(startTab: "ai", fixture: nil)
         defer { app.terminate() }
         app.buttons["coach.add_plan"].tap()
-        app.buttons["Copy ChatGPT Prompt"].tap()
-        app.buttons["Preview Prompt"].tap()
+        app.buttons["coach.add_plan.prompt"].tap()
+        let preview = app.buttons["coach.prompt.preview"]
+        revealCoach(preview, in: app)
+        preview.tap()
         let copy = app.buttons["coach.prompt.copy"]
         revealCoach(copy, in: app, attempts: 12)
         copy.tap()
@@ -651,7 +653,8 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("runs.ready", in: app)
         let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "runs.history.row.")).firstMatch
         reveal(first, in: app)
-        first.tap()
+        // The empty area beside the summary must also open details on wide layouts.
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.navigationBars["Run Details"].waitForExistence(timeout: 5))
         app.segmentedControls.buttons["Stats"].tap()
         XCTAssertTrue(app.staticTexts["Splits"].waitForExistence(timeout: 5))
@@ -737,6 +740,15 @@ final class WorkingOutUITests: XCTestCase {
         reveal(matchingWeight, in: weight)
         matchingWeight.tap()
         XCTAssertTrue(weight.staticTexts["Weight Entry"].waitForExistence(timeout: 5))
+    }
+
+    func testLateWearableDuplicatesRefreshPendingCount() {
+        // Launch maintenance inserts these rows after Workouts first appears.
+        let app = launchApp(startTab: "workouts", fixture: "wearable_inbox_duplicates")
+        defer { app.terminate() }
+        checkWearableBadgeAndOpenInbox(in: app, expectedPendingCount: 1)
+        XCTAssertEqual(wearableInboxItems(in: app).count, 1)
+        XCTAssertTrue(app.staticTexts["132 bpm"].waitForExistence(timeout: 5))
     }
 
     func testWearableInboxConsolidatesOuraDuplicatesAndKeepsHeartRate() {
@@ -915,8 +927,13 @@ final class WorkingOutUITests: XCTestCase {
             XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
         }
 
-        // Reopening also checks that cancellation resets the presentation state.
-        app.buttons["Export Data"].tap()
+        // The last confirmation scrolls the first row out of the lazy list.
+        let reopen = app.buttons["Export Data"]
+        for _ in 0..<3 where !reopen.exists || !reopen.isHittable {
+            app.swipeDown()
+        }
+        waitForElement(reopen)
+        reopen.tap()
         let export = app.alerts["Export Data?"]
         waitForElement(export)
         export.buttons["Cancel"].tap()
@@ -1039,13 +1056,14 @@ final class WorkingOutUITests: XCTestCase {
         app.buttons["Delete All Data"].tap()
         let confirmation = app.alerts["Delete All Data?"]
         waitForElement(confirmation)
-        XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Any retained pre-Coach history and legacy iCloud records are kept.")).firstMatch.exists,
+        XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@",
+            "Retained recovery copies, existing iCloud records, Apple Health data, original library photos, and exported backups are kept.")).firstMatch.exists,
                       "Local deletion must disclose the history copies it retains")
         confirmation.buttons["Delete"].tap()
         let result = app.alerts["Backup & Data"]
         waitForElement(result)
         XCTAssertTrue(result.staticTexts.matching(NSPredicate(format: "label == %@",
-            "Current app history has been removed. Any retained pre-Coach history and legacy iCloud records are kept. Apple Health was not changed.")).firstMatch.exists)
+            "Current app history has been removed from this device. Retained recovery copies, existing iCloud records, Apple Health data, original library photos, and exported backups were kept.")).firstMatch.exists)
         result.buttons["OK"].tap()
 
         selectBackupTestTab("Workouts", in: app)
@@ -1269,7 +1287,20 @@ final class WorkingOutUITests: XCTestCase {
         fixture: String,
         expectedPendingCount: Int
     ) -> XCUIApplication {
-        let app = launchApp(startTab: "workouts", fixture: fixture)
+        // Seed a previous session so the first Workouts sync sees the saved inbox.
+        // Launch maintenance can otherwise insert the fixture after that sync.
+        let app = launchApp(startTab: "home", fixture: fixture, disk: true)
+        waitForElement(app.buttons["home.settings.button"])
+        app.terminate()
+        app.launchEnvironment["UITEST_RESET_STATE"] = "0"
+        app.launchEnvironment.removeValue(forKey: "UITEST_FIXTURE")
+        app.launchEnvironment["UITEST_START_TAB"] = "workouts"
+        app.launch()
+        checkWearableBadgeAndOpenInbox(in: app, expectedPendingCount: expectedPendingCount)
+        return app
+    }
+
+    private func checkWearableBadgeAndOpenInbox(in app: XCUIApplication, expectedPendingCount: Int) {
         waitForAnchor("workouts.ready", in: app)
 
         let inbox = app.buttons["workouts.wearableInbox"]
@@ -1277,7 +1308,7 @@ final class WorkingOutUITests: XCTestCase {
         let pendingCount = XCTNSPredicateExpectation(
             predicate: NSPredicate(
                 format: "label CONTAINS %@",
-                "\(expectedPendingCount) pending"
+                "Workout Inbox, \(expectedPendingCount) pending"
             ),
             object: inbox
         )
@@ -1290,7 +1321,6 @@ final class WorkingOutUITests: XCTestCase {
         inbox.tap()
         XCTAssertTrue(app.navigationBars["Workout Inbox"].waitForExistence(timeout: 5))
         waitForElement(wearableInboxItems(in: app).firstMatch)
-        return app
     }
 
     private func wearableInboxItems(in app: XCUIApplication) -> XCUIElementQuery {

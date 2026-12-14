@@ -22,7 +22,19 @@ enum HistoryRange: String, CaseIterable, Identifiable {
     }
 
     func contains(_ date: Date, relativeTo now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        guard self != .all else { return true }
+        window(relativeTo: now, calendar: calendar)?.contains(date) ?? true
+    }
+
+    /// Newest-first histories can stop at the first entry older than the cutoff.
+    func newestFirst<Entry>(_ entries: [Entry], by date: KeyPath<Entry, Date>,
+                            relativeTo now: Date = Date(), calendar: Calendar = .current) -> ArraySlice<Entry> {
+        guard let window = window(relativeTo: now, calendar: calendar) else { return entries[...] }
+        return entries.prefix { $0[keyPath: date] >= window.lowerBound }
+            .drop(while: { $0[keyPath: date] >= window.upperBound })
+    }
+
+    private func window(relativeTo now: Date, calendar: Calendar) -> Range<Date>? {
+        guard self != .all else { return nil }
 
         let today = calendar.startOfDay(for: now)
         let cutoff: Date?
@@ -38,7 +50,7 @@ enum HistoryRange: String, CaseIterable, Identifiable {
         }
 
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? now
-        return cutoff.map { date >= $0 && date < tomorrow } ?? true
+        return cutoff.map { $0..<tomorrow }
     }
 }
 

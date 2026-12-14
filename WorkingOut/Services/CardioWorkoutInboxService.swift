@@ -52,6 +52,7 @@ enum CardioWorkoutInboxService {
     }
 
     private static let replacementGracePeriod: TimeInterval = 24 * 60 * 60
+    private static let candidateWindow: TimeInterval = 24 * 60 * 60
     private static let fingerprintDateTolerance: TimeInterval = 120
     private static let fingerprintDurationTolerance: TimeInterval = 180
     private static let fingerprintDistanceToleranceMeters: Double = 250
@@ -312,10 +313,7 @@ enum CardioWorkoutInboxService {
                     applyHealthIdentity(from: existing, to: linkedSession)
                 }
             } else {
-                candidate.suggestedRunningSessionID = suggestedSession(
-                    for: candidate,
-                    in: sessions
-                )?.id
+                // The page refresh computes suggestions after all metrics and identities settle.
                 pageContext.insert(candidate)
                 items.append(candidate)
                 inserted += 1
@@ -531,12 +529,33 @@ enum CardioWorkoutInboxService {
         items: [CardioWorkoutInboxItem],
         sessions: [RunningSession]
     ) {
-        for item in items where
-            item.status == .pending && item.healthDeletionObservedAt == nil {
-            item.suggestedRunningSessionID = suggestedSession(
-                for: item,
-                in: sessions
-            )?.id
+        let pending = items.filter { $0.status == .pending && $0.healthDeletionObservedAt == nil }
+        guard pending.count > 1 else {
+            if let item = pending.first {
+                item.suggestedRunningSessionID = suggestedSession(for: item, in: sessions)?.id
+            }
+            return
+        }
+
+        // Fixed time windows avoid calendar and daylight-saving boundaries. A match
+        // can fall in this window or either neighbor. Keep the original order for ties.
+        func bucket(_ date: Date) -> Double {
+            floor(date.timeIntervalSinceReferenceDate / candidateWindow)
+        }
+        var offsets: [Double: [Int]] = [:]
+        for (index, session) in sessions.enumerated() {
+            let key = bucket(session.date)
+            if key.isFinite { offsets[key, default: []].append(index) }
+        }
+        for item in pending {
+            let key = bucket(item.endDate)
+            guard key.isFinite else {
+                item.suggestedRunningSessionID = nil
+                continue
+            }
+            let keys = Set([key - 1, key, key + 1])
+            let nearby = keys.flatMap { offsets[$0] ?? [] }.sorted().map { sessions[$0] }
+            item.suggestedRunningSessionID = suggestedSession(for: item, in: nearby)?.id
         }
     }
 
@@ -562,7 +581,7 @@ enum CardioWorkoutInboxService {
         sessions
             .filter { session in
                 guard session.activityType == item.activityType else { return false }
-                guard abs(session.date.timeIntervalSince(item.endDate)) <= 24 * 60 * 60 else {
+                guard abs(session.date.timeIntervalSince(item.endDate)) <= candidateWindow else {
                     return false
                 }
                 if let metricUUID = session.metricSourceHealthWorkoutUUID,

@@ -83,6 +83,9 @@ import SQLite3
         let first = try await repository().importPlan(document: document("first"), startDate: start,
             activate: true, activationReview: .init(activePlanID: nil))
         try require(try fresh().fetch(FetchDescriptor<TrainingPlan>()).first { $0.id == first }?.status == "active", "reviewed empty state starts first plan")
+        let dashboard = try repository().today(on: start)
+        try require(dashboard.plan?.id == first && dashboard.today.count == 1, "repository dashboard reads the active schedule")
+        try checkScheduleDisplay(require)
         let second = try await repository().importPlan(document: document("second"), startDate: start, activate: true)
         var before = try digest()
         do {
@@ -250,5 +253,43 @@ import SQLite3
         try require(try recoveryIssue(finished) == nil, "completed history remains viewable without requiring a new execution")
         print("Coach repository: \(checks) checks passed")
     }
+
+    @MainActor private static func checkScheduleDisplay(_ require: (Bool, String) throws -> Void) throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let plan = TrainingPlan(title: "Active", goal: "", source: "coach", startDate: now)
+        plan.timeZoneIdentifier = "Pacific/Auckland"
+        let draft = TrainingPlan(title: "Draft", goal: "", source: "coach", status: "draft", startDate: now)
+        func row(_ days: Int, _ status: String = "pending", activity: String = "strength") -> PlannedSession {
+            PlannedSession(plan: plan, title: "Session", activityType: activity, scheduledDate: now.addingTimeInterval(Double(days * 86_400)),
+                           weekIndex: 0, dayIndex: 1, status: status)
+        }
+        let rest = row(0, activity: "rest"), done = row(0, "completed"), moved = row(1)
+        done.intraDayOrder = 1
+        moved.currentCivilDate = CoachRepository.civilDate(now, timeZone: CoachRepository.timeZone(plan))
+        let removed = row(0), other = row(0), overdue = row(-1, "in_progress")
+        removed.completionProvenance = "removed_by_reviewed_revision"
+        other.plan = draft
+        let upcoming = (2...11).map { row($0) }
+        let rows = [other, moved, done, rest, removed, overdue, row(-1, "completed"), row(1, activity: "rest")] + upcoming.reversed()
+        let result = CoachRepository.today(on: now, plans: [draft, plan]) { rows }
+        try require(result.today.map(\.id) == [rest.id, done.id, moved.id], "today respects civil dates, order, plan and revision")
+        try require(result.overdue.map(\.id) == [overdue.id] && result.next.map(\.id) == upcoming.prefix(8).map(\.id),
+                    "only unresolved non-rest sessions appear outside today, capped at eight upcoming")
+        overdue.status = "completed"
+        try require(CoachRepository.today(on: now, plans: [plan]) { rows }.overdue.isEmpty, "live status updates remove overdue sessions")
+        let inactive = try CoachRepository.today(on: now, plans: [draft]) { throw Failure("unexpected query without active plan") }
+        try require(inactive.plan == nil, "a draft needs no dashboard session query")
+        do {
+            _ = try CoachRepository.today(on: now, plans: [plan]) { throw CoachRepositoryError.missingRecord }
+            throw Failure("failed schedule query treated as an empty plan")
+        } catch CoachRepositoryError.missingRecord {}
+        rest.sourceWeekID = "b"; rest.weekIndex = 2
+        done.sourceWeekID = "b"; done.weekIndex = 5
+        moved.sourceWeekID = "a"; moved.weekIndex = 1
+        let weeks = CoachRepository.sourceWeeks(in: [overdue, rest, done, moved])
+        try require(weeks.map(\.id) == ["a", "b"] && weeks.map(\.number) == [2, 3],
+                    "repeat-week labels skip missing IDs and retain first schedule order per sorted source ID")
+    }
+
     struct Failure: Error { let message: String; init(_ message: String) { self.message = message } }
 }

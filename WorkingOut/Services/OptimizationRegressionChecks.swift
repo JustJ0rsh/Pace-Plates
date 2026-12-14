@@ -83,6 +83,118 @@ struct OptimizationRegressionChecksView: View {
         source.reconcileExerciseLibraryIfNeeded()
         let after = try context.fetchCount(FetchDescriptor<ExerciseDefinition>())
         try require(!context.hasChanges && after == definitions, "unchanged launch maintenance")
+        try checkWeightWindowsAndBackupOrder(context: context)
+        try checkPendingWorkoutCount(context: context)
+        try checkCardioSuggestions(context: context)
+    }
+
+    private func checkWeightWindowsAndBackupOrder(context: ModelContext) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let today = calendar.date(from: DateComponents(year: 2026, month: 3, day: 8))!
+        let shared = UUID()
+        let entries = [1, 0, 0, -29, -30, -100, -365, -400].map { distance in
+            WeightEntry(id: shared, date: calendar.date(byAdding: .day, value: distance, to: today)!, weight: 80)
+        }
+        for entry in entries { context.insert(entry) }
+        try context.save()
+        for range in HistoryRange.allCases {
+            let result = range.newestFirst(entries, by: \.date, relativeTo: today, calendar: calendar)
+            let expected = entries.filter { range.contains($0.date, relativeTo: today, calendar: calendar) }
+            try require(result.map(\.persistentModelID) == expected.map(\.persistentModelID),
+                        "newest-first history preserves order and bounds across the daylight-saving transition")
+        }
+        let month = HistoryRange.days30.newestFirst(entries, by: \.date, relativeTo: today, calendar: calendar)
+        try require(month.map(\.persistentModelID) == entries[1...3].map(\.persistentModelID),
+                    "weight history includes the first day and excludes tomorrow")
+        let ordered = BackupPhysicalGraph.sorted(entries)
+        let keys = entries.map { String(describing: $0.persistentModelID) }
+        try require(ordered.map { String(describing: $0.persistentModelID) } == keys.sorted(),
+                    "backup keeps the physical order of rows sharing an app UUID")
+    }
+
+    private func checkPendingWorkoutCount(context: ModelContext) throws {
+        let start = Date()
+        let restoredID = UUID()
+        func row(syncID: String, version: Int) -> HealthWorkoutInboxItem {
+            let item = HealthWorkoutInboxItem(id: restoredID, healthWorkoutUUID: UUID().uuidString,
+                startDate: start, endDate: start.addingTimeInterval(1800),
+                activityType: "traditionalStrengthTraining", duration: 1800, sourceName: "Oura",
+                sourceBundleIdentifier: "com.ouraring.oura", healthSyncIdentifier: syncID, healthSyncVersion: version)
+            context.insert(item)
+            return item
+        }
+        let earlier = row(syncID: "first", version: 1)
+        let replacement = row(syncID: "first", version: 2)
+        let distinct = row(syncID: "second", version: 1)
+        try context.save()
+        let count = WearableWorkoutInboxService.pendingBadgeCount(for: [earlier, replacement, distinct])
+        try require(count == 2, "badge counts a replacement once and preserves a separate sync ID")
+        replacement.startDate = start.addingTimeInterval(86_400)
+        replacement.endDate = replacement.startDate.addingTimeInterval(1800)
+        try context.save()
+        try require(WearableWorkoutInboxService.pendingBadgeCount(for: [replacement, earlier]) == 1,
+                    "a corrected time keeps its stable Health identity")
+        try require(WearableWorkoutInboxService.pendingBadgeCount(for: [replacement, distinct]) == 2,
+                    "independent workouts retain separate badges")
+        let stored = try context.fetchCount(FetchDescriptor<HealthWorkoutInboxItem>())
+        try require(stored == 3 && !context.hasChanges && earlier.healthSyncVersion == 1 &&
+                    replacement.alternateHealthWorkoutUUIDsRaw.isEmpty, "badge preview leaves physical rows untouched")
+    }
+
+    private func checkCardioSuggestions(context: ModelContext) throws {
+        func run(_ seconds: TimeInterval) -> RunningSession {
+            let session = RunningSession(date: Date(timeIntervalSinceReferenceDate: seconds),
+                                         distance: 5, distanceUnit: "km", duration: 1800)
+            context.insert(session)
+            return session
+        }
+        func pending(_ seconds: TimeInterval) -> CardioWorkoutInboxItem {
+            let end = Date(timeIntervalSinceReferenceDate: seconds)
+            let item = CardioWorkoutInboxItem(healthWorkoutUUID: UUID().uuidString,
+                startDate: end.addingTimeInterval(-1800), endDate: end,
+                activityType: "running", distanceMeters: 5000, duration: 1800,
+                suggestedRunningSessionID: UUID())
+            context.insert(item)
+            return item
+        }
+
+        let later = run(300)
+        let first = pending(-300)
+        try context.save()
+        CardioWorkoutInboxService.refreshSuggestedMatches(context: context)
+        try require(first.suggestedRunningSessionID == later.id, "single cardio suggestion at confidence boundary")
+
+        first.suggestedRunningSessionID = nil
+        let earlier = run(86_400 - 300)
+        let second = pending(86_400 + 300)
+        run(86_400 + 300).metricSourceHealthWorkoutUUID = UUID().uuidString
+        let ambiguous = pending(3 * 86_400)
+        _ = run(3 * 86_400 - 30)
+        _ = run(3 * 86_400 + 30)
+        let unmatched = pending(6 * 86_400)
+        let deleted = pending(0)
+        deleted.healthDeletionObservedAt = Date()
+        let retained = deleted.suggestedRunningSessionID
+        let batch = (10..<22).map { day in
+            let end = TimeInterval(day * 86_400)
+            _ = run(end - 180)
+            _ = run(end + 60)
+            _ = run(end + 300)
+            return pending(end)
+        }
+        try context.save()
+        let allRuns = try context.fetch(FetchDescriptor<RunningSession>())
+        CardioWorkoutInboxService.refreshSuggestedMatches(context: context)
+        try require(batch.allSatisfy { item in
+            let direct = CardioWorkoutInboxService.suggestedSession(for: item, in: allRuns)
+            return direct != nil && item.suggestedRunningSessionID == direct?.id
+        }, "indexed cardio choices match full-history ranking")
+        try require(first.suggestedRunningSessionID == later.id && second.suggestedRunningSessionID == earlier.id,
+                    "both adjacent windows and metric source exclusion")
+        try require(ambiguous.suggestedRunningSessionID == nil && unmatched.suggestedRunningSessionID == nil,
+                    "ambiguous and missing matches clear stale suggestions")
+        try require(deleted.suggestedRunningSessionID == retained, "deleted activity suggestion left alone")
     }
 }
 #endif
