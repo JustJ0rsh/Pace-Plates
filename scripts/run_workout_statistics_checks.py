@@ -21,7 +21,7 @@ sources += [ROOT / path for path in [
     'WorkingOut/Features/Coach/Execution/CoachExecutionState.swift',
     'WorkingOut/Features/Coach/Domain/CoachProgramDocument.swift',
     'WorkingOut/Services/UnitConverter.swift', 'WorkingOut/Services/WorkoutStatistics.swift',
-    'WorkingOut/Services/ExerciseCatalogStrength.swift',
+    'WorkingOut/Services/ExerciseCatalogStrength.swift', 'WorkingOut/Data/ExerciseCatalogResolver.swift',
     'WorkingOut/Services/WorkoutStatisticsRegressionChecks.swift',
     'WorkingOut/Services/StreakService.swift', 'WorkingOut/Data/ExerciseCatalogMetadata.swift',
     'WorkingOut/Services/WorkoutSetInput.swift', 'WorkingOut/Services/WorkoutTemplateService.swift',

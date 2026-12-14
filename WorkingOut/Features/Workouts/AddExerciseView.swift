@@ -41,9 +41,7 @@ struct AddExerciseView: View {
         let definitions = (try? modelContext.fetch(FetchDescriptor<ExerciseDefinition>())) ?? []
         var resolved: [ExerciseDefinition] = []
         for selection in selections {
-            let match = selection.definitionID.flatMap { id in definitions.first { $0.id == id } }
-                ?? ExerciseCatalogResolver.existingDefinition(named: selection.name, in: definitions)
-            guard let match else {
+            guard let match = selection.resolve(in: definitions) else {
                 return .failed("Couldn't find \"\(selection.name)\" in your exercise library. Nothing was added.")
             }
             resolved.append(match)

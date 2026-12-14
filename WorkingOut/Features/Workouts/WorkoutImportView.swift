@@ -137,7 +137,6 @@ struct WorkoutImportView: View {
                 // Keep the original name but add (Imported) suffix (only once)
                 let baseTitle = sharedSession.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let importedTitle = baseTitle.hasSuffix("(Imported)") ? baseTitle : "\(baseTitle) (Imported)"
-                let importKey = makeImportedTemplateKey(from: sharedSession)
                 let sourceSessionID: UUID? = sharedSession.id
 
                 // Prevent duplicates on re-import (by stable shared session id)
@@ -160,24 +159,41 @@ struct WorkoutImportView: View {
 
                 // Backward-compatibility: prevent duplicates for older imports that didn't store source ids
                 // by comparing against an import-derived content key.
-                let sameTitle = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
+                let candidates = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
                     predicate: #Predicate { t in
                         t.isBuiltIn == false &&
                         t.experienceLevel == "Imported" &&
-                        t.title == importedTitle
+                        (t.title == importedTitle || t.importSourceSessionID == nil)
                     }
                 ))
-                if sameTitle.contains(where: { makeImportedTemplateKey(from: $0) == importKey }) {
-                    print("✅ Import skipped (duplicate content): '\(importedTitle)'")
-                    Haptics.notify(.success)
-                    isSaving = false
-                    dismiss()
-                    return
+                let unidentified = candidates.filter { template in
+                    guard template.importSourceSessionID == nil else { return false }
+                    if template.title == importedTitle { return true }
+                    let prefix = importedTitle + " "
+                    guard template.title.hasPrefix(prefix),
+                          let number = Int(template.title.dropFirst(prefix.count)), number >= 2 else { return false }
+                    return template.title == prefix + String(number)
+                }
+                if !unidentified.isEmpty {
+                    let importKey = makeImportedTemplateKey(from: sharedSession)
+                    // Old notes rounded secondary loads and distances. Never discard more precise incoming data.
+                    let legacyKey = sharedSession.exercises.allSatisfy(\.fitsLegacyPrecision)
+                        ? makeImportedTemplateKey(from: sharedSession, legacy: true) : nil
+                    if unidentified.contains(where: {
+                        let key = makeImportedTemplateKey(from: $0)
+                        return key == importKey || key == legacyKey
+                    }) {
+                        print("✅ Import skipped (duplicate content): '\(importedTitle)'")
+                        Haptics.notify(.success)
+                        isSaving = false
+                        dismiss()
+                        return
+                    }
                 }
 
                 // If the title is already taken by a different import, create a unique title.
                 let uniqueTitle: String = {
-                    guard !sameTitle.isEmpty else { return importedTitle }
+                    guard candidates.contains(where: { $0.title == importedTitle }) else { return importedTitle }
                     var i = 2
                     while true {
                         let candidate = "\(importedTitle) \(i)"
@@ -229,44 +245,15 @@ struct WorkoutImportView: View {
                     // Find or create ExerciseDefinition
                     _ = try findOrCreateExerciseDefinition(name: sharedExercise.name, type: sharedExercise.type, muscleGroup: sharedExercise.muscleGroup, context: persistentContext)
                     
-                    // Calculate representative values from all sets
-                    let allReps = sharedExercise.sets.map { $0.reps }
-                    let allWeights = sharedExercise.sets.map { $0.weight }
-                    
-                    // Use the MEDIAN or FIRST set as representative (templates are meant to be simplified)
-                    let representativeReps = allReps.first ?? 0
-                    let representativeWeight = allWeights.first
-                    
-                    // Build detailed notes showing all sets
-                    var detailedNotes: [String] = []
-                    for (index, set) in sharedExercise.sets.enumerated() {
-                        if sharedExercise.type == "cardio" {
-                            var setInfo = "Set \(index + 1):"
-                            if let duration = set.durationSeconds {
-                                setInfo += " \(duration / 60):\(String(format: "%02d", duration % 60))"
-                            }
-                            if let distance = set.distance, let unit = set.distanceUnit {
-                                setInfo += " \(String(format: "%.2f", distance)) \(unit)"
-                            }
-                            detailedNotes.append(setInfo)
-                        } else {
-                            let repsText = "\(set.displayRepsText) @ \(String(format: "%.1f", set.weight)) \(set.weightUnit)"
-                            detailedNotes.append("Set \(index + 1): \(repsText)")
-                        }
-                        if let setNotes = set.notes, !setNotes.isEmpty {
-                            detailedNotes.append("  Note: \(setNotes)")
-                        }
-                    }
-                    let combinedNotes = detailedNotes.joined(separator: "\n")
-
+                    let fields = sharedExercise.templateFields()
                     let templateExercise = TemplateExercise(
                         name: sharedExercise.name,
                         order: sharedExercise.order,
                         sets: sharedExercise.sets.count,
-                        reps: representativeReps,
-                        suggestedWeight: representativeWeight,
+                        reps: fields.reps,
+                        suggestedWeight: sharedExercise.sets.first?.weight,
                         weightUnit: sharedExercise.sets.first?.weightUnit ?? "lbs",
-                        notes: combinedNotes
+                        notes: fields.notes
                     )
                     templateExercise.template = newTemplate
                     
@@ -350,7 +337,7 @@ struct WorkoutImportView: View {
         }
     }
 
-    private func makeImportedTemplateKey(from session: SharedWorkoutSession) -> String {
+    private func makeImportedTemplateKey(from session: SharedWorkoutSession, legacy: Bool = false) -> String {
         func normalize(_ s: String) -> String {
             var t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             t = t.replacingOccurrences(of: "\u{2019}", with: "'")
@@ -359,50 +346,26 @@ struct WorkoutImportView: View {
             return t
         }
 
-        let exercises = session.exercises.sorted { $0.order < $1.order }
+        let exercises = session.exercises
         var parts: [String] = []
-        parts.append("title:\(normalize(session.title))")
+        // The fetch already matched the title including the local "(Imported)" suffix.
         parts.append("notes:\(normalize(session.notes ?? ""))")
         for ex in exercises {
-            let reps = ex.sets.first?.reps ?? 0
+            let fields = ex.templateFields(legacy: legacy)
             let weight = ex.sets.first?.weight
             let weightUnit = ex.sets.first?.weightUnit ?? "lbs"
-
-            // Match the same notes formatting used during import so we can dedupe older imports
-            // (before we started persisting importSourceSessionID).
-            var detailedNotes: [String] = []
-            for (index, set) in ex.sets.enumerated() {
-                if ex.type == "cardio" {
-                    var setInfo = "Set \(index + 1):"
-                    if let duration = set.durationSeconds {
-                        setInfo += " \(duration / 60):\(String(format: "%02d", duration % 60))"
-                    }
-                    if let distance = set.distance, let unit = set.distanceUnit {
-                        setInfo += " \(String(format: "%.2f", distance)) \(unit)"
-                    }
-                    detailedNotes.append(setInfo)
-                } else {
-                    let repsText = "\(set.displayRepsText) @ \(String(format: "%.1f", set.weight)) \(set.weightUnit)"
-                    detailedNotes.append("Set \(index + 1): \(repsText)")
-                }
-                if let setNotes = set.notes, !setNotes.isEmpty {
-                    detailedNotes.append("  Note: \(setNotes)")
-                }
-            }
-            let combinedNotes = detailedNotes.joined(separator: "\n")
-
             parts.append([
                 "ex",
                 "o:\(ex.order)",
                 "n:\(normalize(ex.name))",
                 "s:\(ex.sets.count)",
-                "r:\(reps)",
-                "w:\(weight.map { String(format: "%.3f", $0) } ?? "nil")",
+                "r:\(fields.reps)",
+                "w:\(weight.map { String($0) } ?? "nil")",
                 "u:\(normalize(weightUnit))",
-                "notes:\(normalize(combinedNotes))"
+                "notes:\(normalize(fields.notes))"
             ].joined(separator: "|"))
         }
-        return parts.joined(separator: "||")
+        return parts.sorted().joined(separator: "||")
     }
 
     private func makeImportedTemplateKey(from template: WorkoutTemplate) -> String {
@@ -414,9 +377,8 @@ struct WorkoutImportView: View {
             return t
         }
 
-        let exercises = (template.exercises ?? []).sorted { $0.order < $1.order }
+        let exercises = template.exercises ?? []
         var parts: [String] = []
-        parts.append("title:\(normalize(template.title))")
         parts.append("notes:\(normalize(template.notes ?? ""))")
         for ex in exercises {
             parts.append([
@@ -425,12 +387,12 @@ struct WorkoutImportView: View {
                 "n:\(normalize(ex.name))",
                 "s:\(ex.sets)",
                 "r:\(ex.reps)",
-                "w:\(ex.suggestedWeight.map { String(format: "%.3f", $0) } ?? "nil")",
+                "w:\(ex.suggestedWeight.map { String($0) } ?? "nil")",
                 "u:\(normalize(ex.weightUnit))",
                 "notes:\(normalize(ex.notes ?? ""))"
             ].joined(separator: "|"))
         }
-        return parts.joined(separator: "||")
+        return parts.sorted().joined(separator: "||")
     }
     
     private func findOrCreateExerciseDefinition(name: String, type: String, muscleGroup: String?, context: ModelContext) throws -> ExerciseDefinition {
@@ -443,5 +405,56 @@ struct WorkoutImportView: View {
             in: context,
             policy: .firstFetched
         )
+    }
+}
+
+private extension SharedExercise {
+    var fitsLegacyPrecision: Bool {
+        if type == "cardio" {
+            return sets.allSatisfy { set in
+                guard let distance = set.distance else { return true }
+                return set.distanceUnit != nil && Double(String(format: "%.2f", distance)) == distance
+            }
+        }
+        // The first load was also stored as a Double outside the human-readable notes.
+        return sets.dropFirst().allSatisfy { Double(String(format: "%.1f", $0.weight)) == $0.weight }
+    }
+
+    /// Only use the old spelling to recognize imports saved before source IDs were recorded.
+    func templateFields(legacy: Bool = false) -> (reps: Int, notes: String) {
+        let reps = sets.first.map { set in
+            legacy || type == "cardio" ? set.reps : WorkoutTemplateService.templateReps(set.reps, isIsolated: set.isIsolated)
+        } ?? 0
+        let lines = sets.enumerated().map { index, set -> String in
+            if type != "cardio", !legacy {
+                return WorkoutTemplateService.strengthSetLine(
+                    number: index + 1, reps: set.reps, isIsolated: set.isIsolated,
+                    weight: set.weight, unit: set.weightUnit, notes: set.notes
+                )
+            }
+            var line = "Set \(index + 1):"
+            if type == "cardio" {
+                // Older clients skip a distance-only line when another set has a time.
+                if !legacy || set.durationSeconds != nil {
+                    let duration = set.durationSeconds ?? 0
+                    line += " \(duration / 60):\(String(format: "%02d", duration % 60))"
+                }
+                if let distance = set.distance, let unit = set.distanceUnit {
+                    let amount = legacy ? String(format: "%.2f", distance) : WorkoutTemplateService.templateDecimal(distance)
+                    line += " \(amount) \(unit)"
+                }
+            } else {
+                line += " \(set.displayRepsText) @ \(String(format: "%.1f", set.weight)) \(set.weightUnit)"
+            }
+            if let notes = set.notes, !notes.isEmpty {
+                if legacy {
+                    line += "\n  Note: \(notes)"
+                } else {
+                    line += " | " + notes.components(separatedBy: .newlines).joined(separator: " ")
+                }
+            }
+            return line
+        }
+        return (reps, lines.joined(separator: "\n"))
     }
 }

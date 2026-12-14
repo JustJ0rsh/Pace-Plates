@@ -24,6 +24,29 @@ enum WorkoutStatisticsRegressionChecks {
             guard value else { throw Failure.failed(message) }
             count += 1
         }
+        do {
+            let memory = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+            let library = try ModelContainer(for: schema, configurations: [memory])
+            let catalog = ModelContext(library)
+            let press = ExerciseDefinition(name: "QA Press", muscleGroup: "Chest")
+            let ride = ExerciseDefinition(id: press.id, name: "QA Ride", muscleGroup: "Cardio")
+            catalog.insert(press)
+            let pending = ExerciseCatalogSelection(definition: press, equipment: .barbell, illustration: .pushUp)
+            let unsaved = try catalog.fetch(FetchDescriptor<ExerciseDefinition>())
+            try check(pending.resolve(in: unsaved) === press && pending.canLinkToCoach(in: unsaved),
+                      "a single pending catalog insert can be selected before saving")
+            catalog.insert(ride)
+            try catalog.save()
+            let picks = [press, ride].map { ExerciseCatalogSelection(definition: $0, equipment: .other, illustration: .pushUp) }
+            let saved = try catalog.fetch(FetchDescriptor<ExerciseDefinition>())
+            for rows in [saved, Array(saved.reversed())] {
+                try check(picks.compactMap { $0.resolve(in: rows)?.persistentModelID } == [press.persistentModelID, ride.persistentModelID],
+                          "restored UUID duplicates link each selected set to its own exercise in either fetch order")
+                try check(!picks.contains { $0.canLinkToCoach(in: rows) },
+                          "Coach cannot persist an ambiguous exercise UUID")
+            }
+            try check(picks[0].resolve(in: [ride]) == nil, "a missing exercise cannot silently link to another row")
+        }
         func session(_ title: String, status: CoachExecutionStatus = .inProgress) -> WorkoutSession {
             let value = WorkoutSession(date: Date(timeIntervalSince1970: 1_800_000_000), notes: "Retain", title: title,
                                        executionStatus: status)
@@ -125,27 +148,53 @@ enum WorkoutStatisticsRegressionChecks {
                   "machine assistance is never external load")
 
         let source = session("Per-side template")
-        let curl = log(source, reps: 8, weight: 25)
+        let curl = log(source, reps: 8, weight: 25.5)
         curl.exerciseName = "Dumbbell Curls"
         curl.isIsolated = true
         curl.notes = "Keep form"
         let ordinary = log(source, reps: 6, weight: 20)
         ordinary.exerciseName = curl.exerciseName
         ordinary.setNumber = 2
+        ordinary.notes = "Slow descent"
         let crunch = log(source, reps: 10, weight: 0)
         crunch.exerciseName = "Bicycle Crunches"
         let templates = WorkoutTemplateService.shared
         let template = templates.createTemplateFromWorkout(session: source, context: context)
+        guard let curlExercise = template.exercises?.first(where: { $0.name == curl.exerciseName }),
+              let curlNotes = curlExercise.notes else { throw Failure.failed("missing mixed curl sets") }
+        // Version 2.5.4 reads only the ordinary strength lines, even in a mixed template.
+        let strengthLines = curlNotes.components(separatedBy: "\n").filter { $0.hasPrefix("Set ") }
+        try check(strengthLines == ["Set 1: 16 reps @ 25.5 kg | Keep form", "Set 2: 6 reps @ 20 kg | Slow descent"],
+                  "older readers retain both sets with total reps, loads and notes")
+        try check(curlExercise.sets == 2 && curlExercise.reps == 16
+                  && curlExercise.suggestedWeight == 25.5 && curlExercise.weightUnit == "kg",
+                  "template fallback preserves the first set's total reps and load")
         let replay = templates.createWorkoutFromTemplate(template: template, context: context)
         let copies = replay.exerciseLogs ?? []
-        try check(copies.count == 3 && copies.contains { $0.isIsolated && $0.reps == 8 && $0.notes == "Keep form" }
-                  && copies.contains { !$0.isIsolated && $0.reps == 6 }, "templates preserve each set's per-side flag")
+        let replayedCurls = copies.filter { $0.exerciseName == curl.exerciseName }.sorted { $0.setNumber < $1.setNumber }
+        try check(copies.count == 3 && replayedCurls.count == 2
+                  && replayedCurls[0].isIsolated && replayedCurls[0].reps == 8
+                  && replayedCurls[0].weight == 25.5 && replayedCurls[0].notes == "Keep form"
+                  && !replayedCurls[1].isIsolated && replayedCurls[1].reps == 6
+                  && replayedCurls[1].weight == 20 && replayedCurls[1].notes == "Slow descent",
+                  "template replay keeps per-side reps, loads and notes attached to the correct set")
         try check(copies.contains { $0.exerciseName == "Bicycle Crunches" && !WorkoutSetInput.isCardio($0) },
                   "unlinked template crunches remain strength sets")
         copies.forEach { $0.isCompleted = true }
         try check(WorkoutStatistics.strengthSummaryByExercise(from: WorkoutStatistics.confirmedStrengthSets(in: source), targetUnit: "kg")
                   == WorkoutStatistics.strengthSummaryByExercise(from: WorkoutStatistics.confirmedStrengthSets(in: replay), targetUnit: "kg"),
                   "template reuse preserves the per-limb strength estimate")
+
+        curlExercise.notes = curlNotes.replacingOccurrences(of: "16 reps", with: "14 reps")
+        let editedCurls = templates.createWorkoutFromTemplate(template: template, context: context).exerciseLogs ?? []
+        try check(editedCurls.contains { $0.exerciseName == curl.exerciseName && $0.reps == 14 && !$0.isIsolated },
+                  "an edited rep count takes precedence over stale per-side metadata")
+        curlExercise.notes = "Set 1: 7 x 2 @ 15.5 kg\n  Note: Alternate\nSet 2: 5 reps @ 10 kg"
+        let sharedCurls = templates.createWorkoutFromTemplate(template: template, context: context).exerciseLogs ?? []
+        try check(sharedCurls.count == 3 && sharedCurls.contains {
+            $0.isIsolated && $0.reps == 7 && $0.weight == 15.5 && $0.notes == "Alternate"
+        } && sharedCurls.contains { !$0.isIsolated && $0.reps == 5 && $0.weight == 10 },
+                  "existing shared x 2 sets still replay alongside ordinary sets")
 
         let manual = session("Yesterday's manually entered workout")
         let first = log(manual), second = log(manual, reps: 5, weight: 10)
@@ -351,6 +400,18 @@ enum WorkoutStatisticsRegressionChecks {
             try check(logs.count == 2 && logs.allSatisfy {
                 !$0.isCardio && $0.reps == 8 && $0.weight == 70 && $0.distance == nil
             }, "freeform strength notes must not turn into distance-only cardio")
+        }
+        strengthExercise?.notes = nil
+        for (name, reps, load, type) in [("Burpees", 1, 0.0, "strength"),
+                                         ("Burpees", 0, 10.0, "strength"),
+                                         ("Running", 0, 0.0, "cardio")] {
+            strengthExercise?.name = name
+            strengthExercise?.reps = reps
+            strengthExercise?.suggestedWeight = load
+            let logs = templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? []
+            try check(logs.count == 2 && logs.allSatisfy {
+                $0.exerciseType == type && $0.reps == reps && $0.weight == load
+            }, "plain \(name) template with \(reps) reps and \(load) load should replay as \(type)")
         }
         let timed = session("Timed strength")
         _ = log(timed, reps: 0, weight: 0, duration: 60)

@@ -286,10 +286,7 @@ struct CoachStrengthTemplateEditor: View {
                 ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
                     for selection in selections {
                         // Reuses a choice already authored under this key anywhere in the program.
-                        guard let choice = CoachCatalogChoice.choice(for: selection, existing: existingChoices) else {
-                            return .failed("Couldn't link \"\(selection.name)\" to your exercise library. Nothing was added.")
-                        }
-                        add(choice)
+                        add(CoachCatalogChoice.choice(for: selection, existing: existingChoices))
                     }
                     return .committed
                 }
@@ -506,9 +503,8 @@ private struct CoachSegmentIntensityEditor: View {
 /// Pure-value catalog picks use the same key and catalog identity convention as
 /// "Add from your exercise library" (the definition UUID string). Never copies local equipment tags.
 extension CoachCatalogChoice {
-    static func choice(for selection: ExerciseCatalogSelection, existing: [CoachExerciseChoice]) -> CoachExerciseChoice? {
-        guard let id = selection.definitionID else { return nil }
-        return choice(definitionID: id, name: selection.name, existing: existing)
+    static func choice(for selection: ExerciseCatalogSelection, existing: [CoachExerciseChoice]) -> CoachExerciseChoice {
+        choice(definitionID: selection.definitionID, name: selection.name, existing: existing)
     }
 }
 
@@ -550,10 +546,10 @@ private struct CoachMovementChoiceEditor: View {
                     // Relinking adopts the picked movement's identity (an existing authored choice under
                     // that key, else a fresh catalog choice) instead of rewriting the catalog ID of a
                     // key that other sessions may share.
-                    guard let selection = selections.first,
-                          let picked = CoachCatalogChoice.choice(for: selection, existing: existingChoices) else {
+                    guard let selection = selections.first else {
                         return .failed("Couldn't link this exercise to your exercise library. Nothing was changed.")
                     }
+                    let picked = CoachCatalogChoice.choice(for: selection, existing: existingChoices)
                     choice = picked
                     equipment = picked.equipment.joined(separator: ", ")
                     return .committed
