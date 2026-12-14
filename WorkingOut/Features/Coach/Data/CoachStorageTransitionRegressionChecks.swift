@@ -90,6 +90,20 @@ enum CoachStorageTransitionRegressionChecks {
                   "strength: unconsumed batch retries idempotently on selected storage")
         }
 
+        do {
+            let (controller, _, _) = try makeStore("cardio-permission")
+            var anchors = 0
+            for code in [HKError.errorAuthorizationNotDetermined, HKError.errorAuthorizationDenied] {
+                let result = await CardioWorkoutInboxService.syncForStorageRegression(
+                    context: controller.container.mainContext,
+                    fetchChanges: { throw NSError(domain: HKErrorDomain, code: code.rawValue) },
+                    persistAnchor: { _ in anchors += 1 })
+                check(result.errorMessage != nil && result.needsHealthPermission == (code == .errorAuthorizationNotDetermined),
+                      "only an unrequested Health permission can defer an automatic Runs refresh")
+            }
+            check(anchors == 0, "a failed Health query cannot consume cardio history")
+        }
+
         // Authorization, initial query, and metric detail are separate suspension points.
         for stage in ["authorization", "query", "details"] {
             let (controller, source, destination) = try makeStore("cardio-" + stage)

@@ -1423,6 +1423,12 @@ final class HealthKitManager: ObservableObject {
 
     /// Link the sample before saving so a concurrent import recognizes it.
     func saveBodyWeight(_ weight: Double, unit: String, date: Date, prepare: (UUID) throws -> Void) async throws {
+        #if DEBUG
+        // Exercise local-save and retry without writing fixture weights to Health.
+        if AppLaunchConfiguration.current.isUITest, ProcessInfo.processInfo.environment["UITEST_DENY_WEIGHT_WRITE"] == "1" {
+            throw HKError(.errorAuthorizationDenied)
+        }
+        #endif
         guard HKHealthStore.isHealthDataAvailable(),
               let type = HKQuantityType.quantityType(forIdentifier: .bodyMass) else {
             throw NSError(domain: "HealthKitManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "Apple Health is not available on this device."])

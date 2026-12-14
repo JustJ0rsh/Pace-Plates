@@ -40,6 +40,7 @@ final class NonblockingHistoryUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["UITEST_MODE": "1", "UITEST_RESET_STATE": "1",
                                  "UITEST_START_TAB": "home", "UITEST_FIXTURE": fixture]
+        app.launchEnvironment["UITEST_DENY_WEIGHT_WRITE"] = "1"
         app.launch()
         defer { app.terminate() }
         let proceed = app.buttons["storage.continueLocal"]
@@ -59,23 +60,18 @@ final class NonblockingHistoryUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap(); field.typeText("88")
         app.navigationBars["Log Weight"].buttons["Save"].tap()
-        let denyHealthAccess = app.buttons["UIA.Health.DoNotAllow.Button"]
-        if denyHealthAccess.waitForExistence(timeout: 5) {
-            denyHealthAccess.tap()
-            let confirmation = app.alerts["Health Access"].buttons["OK"]
-            if confirmation.waitForExistence(timeout: 4) { confirmation.tap() }
+        let done = app.buttons["weight.health.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "not in Apple Health")).firstMatch
+        XCTAssertTrue(warning.exists)
+        if fixture == "unavailable_history" {
+            app.buttons["weight.health.retry"].tap()
+            XCTAssertTrue(done.waitForExistence(timeout: 10))
+            XCTAssertTrue(warning.exists)
         }
-        let healthWarning = app.alerts["Saved in Pace & Plates"]
-        if healthWarning.waitForExistence(timeout: 10) {
-            XCTAssertTrue(healthWarning.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "not in Apple Health")).firstMatch.exists)
-            if fixture == "unavailable_history" {
-                healthWarning.buttons["Retry"].tap()
-                XCTAssertTrue(healthWarning.buttons["Done"].waitForExistence(timeout: 10))
-            }
-            healthWarning.buttons["Done"].tap()
-        }
+        done.tap()
         XCTAssertTrue(app.navigationBars["Log Weight"].waitForNonExistence(timeout: 10), app.debugDescription)
-        app.tabBars.buttons["Weight"].tap()
+        app.selectAppTab("Weight")
         XCTAssertTrue(app.staticTexts["1 result"].waitForExistence(timeout: 10))
 
         app.terminate()
