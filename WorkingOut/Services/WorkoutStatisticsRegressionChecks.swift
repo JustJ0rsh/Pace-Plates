@@ -43,6 +43,10 @@ enum WorkoutStatisticsRegressionChecks {
                   && WorkoutStatistics.normalizeExerciseName("  Développé—肩  ") == "développé 肩"
                   && WorkoutStatistics.normalizeExerciseName(" -- ! ") == "",
                   "exercise keys collapse punctuation and retain non-ASCII letters")
+        try check(WorkoutStatistics.normalizeExerciseName("Squat 🏋️") == "squat  \u{FE0F}"
+                  && WorkoutStatistics.normalizeExerciseName("Squat🏋️") == "squat \u{FE0F}"
+                  && WorkoutStatistics.normalizeExerciseName("Row. \u{301}L") == "row  \u{301}l",
+                  "preserve distinct imported names with variation selectors and combining marks")
         let row = ExerciseCatalogMetadata.PickerKeys(name: "Romanian Deadlifts", muscleGroup: "Lower-Back", equipment: .cable)
         for query in ["rdl", "deadlift", "lower back", "cable"] {
             try check(row.matches(normalizedQuery: query, canonicalQuery: ExerciseCatalogMetadata.canonicalKey(query)),
