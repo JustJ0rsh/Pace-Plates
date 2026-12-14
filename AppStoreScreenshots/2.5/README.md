@@ -27,15 +27,15 @@ ignored build artifacts under `build/AppStore/2.5/`.
 
 ## Regenerate
 
-Set the two Simulator identifiers for the local machine. On the iPad Simulator,
+Use `xcrun simctl list devices available` to find two disposable simulators. On the iPad Simulator,
 select **Settings > Multitasking & Gestures > Full Screen Apps** and return to the
 Home Screen before capture so iPadOS does not add windowing chrome or a Settings
 breadcrumb. Then normalize both status bars and run the screenshot test once per
 device:
 
 ```sh
-IPHONE_SCREENSHOT_UDID="38E2099C-8F4C-4339-9FA4-0CB167976F97"
-IPAD_SCREENSHOT_UDID="16CF7ACE-D7A4-458A-869E-6295407DBF64"
+IPHONE_SCREENSHOT_UDID="<simulator ID>"
+IPAD_SCREENSHOT_UDID="<simulator ID>"
 XCODE_DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 
 DEVELOPER_DIR="$XCODE_DEVELOPER_DIR" xcrun simctl status_bar "$IPHONE_SCREENSHOT_UDID" override \
@@ -77,10 +77,10 @@ human-readable attachment names to populate `raw/` and `raw-ipad-13/` as:
 06-running-assistant.png
 ```
 
-Then render and validate the upload sets:
+Render with Python 3 and Pillow, then check the image dimensions and format.
 
 ```sh
-/Users/joshua/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 \
+python3 \
   AppStoreScreenshots/2.5/create_screenshots.py
 
 sips -g pixelWidth -g pixelHeight -g format -g hasAlpha \

@@ -1,8 +1,8 @@
-Pace & Plates Coach implementation plan
+# Pace & Plates Coach implementation plan
 
-Planning specification prepared September 13, 2026. This document authorizes no app changes by itself. The current request is to produce the implementation plan; implement only when Joshua subsequently asks to proceed. All seven tracking areas below are required for the finished feature.
+[Coach engineering notes](README.md) · [Implementation status](implementation-status.md)
 
-Repository reviewed: `/Users/joshua/Developer/Pace-Plates`, branch `main`, commit `7c734413ae197c15b8441ecc77289ed5118b979b`. The existing untracked `LettersHome/` directory is unrelated and must be preserved. Recheck repository instructions, branch, source, and working changes when implementation begins. Findings below come from source inspection, not a running app or physical-device acceptance.
+This September 13, 2026 specification covers seven tracking areas. It records a source review of `main` at `7c734413ae197c15b8441ecc77289ed5118b979b`. For simulator and device results, see the engineering notes.
 
 1. **Deliver a complete Coach workflow.** A user can create a program manually or ask ChatGPT to produce the app's documented JSON, paste/import it, inspect every week, choose a start date, and follow it while recording actual results. Coach owns planning, daily check-ins, and progress; existing workout, run, and weight screens remain usable and share the same underlying records.
 
@@ -23,19 +23,19 @@ Repository reviewed: `/Users/joshua/Developer/Pace-Plates`, branch `main`, commi
 
    | Existing source | Verified behavior and implication |
    | --- | --- |
-   | [ContentView](/Users/joshua/Developer/Pace-Plates/WorkingOut/App/ContentView.swift:32) | Coach already occupies a tab; do not add another top-level tab |
-   | [TrainingPlan](/Users/joshua/Developer/Pace-Plates/WorkingOut/Models/TrainingPlan.swift:7), [PlannedSession](/Users/joshua/Developer/Pace-Plates/WorkingOut/Models/PlannedSession.swift:5) | Generalized plan and occurrence records already exist; extend their domain instead of creating a competing scheduler |
-   | [TrainingPlanService](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/TrainingPlanService.swift:17) | AI updates recalculate dates from today; rebuilding cannot remain the persistence strategy for authored plans |
-   | [Running-plan bridge](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/TrainingPlanService.swift:155) | Running plans are mirrored into generalized plans; canonical ownership must be explicit during migration |
-   | [PlanSchema](/Users/joshua/Developer/Pace-Plates/WorkingOut/Features/AI/PlanSchema.swift:32), [StructuredPlanCards](/Users/joshua/Developer/Pace-Plates/WorkingOut/Features/AI/StructuredPlanCards.swift:17) | Generation requests one week, and the cards display the first week only |
-   | [WorkoutTemplateService](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/WorkoutTemplateService.swift:310) | Creates workouts from reusable templates, but needs the exact planned occurrence and immutable prescription |
-   | [TemplateExercise](/Users/joshua/Developer/Pace-Plates/WorkingOut/Models/TemplateExercise.swift:5) | A single integer reps field and notes cannot reliably express the full approved prescription |
-   | [WorkoutSession](/Users/joshua/Developer/Pace-Plates/WorkingOut/Models/WorkoutSession.swift:5), [WorkoutSessionDetailView](/Users/joshua/Developer/Pace-Plates/WorkingOut/Features/Workouts/WorkoutSessionDetailView.swift:139) | Strength lacks an explicit execution state and planned-session identity; Done currently dismisses |
-   | [ScheduledRunTarget](/Users/joshua/Developer/Pace-Plates/WorkingOut/Models/ScheduledRunTarget.swift:3), [RunRecoveryStore](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/RunRecoveryStore.swift:4) | Preserve exact run-launch identity and paused crash recovery while adding interval state |
-   | [WorkoutCalendarService](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/WorkoutCalendarService.swift:114) | Calendar export currently computes its own dates beginning tomorrow |
-   | [DataBackupService](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/DataBackupService.swift:225) | Backup v4 omits TrainingPlan and PlannedSession; preserve authored schedules explicitly |
-   | [PersistenceController](/Users/joshua/Developer/Pace-Plates/WorkingOut/Data/PersistenceController.swift:60) | Current shared schema can use automatic CloudKit; do not insert new personal check-ins into it without resolving the storage boundary in item 5 |
-   | [UserProfileStore](/Users/joshua/Developer/Pace-Plates/WorkingOut/Services/UserProfileStore.swift:19) | Basic personal profile already uses Keychain; preserve that behavior |
+   | [ContentView](../../WorkingOut/App/ContentView.swift) | Coach already occupies a tab; do not add another top-level tab |
+   | [TrainingPlan](../../WorkingOut/Models/TrainingPlan.swift), [PlannedSession](../../WorkingOut/Models/PlannedSession.swift) | Generalized plan and occurrence records already exist; extend their domain instead of creating a competing scheduler |
+   | [TrainingPlanService](../../WorkingOut/Services/TrainingPlanService.swift) | AI updates recalculate dates from today; rebuilding cannot remain the persistence strategy for authored plans |
+   | [Running-plan bridge](../../WorkingOut/Services/TrainingPlanService.swift) | Running plans are mirrored into generalized plans; canonical ownership must be explicit during migration |
+   | [PlanSchema](../../WorkingOut/Features/AI/PlanSchema.swift), [StructuredPlanCards](../../WorkingOut/Features/AI/StructuredPlanCards.swift) | Generation requests one week, and the cards display the first week only |
+   | [WorkoutTemplateService](../../WorkingOut/Services/WorkoutTemplateService.swift) | Creates workouts from reusable templates, but needs the exact planned occurrence and immutable prescription |
+   | [TemplateExercise](../../WorkingOut/Models/TemplateExercise.swift) | A single integer reps field and notes cannot reliably express the full approved prescription |
+   | [WorkoutSession](../../WorkingOut/Models/WorkoutSession.swift), [WorkoutSessionDetailView](../../WorkingOut/Features/Workouts/WorkoutSessionDetailView.swift) | Strength lacks an explicit execution state and planned-session identity; Done currently dismisses |
+   | [ScheduledRunTarget](../../WorkingOut/Models/ScheduledRunTarget.swift), [RunRecoveryStore](../../WorkingOut/Services/RunRecoveryStore.swift) | Preserve exact run-launch identity and paused crash recovery while adding interval state |
+   | [WorkoutCalendarService](../../WorkingOut/Services/WorkoutCalendarService.swift) | Calendar export currently computes its own dates beginning tomorrow |
+   | [DataBackupService](../../WorkingOut/Services/DataBackupService.swift) | Backup v4 omits TrainingPlan and PlannedSession; preserve authored schedules explicitly |
+   | [PersistenceController](../../WorkingOut/Data/PersistenceController.swift) | Current shared schema can use automatic CloudKit; do not insert new personal check-ins into it without resolving the storage boundary in item 5 |
+   | [UserProfileStore](../../WorkingOut/Services/UserProfileStore.swift) | Basic personal profile already uses Keychain; preserve that behavior |
 
 3. **Organize Coach around Today, Program, and Progress.** Use a compact, accessible section picker within Coach. Daily entry forms open from Today and the relevant Progress page. Keep Ask Coach and AI history reachable through a labeled action, and keep all non-AI features available when the model is unavailable.
 
@@ -164,7 +164,7 @@ Repository reviewed: `/Users/joshua/Developer/Pace-Plates`, branch `main`, commi
 
    Inject repositories and value snapshots into Coach view models. Do not keep live SwiftData objects in long-running tasks across contexts. Load the current week/day and chart aggregates rather than observing every set and image in a 26-week plan. Images, JSON parsing, hashing, backup I/O, and interval expansion run off the UI thread. Use the existing theme, Dynamic Type, VoiceOver, Reduce Motion, large tap targets, and iPhone/iPad layout conventions. No new framework is needed solely for the Coach screens.
 
-   Review [PrivacyPolicyContent](/Users/joshua/Developer/Pace-Plates/WorkingOut/Features/Settings/PrivacyPolicyContent.swift:22) and permission descriptions against the implemented behavior. Explain that built-in AI runs on device while a prompt deliberately pasted into another service is handled by that service. Describe local progress-photo copies, deliberate exports, and the verified storage boundary accurately. Reconcile privacy declarations with actual data handling; adding a local field alone does not establish developer collection.
+   Review [PrivacyPolicyContent](../../WorkingOut/Features/Settings/PrivacyPolicyContent.swift) and permission descriptions against the implemented behavior. Explain that built-in AI runs on device while a prompt deliberately pasted into another service is handled by that service. Describe local progress-photo copies, deliberate exports, and the verified storage boundary accurately. Reconcile privacy declarations with actual data handling; adding a local field alone does not establish developer collection.
 
 18. **Implement in these dependency-ordered milestones.** These are slices of one complete scope, not permission to stop after the first screen. Within each milestone, keep the app buildable and add meaningful tests for the behavior introduced.
 
@@ -195,9 +195,9 @@ Repository reviewed: `/Users/joshua/Developer/Pace-Plates`, branch `main`, commi
    | Progression | ProgressionRuleEvaluator, ProgressionSuggestionReviewView | Actual set/interval results and immutable prescriptions |
    | Preservation | CoachPersistence, migration stages, archive manifest and journal | PersistenceController, DataBackupService, SettingsView purge/backup pages |
 
-   All existing filenames above refer to `/Users/joshua/Developer/Pace-Plates/WorkingOut/` in their inspected Models, Services, Features, Data, or App folders. Confirm the actual location before editing. Add unconditional Foundation-only unit-testable logic separately from FoundationModels and SwiftUI. The project currently provides a WorkingOut scheme and UI-test fixtures; introduce a focused unit test target if needed rather than placing all contract/state tests into UI startup code.
+   All existing filenames above refer to `WorkingOut/` in their inspected Models, Services, Features, Data, or App folders. Confirm the actual location before editing. Add unconditional Foundation-only unit-testable logic separately from FoundationModels and SwiftUI. The project currently provides a WorkingOut scheme and UI-test fixtures; introduce a focused unit test target if needed rather than placing all contract/state tests into UI startup code.
 
-20. **Test these meaningful failure paths and user journeys.** Use disposable, isolated stores. Existing [AppLaunchConfiguration](/Users/joshua/Developer/Pace-Plates/WorkingOut/App/AppLaunchConfiguration.swift:30) already gates fixture/reset behavior to Debug. Never use user Health, photo, cloud, or workout history as an automated-test fixture.
+20. **Test these meaningful failure paths and user journeys.** Use disposable, isolated stores. Existing [AppLaunchConfiguration](../../WorkingOut/App/AppLaunchConfiguration.swift) already gates fixture/reset behavior to Debug. Never use user Health, photo, cloud, or workout history as an automated-test fixture.
 
    | Test group | Required cases |
    | --- | --- |

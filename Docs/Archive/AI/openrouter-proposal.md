@@ -19,9 +19,9 @@ This is the best fit for your app because you do not have login, you want a real
 ## Why This Wins
 
 Current state in the app:
-- OpenRouter requests go directly from the device in [WorkingOut/Services/OpenRouterAIService.swift](WorkingOut/Services/OpenRouterAIService.swift).
-- The quota is only local `UserDefaults` state in [WorkingOut/Services/AIUsageBudgetManager.swift](WorkingOut/Services/AIUsageBudgetManager.swift).
-- Settings currently describe those limits as "Device guardrails" in [WorkingOut/Features/Settings/SettingsView.swift](WorkingOut/Features/Settings/SettingsView.swift).
+- OpenRouter requests go directly from the device in `WorkingOut/Services/OpenRouterAIService.swift`.
+- The quota is only local `UserDefaults` state in `WorkingOut/Services/AIUsageBudgetManager.swift`.
+- Settings currently describe those limits as "Device guardrails" in [WorkingOut/Features/Settings/SettingsView.swift](../../../WorkingOut/Features/Settings/SettingsView.swift).
 
 Problems with the current model:
 - A device-local counter is not real abuse protection. It can be reset or bypassed.
@@ -130,15 +130,15 @@ Use this only if you want minimal code churn and accept weaker protection.
 ## Proposed App Changes
 
 Existing files to change:
-- [WorkingOut/Services/AIUsageBudgetManager.swift](WorkingOut/Services/AIUsageBudgetManager.swift)
+- `WorkingOut/Services/AIUsageBudgetManager.swift`
   Replace device-local authority with a server quota client and keep only cached display state locally.
-- [WorkingOut/Services/OpenRouterAIService.swift](WorkingOut/Services/OpenRouterAIService.swift)
+- `WorkingOut/Services/OpenRouterAIService.swift`
   Change the base URL from OpenRouter to your proxy for app-managed mode. If any direct OpenRouter calls remain, update the attribution header to the documented `X-OpenRouter-Title`.
-- [WorkingOut/Services/AIProviderManager.swift](WorkingOut/Services/AIProviderManager.swift)
+- [WorkingOut/Services/AIProviderManager.swift](../../../WorkingOut/Services/AIProviderManager.swift)
   Split "user supplied OpenRouter key" from "app-managed proxy" so both modes can exist cleanly.
-- [WorkingOut/Features/Settings/SettingsView.swift](WorkingOut/Features/Settings/SettingsView.swift)
+- [WorkingOut/Features/Settings/SettingsView.swift](../../../WorkingOut/Features/Settings/SettingsView.swift)
   Show server quota status instead of only local device counters when app-managed mode is enabled.
-- [WorkingOut/Features/Settings/PrivacyPolicyContent.swift](WorkingOut/Features/Settings/PrivacyPolicyContent.swift)
+- [WorkingOut/Features/Settings/PrivacyPolicyContent.swift](../../../WorkingOut/Features/Settings/PrivacyPolicyContent.swift)
   Update the privacy copy because the app would now run server-side AI relay infrastructure.
 
 New files to add:

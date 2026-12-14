@@ -101,7 +101,7 @@ Expanded (long-press):
 
 ## 📞 Need Help?
 
-See `LIVE_ACTIVITY_SETUP.md` for detailed instructions and troubleshooting.
+See [Live Activity setup](live-activity-setup.md) for detailed instructions and troubleshooting.
 
 ---
 

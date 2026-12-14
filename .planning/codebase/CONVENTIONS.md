@@ -2,6 +2,8 @@
 
 **Analysis Date:** 2026-03-29
 
+> Historical snapshot. See the [project guide](../../README.md), [current tests](../../Docs/Testing.md) and [archive](../../Docs/Archive/README.md) for updated paths and instructions.
+
 ## Naming Patterns
 
 **Files:**
