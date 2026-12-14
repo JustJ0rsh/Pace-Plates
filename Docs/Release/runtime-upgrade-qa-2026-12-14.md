@@ -1,5 +1,7 @@
 # Pace & Plates upgrade QA • 14 December 2026
 
+[SimSlim follow-up for the three UI findings](#simslim-follow-up-on-the-three-outstanding-issues)
+
 The tested stack restores 2.5.4 (9), adds the exercise picker, then applies both performance passes. The candidate still identifies as 2.5.4 (9). QA used source builds on simulators and macOS. A new distribution build would need a new build number.
 
 Across **42 simulator scenarios**, the candidate preserved the checked history through installation and a second launch. This covers source builds representing **10 of 11** public versions. Exact 2.3 coverage is missing. Two older intermediate versions refused to copy history, but their retained stores opened in the candidate.
@@ -17,7 +19,7 @@ A faster exercise name comparison grouped `Squat 🏋️` and `Squat🏋️` und
 | [#17](https://github.com/JustJ0rsh/Pace-Plates/pull/17) | `2d58377` | 190 | 50 | Coach progression, chart and calendar windows, exercise keys, Quick View, splits, streaks and workout totals. |
 | [#18](https://github.com/JustJ0rsh/Pace-Plates/pull/18) | `8afb12f` | 190 | 56 | Cardio candidates, backup ordering, weight history, Coach dashboard and week selection. |
 
-Changes after `8afb12f` in this report affect UI tests and documentation only. The picker and both performance passes leave the persistent models unchanged. The counts are overlapping suites and should not be added across PRs. Reproduce from a given checkout with `python3 -B scripts/run_workout_statistics_checks.py` and `python3 -B scripts/run_coach_repository_checks.py`.
+From `8afb12f` through `86635b3` only UI tests and documentation changed. The picker and both performance passes leave the persistent models unchanged. The counts are overlapping suites and should not be added across PRs. Reproduce from a given checkout with `python3 -B scripts/run_workout_statistics_checks.py` and `python3 -B scripts/run_coach_repository_checks.py`.
 
 ### Behavior checked across the stack
 
@@ -91,7 +93,26 @@ The wearable tests originally launched directly into Workouts while launch maint
 
 Five focused cases passed across runs on both iPadOS 26.5 and 27.0 beta. They covered Coach persistence, history filters and weight details, optimization checks, Quick View totals and run splits. The first beta history run was interrupted after repeated waits for animations. The retry passed.
 
-**Existing iPad tap issue.** Tapping the empty center of the run row did not open details. This happened on the candidate with both runtimes and on the 2.5.4 source build with 27.0 beta. Tapping the visible summary opened details and passed the split assertions on both iPads and iPhone. The split test now targets the summary. The app’s tap area is unchanged.
+**iPad tap issue in the original run.** Tapping the empty center of the run row did not open details. This happened on the candidate with both runtimes and on the 2.5.4 source build with 27.0 beta. Tapping the visible summary opened details and passed the split assertions on both iPads and iPhone. That run used a temporary test workaround targeting the summary. The follow-up below fixes the full tap area and retests the center.
+
+## SimSlim follow-up on the three outstanding issues
+
+The original upgrade matrix above describes `8afb12f`. The follow-up below covers `d93b3c5`. It includes production changes in addition to UI test changes.
+
+- **Run history.** The button label now includes the empty space beside the summary in its hit area. A center tap failed on the old app. The same tap opened the details on the candidate, where all three expected split rows were present. Two restored runs with a shared application UUID still opened their own notes.
+- **Wearable inbox.** Four records arriving after the first sync showed four pending on the old app. The candidate showed one before opening the inbox and retained the 132 bpm reading. The badge uses the existing merge rules on detached copies of potentially matching pending rows. It performs no save, deletion or additional Health request. The original sync still reconciles linked and dismissed items. Checks covered distinct sync IDs, a replacement with a changed time, unchanged physical rows, retirement and the Oura plus Apple Watch case.
+- **Files picker.** A clean iPad exposed local storage in its sidebar. The previous test waited for a Browse button. The test now handles both layouts, waits for the named document to become selectable, and checks that Files closed before checking the app’s review screen. A second action is limited to the same visible fixture if the picker stayed open. All import runs used the system picker and checked the saved strength and run IDs. The original intermittent iPhone miss did not reproduce on demand. A SwiftUI frame warning occurred during the transition on both the baseline and the candidate. The import itself succeeded. No app importer behavior changed.
+
+Xcode 27.2 ran the checks with SimSlim 0.16.0. Only disposable devices were slimmed. The profile kept `search`, `health` and `icloud` enabled. SimSlim verified 133 disabled services and checked Files Recents, Spotlight, Health and iCloud availability before testing. This does not verify live account sync or wearable hardware.
+
+| Test device | Focused UI tests on final code |
+| --- | ---: |
+| iPhone 17 Pro, iOS 26.5 | 12 passed |
+| Second iPhone 17 Pro, iOS 26.5 | 4 passed |
+| iPad Pro 11-inch (M5), iPadOS 26.5 | 5 passed |
+| iPad Pro 11-inch (M5), iPadOS 27.0 beta | 5 passed |
+
+These are 26 executions of 13 distinct tests across devices, with no skips. A Release build launched to Home on the iPadOS 26.5 simulator outside UI-test mode. The system Files test passed seven times across the development and final builds, including on newly seeded devices. The final build accounted for three of these passes. All seven selected the named cell on the first tap. The final storage test reported 305 synthetic checks. The macOS historical harness was rerun for all 21 store cases and three legacy exports. The 42 simulator upgrade scenarios and full iPhone UI suite were run on the earlier candidate only.
 
 ## Remaining release checks
 
