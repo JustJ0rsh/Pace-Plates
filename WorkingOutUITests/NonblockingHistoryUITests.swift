@@ -12,6 +12,30 @@ final class NonblockingHistoryUITests: XCTestCase {
         verifyContinuation(fixture: "unavailable_recovered_history")
     }
 
+    func testDamagedContinuationAtLargeText() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["UITEST_MODE": "1", "UITEST_RESET_STATE": "1",
+                                 "UITEST_START_TAB": "home", "UITEST_FIXTURE": "unavailable_continued_history"]
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        app.launch()
+        defer { app.terminate() }
+        let proceed = app.buttons["storage.continueLocal"]
+        XCTAssertTrue(proceed.waitForExistence(timeout: 20))
+        let details = app.buttons["Recovery details"].firstMatch
+        for _ in 0..<4 where !details.isHittable { app.swipeUp() }
+        XCTAssertTrue(details.isHittable)
+        details.tap()
+        for _ in 0..<4 where !proceed.isHittable { app.swipeDown() }
+        XCTAssertTrue(proceed.isHittable)
+        proceed.tap()
+        XCTAssertTrue(app.buttons["cloud.history.banner"].waitForExistence(timeout: 15))
+        app.terminate()
+        app.launchEnvironment["UITEST_RESET_STATE"] = "0"
+        app.launch()
+        XCTAssertTrue(app.buttons["cloud.history.banner"].waitForExistence(timeout: 15))
+        XCTAssertFalse(proceed.exists)
+    }
+
     private func verifyContinuation(fixture: String) {
         let app = XCUIApplication()
         app.launchEnvironment = ["UITEST_MODE": "1", "UITEST_RESET_STATE": "1",

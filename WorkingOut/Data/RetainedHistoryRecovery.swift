@@ -135,11 +135,14 @@ enum RetainedHistoryRecovery {
         let restorationRoot = root.appendingPathComponent("iCloudRestoration", isDirectory: true)
         for directory in (try? manager.contentsOfDirectory(at: restorationRoot, includingPropertiesForKeys: nil)) ?? [] {
             guard UUID(uuidString: directory.lastPathComponent) != nil else { continue }
-            for (relative, title, full) in [("full/default.store", "Saved before iCloud recovery", true),
-                                             ("history/default.store", "Prepared history copy", false),
-                                             ("retained-icloud/default.store", "Retained earlier history", false)] {
+            let coach = directory.appendingPathComponent("coach/coach.store")
+            for (relative, title, full, pairedCoach) in [
+                ("full/default.store", "Saved before iCloud recovery", true, nil),
+                ("history/default.store", "Prepared history copy", false, coach),
+                ("retained-icloud/default.store", "Retained earlier history", false, nil)
+            ] {
                 if let saved = candidate(directory.appendingPathComponent(relative), title: title, fullSchema: full,
-                                         coach: nil, within: root) { result.append(saved) }
+                                         coach: pairedCoach, within: root) { result.append(saved) }
             }
         }
         let recoveredRoot = folder(root)
@@ -369,25 +372,34 @@ enum RetainedHistoryRecovery {
     private static func candidate(_ url: URL, title: String, fullSchema: Bool, coach: URL?, within root: URL) -> Candidate? {
         guard (try? requireOwned(url, within: root)) != nil,
               (try? CoachLocalOwnership.persistentStoreID(at: url)) != nil else { return nil }
-        let summary = try? CoachLocalOwnership.withReadableSource(url) { database in
-            var parts: [String] = []
-            func count(_ table: String) -> Int64? {
-                var query: OpaquePointer?
-                defer { sqlite3_finalize(query) }
-                guard sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM \(table)", -1, &query, nil) == SQLITE_OK,
-                      sqlite3_step(query) == SQLITE_ROW else { return nil }
-                return sqlite3_column_int64(query, 0)
+        func count(_ table: String, in database: OpaquePointer) -> Int64? {
+            var query: OpaquePointer?
+            defer { sqlite3_finalize(query) }
+            guard sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM \(table)", -1, &query, nil) == SQLITE_OK,
+                  sqlite3_step(query) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int64(query, 0)
+        }
+        func coachCount(_ database: OpaquePointer) -> Int64 {
+            CoachPersistence.modelTypes.reduce(Int64(0)) {
+                $0 + (count("Z" + String(describing: $1).uppercased(), in: database) ?? 0)
             }
+        }
+        var parts: [String] = (try? CoachLocalOwnership.withReadableSource(url) { database in
+            var labels: [String] = []
             for (table, label) in [("ZWORKOUTSESSION", "workouts"), ("ZRUNNINGSESSION", "runs"), ("ZWEIGHTENTRY", "weigh-ins")] {
-                if let total = count(table) { parts.append("\(total) \(label)") }
+                if let total = count(table, in: database) { labels.append("\(total) \(label)") }
             }
-            let coachRows = CoachPersistence.modelTypes.reduce(Int64(0)) {
-                $0 + (count("Z" + String(describing: $1).uppercased()) ?? 0)
+            if fullSchema {
+                let total = coachCount(database)
+                if total > 0 { labels.append("\(total) Coach records") }
             }
-            if coachRows > 0 { parts.append("\(coachRows) Coach records") }
-            return parts.joined(separator: " · ")
+            return labels
+        }) ?? []
+        if !fullSchema, let coach, (try? requireOwned(coach, within: root)) != nil,
+           let total = try? CoachLocalOwnership.withReadableSource(coach, coachCount), total > 0 {
+            parts.append("\(total) Coach records")
         }
         return Candidate(url: url, title: title, fullSchema: fullSchema, coachURL: coach,
-                         summary: summary ?? "Saved history copy", boundary: root)
+                         summary: parts.isEmpty ? "Saved history copy" : parts.joined(separator: " · "), boundary: root)
     }
 }

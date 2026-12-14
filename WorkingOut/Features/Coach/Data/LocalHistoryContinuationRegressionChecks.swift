@@ -71,6 +71,23 @@ enum LocalHistoryContinuationRegressionChecks {
         try require(try LocalHistoryContinuation.selectedStoreURL(root: root) == selected,
                     "the saved selection still identifies the original continued records")
 
+        let corrupt = Data("invalid continuation".utf8)
+        try corrupt.write(to: marker)
+        let damaged = PersistenceController(restoringCloudKit: .none, inMemory: false,
+            legacyStore: legacy, ownershipRoot: root)
+        await damaged.prepareStorageIfNeeded()
+        try require(try damaged.storageError != nil && Data(contentsOf: marker) == corrupt,
+                    "startup preserves a corrupt marker until explicit continuation")
+        await damaged.continueWithNewLocalHistory()
+        let replacement = try LocalHistoryContinuation.selectedStoreURL(root: root)
+        try require(damaged.isUsingContinuedHistory && replacement != nil && replacement != selected,
+                    "explicit continuation can supersede an undecodable selection")
+        let retained = try FileManager.default.contentsOfDirectory(at: marker.deletingLastPathComponent(),
+            includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("selection-superseded-") }
+        try require(try retained.count == 1 && Data(contentsOf: retained[0]) == corrupt
+                    && RetainedHistoryRecovery.candidates(legacy: legacy, root: root).contains { $0.url == selected },
+                    "the damaged marker bytes and the previous store remain available")
+
         // A canceled network check must release its owner before the real local
         // history opens. The injected wait never contacts an account or server.
         let offlineRoot = folder.appendingPathComponent("cancel-check")

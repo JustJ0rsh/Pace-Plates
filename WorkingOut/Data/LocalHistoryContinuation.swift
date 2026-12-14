@@ -53,8 +53,20 @@ enum LocalHistoryContinuation {
     }
 
     static func create(root: URL, opening: (URL) throws -> ModelContainer) throws -> (ModelContainer, URL) {
-        if let selected = try selectedStoreURL(root: root) { return (try opening(selected), selected) }
         let directory = folder(root)
+        let marker = directory.appendingPathComponent("selection.json")
+        let existing: URL?
+        do {
+            existing = try selectedStoreURL(root: root)
+        } catch is DecodingError {
+            // Only explicit continuation can replace malformed JSON. Preserve it
+            // before the atomic write, and propagate protection and path errors.
+            try requireRegular(marker)
+            try FileManager.default.copyItem(at: marker,
+                to: directory.appendingPathComponent("selection-superseded-\(UUID()).json"))
+            existing = nil
+        }
+        if let existing { return (try opening(existing), existing) }
         try CoachLocalOwnership.prepareDirectory(root)
         try requireRegular(root, directory: true)
         try CoachLocalOwnership.prepareDirectory(directory)
@@ -65,7 +77,6 @@ enum LocalHistoryContinuation {
         let url = selected.appendingPathComponent("default.store")
         let container = try opening(url)
         try container.mainContext.save()
-        let marker = directory.appendingPathComponent("selection.json")
         let selection = Selection(version: 1, directory: id,
                                   storeIdentifier: try CoachLocalOwnership.persistentStoreID(at: url))
         // No normal app views are released until this durable selection succeeds.

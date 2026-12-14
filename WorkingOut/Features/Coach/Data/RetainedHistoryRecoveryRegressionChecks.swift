@@ -149,6 +149,43 @@ enum RetainedHistoryRecoveryRegressionChecks {
                     && Set(duplicateRuns.map(\.distance)) == [5, 6],
                     "distinct physical rows with one app UUID survive recovery independently")
 
+        // A prepared split has two databases in the same restoration stage.
+        let (stagedLegacy, stagedRoot) = try paths("prepared-split")
+        let stage = stagedRoot.appendingPathComponent("iCloudRestoration/\(UUID().uuidString)")
+        let history = stage.appendingPathComponent("history/default.store")
+        let coach = stage.appendingPathComponent("coach/coach.store")
+        try CoachLocalOwnership.prepareDirectory(history.deletingLastPathComponent())
+        try CoachLocalOwnership.prepareDirectory(coach.deletingLastPathComponent())
+        try autoreleasepool {
+            // Check closed copies so a seed writer flushing its WAL cannot race the first checkpoint.
+            let seedCoach = stagedLegacy.deletingLastPathComponent().appendingPathComponent("seed-coach.store")
+            let split = try CloudSyncRestoration.makeContainer(legacyURL: stagedLegacy, coachURL: seedCoach, cloudKitMode: .none)
+            split.mainContext.insert(WeightEntry(weight: 79, weightUnit: "kg"))
+            let meal = CoachNutritionLog()
+            meal.protein = 147
+            split.mainContext.insert(meal)
+            try split.mainContext.save()
+            try withExtendedLifetime(split) {
+                for (source, copy) in [(stagedLegacy, history), (seedCoach, coach)] {
+                    try CoachLocalOwnership.copyStore(from: source, to: copy)
+                    try CoachLocalOwnership.copyAuxiliaryFiles(from: source, to: copy)
+                }
+            }
+        }
+        let stagedBefore = try CoachLocalOwnership.rawCheckpoint(coach).identity
+        guard let prepared = RetainedHistoryRecovery.candidates(legacy: stagedLegacy, root: stagedRoot)
+            .first(where: { $0.url == history }) else {
+            throw CoachRepositoryError.invalidValue("missing prepared history")
+        }
+        try require(prepared.coachURL == coach && prepared.summary.contains("1 Coach record"),
+                    "prepared history shows its own Coach data")
+        let restored = try await RetainedHistoryRecovery.recover(prepared, root: stagedRoot)
+        try require(try restored.container.mainContext.fetch(FetchDescriptor<CoachNutritionLog>()).first?.protein == 147
+                    && restored.container.mainContext.fetch(FetchDescriptor<WeightEntry>()).first?.weight == 79,
+                    "both halves of a prepared history survive recovery")
+        try require(try CoachLocalOwnership.rawCheckpoint(coach).identity == stagedBefore,
+                    "prepared Coach data is copied without changing the source")
+
         // A completed split makes the live stores authoritative. Its retained
         // full snapshot must not resurrect records deleted after completion.
         let (completedLegacy, completedRoot) = try paths("completed-with-identity-error")
