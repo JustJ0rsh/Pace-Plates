@@ -21,6 +21,19 @@ enum DebugDataGenerator {
 
         didSeedUITestFixture = true
         switch fixtureName {
+        case "picker_history":
+            let session = WorkoutSession(date: Date().addingTimeInterval(-86400), title: "Legs", executionStatus: .completed)
+            context.insert(session)
+            for (name, weight) in [("Abductor", 320.0), ("Adductor", 335.0), ("Belt Squats", 175.0)] {
+                let definition = ExerciseDefinition(name: name, muscleGroup: "Legs", isUserDefined: true)
+                context.insert(definition)
+                let log = ExerciseLog(reps: 8, weight: weight, weightUnit: "lbs", exerciseName: name,
+                                      exerciseType: "strength", isCompleted: true)
+                log.exerciseDefinition = definition
+                log.workoutSession = session
+                context.insert(log)
+            }
+            _ = PersistenceSave.commit(context, action: "seed exercise picker history")
         case "coach_missing_local_details":
             let plan = TrainingPlan(title: "Restored Coach plan", goal: "Synthetic recovery check",
                 source: "coach_import", status: "paused", startDate: Date())

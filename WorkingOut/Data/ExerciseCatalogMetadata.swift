@@ -717,6 +717,20 @@ enum ExerciseCatalogMetadata {
         }
     }
 
+    /// Body mass and assistance are not lifted loads for Game Center records.
+    static func qualifiesForStrengthScore(_ log: ExerciseLog, equipmentOverride: ExerciseEquipment?) -> Bool {
+        let name = log.exerciseName ?? log.exerciseDefinition?.name ?? ""
+        let key = normalize(name)
+        guard !key.isEmpty, !WorkoutStatistics.isAssistanceExerciseName(key),
+              log.loadBasis?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "assistance" else { return false }
+        let group = log.exerciseDefinition?.muscleGroup ?? ""
+        let equipment = resolve(name: name, muscleGroup: group, equipmentOverride: equipmentOverride).equipment
+        if equipment == .bodyweight {
+            return WorkoutStatistics.isRecognizedExternalLoadBasis(log.loadBasis)
+        }
+        return true
+    }
+
     /// Bodyweight movements whose new sets are prefilled with the user's latest body weight:
     /// exactly the exercises the catalog resolves to `.bodyweight` equipment (honoring a
     /// device-local equipment tag). Assistance movements never qualify (their entered weight is a

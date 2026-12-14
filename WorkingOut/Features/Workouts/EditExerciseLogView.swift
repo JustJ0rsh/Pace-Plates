@@ -27,6 +27,8 @@ struct EditExerciseLogView: View {
     @State private var isIsolated: Bool
     
     @State private var historyExerciseName: String? = nil
+    @State private var lastPerformedSet: WorkoutStatistics.LatestStrengthSet? = nil
+    @State private var didLoadStrengthHints = false
 
     @FocusState private var repsFocused: Bool
     @FocusState private var weightFocused: Bool
@@ -40,28 +42,38 @@ struct EditExerciseLogView: View {
         
         // Initialize strength fields (leave empty when zero so placeholders show without select-all chrome)
         _repsText = State(initialValue: log.reps > 0 ? String(log.reps) : "")
-        _weightText = State(initialValue: log.weight > 0 ? Self.formatEditableWeight(log.weight) : "")
+        _weightText = State(initialValue: log.weight > 0 ? WorkoutSetInput.editableDecimal(log.weight) : "")
         _weightUnit = State(initialValue: log.weightUnit)
         
         // Initialize cardio fields
         let totalSeconds = log.durationSeconds ?? 0
         _durationMinutes = State(initialValue: totalSeconds / 60)
         _durationSeconds = State(initialValue: totalSeconds % 60)
-        _distanceText = State(initialValue: (log.distance ?? 0) > 0 ? String(format: "%.2f", log.distance!) : "")
+        _distanceText = State(initialValue: WorkoutSetInput.editableDecimal(WorkoutSetInput.positive(log.distance)))
         _distanceUnit = State(initialValue: log.distanceUnit ?? "mi")
-        _caloriesText = State(initialValue: (log.caloriesBurned ?? 0) > 0 ? String(log.caloriesBurned!) : "")
-        _heartRateText = State(initialValue: (log.avgHeartRate ?? 0) > 0 ? String(log.avgHeartRate!) : "")
+        _caloriesText = State(initialValue: WorkoutSetInput.positive(log.caloriesBurned).map(String.init) ?? "")
+        _heartRateText = State(initialValue: WorkoutSetInput.positive(log.avgHeartRate).map(String.init) ?? "")
         
         // Initialize notes field
         _notesText = State(initialValue: log.notes ?? "")
         _isIsolated = State(initialValue: log.isIsolated)
     }
 
-    private static func formatEditableWeight(_ value: Double) -> String {
-        if value.truncatingRemainder(dividingBy: 1) == 0 {
-            return String(format: "%.0f", value)
+    private var repsPlaceholder: String {
+        if let last = lastPerformedSet, last.reps > 0 {
+            return String(last.reps)
         }
-        return String(format: "%.1f", value)
+        return "0"
+    }
+
+    private var weightPlaceholder: String {
+        if let last = lastPerformedSet, last.weight > 0 {
+            let converted = UnitConverter.weight(last.weight, from: last.weightUnit, to: weightUnit)
+            if converted.isFinite && converted > 0 {
+                return WorkoutSetInput.weightLabel(converted)
+            }
+        }
+        return "0.0"
     }
     
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
@@ -88,32 +100,7 @@ struct EditExerciseLogView: View {
         return ExerciseCatalogMetadata.usesBodyweightPrefill(name: name, muscleGroup: group, equipmentOverride: override)
     }
     
-    // Helper to detect if this is a cardio exercise
-    // Now properly checks the exercise definition's muscle group = "Cardio"
-    private var isCardioExercise: Bool {
-        // First check if the exercise definition's muscle group is "Cardio"
-        if let muscleGroup = log.exerciseDefinition?.muscleGroup, muscleGroup.lowercased() == "cardio" {
-            return true
-        }
-        
-        // If explicit type is set, respect that
-        if log.exerciseType == "cardio" { return true }
-        
-        // Fallback to name-based detection only if no definition
-        guard let raw = log.exerciseName, !raw.isEmpty, log.exerciseDefinition == nil else { 
-            return log.exerciseType == "cardio" 
-        }
-        
-        let name = raw.lowercased()
-        // Broad cardio indicators
-        let cardioTokens = ["run", "jog", "bike", "cycle", "swim", "elliptical", "cardio", "treadmill", "stair", "rowing", "rower", "erg", "ergometer", "concept2", "assault bike", "airdyne", "spin"]
-        let looksCardio = cardioTokens.contains(where: { name.contains($0) })
-        // Common strength "row" exercises that should NOT be treated as cardio
-        let strengthRowTokens = [" row", "rows", "barbell row", "bent over row", "bent-over row", "pendlay row", "t-bar row", "dumbbell row", "one-arm row", "one arm row", "seated row", "cable row", "inverted row"]
-        let isStrengthRow = strengthRowTokens.contains(where: { name.contains($0) }) && !name.contains("rowing") && !name.contains("rower")
-        
-        return looksCardio && !isStrengthRow
-    }
+    private var isCardioExercise: Bool { WorkoutSetInput.isCardio(log) }
 
     private var shouldShowIsolationControl: Bool {
         !isCardioExercise
@@ -209,7 +196,7 @@ struct EditExerciseLogView: View {
                         HStack {
                             Text("Reps")
                             Spacer()
-                            TextField("0", text: $repsText)
+                            TextField(repsPlaceholder, text: $repsText)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($repsFocused)
@@ -224,7 +211,7 @@ struct EditExerciseLogView: View {
                         HStack {
                             Text("Weight")
                             Spacer()
-                            TextField("0.0", text: $weightText)
+                            TextField(weightPlaceholder, text: $weightText)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($weightFocused)
@@ -327,12 +314,17 @@ struct EditExerciseLogView: View {
                     repsFocused = true
                 }
                 // Auto-fill bodyweight for calisthenics sets with empty weight
-                if !isCardioExercise, (Double(weightText) ?? 0) <= 0, usesBodyweightPrefill {
+                if isNew, !isCardioExercise, weightText.isEmpty, usesBodyweightPrefill {
                     if let bw = latestBodyWeight(preferredUnit: preferredWeightUnit) {
-                        weightText = Self.formatEditableWeight(bw)
+                        weightText = WorkoutSetInput.weightLabel(bw)
                         weightUnit = preferredWeightUnit
                     }
                 }
+            }
+            .onChange(of: repsText.isEmpty || weightText.isEmpty, initial: true) { _, needsHint in
+                guard needsHint, !isCardioExercise, !didLoadStrengthHints else { return }
+                didLoadStrengthHints = true
+                lastPerformedSet = fetchLatestStrengthSet()
             }
             .sheet(isPresented: Binding(get: { historyExerciseName != nil }, set: { if !$0 { historyExerciseName = nil } })) {
                 if let name = historyExerciseName {
@@ -344,7 +336,7 @@ struct EditExerciseLogView: View {
                             .padding(.top)
                         ScrollView {
                             VStack(spacing: 12) {
-                                let recent: [(date: Date, sets: [ExerciseLog])] = lastThreeWorkouts(forExerciseName: name)
+                                let recent = lastThreeWorkouts(forExerciseName: name)
 
                                 if recent.isEmpty {
                                     ContentUnavailableView(
@@ -359,13 +351,12 @@ struct EditExerciseLogView: View {
                                             Text(workout.date, style: .date)
                                                 .font(.headline)
                                                 .foregroundColor(AppTheme.textColor)
-                                            ForEach(workout.sets, id: \.id) { set in
-                                                let weightString = String(format: "%.1f", set.weight)
+                                            ForEach(workout.sets) { set in
                                                 HStack(spacing: 8) {
                                                     Text("Set \(set.setNumber)")
                                                         .foregroundColor(AppTheme.textColor)
                                                     Spacer()
-                                                    Text("\(set.displayRepsText) @ \(weightString) \(set.weightUnit)")
+                                                    Text(set.summaryText)
                                                         .foregroundStyle(.secondary)
                                                 }
                                             }
@@ -375,6 +366,7 @@ struct EditExerciseLogView: View {
                                     }
                                 }
                             }
+                            .padding(.horizontal)
                         }
                         Button("Close") { historyExerciseName = nil }
                         .padding(.bottom)
@@ -416,6 +408,7 @@ struct EditExerciseLogView: View {
                 } else if !didSaveExplicitly {
                     // Persist current edits when dismissed without tapping Done. Only a brand-new
                     // empty draft is ever removed automatically; existing sets are always kept.
+                    guard validationError == nil else { return }
                     if shouldRemoveEmptyDraft {
                         _ = removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set")
                         return
@@ -448,7 +441,10 @@ struct EditExerciseLogView: View {
     private var shouldRemoveEmptyDraft: Bool {
         guard isNew else { return false }
         if isCardioExercise {
-            return (durationMinutes * 60) + durationSeconds == 0
+            return WorkoutSetInput.isEmptyCardio(
+                duration: durationMinutes * 60 + durationSeconds, distance: distanceText,
+                calories: caloriesText, heartRate: heartRateText, notes: notesText
+            )
         }
         let (reps, _) = resolvedStrengthValues()
         return reps == 0 && (log.durationSeconds ?? 0) == 0
@@ -458,11 +454,12 @@ struct EditExerciseLogView: View {
     private func applyDraftFields() {
         if isCardioExercise {
             log.exerciseType = "cardio"
-            log.durationSeconds = (durationMinutes * 60) + durationSeconds
-            log.distance = Double(distanceText)
-            log.distanceUnit = distanceUnit
-            log.caloriesBurned = Int(caloriesText)
-            log.avgHeartRate = Int(heartRateText)
+            let duration = durationMinutes * 60 + durationSeconds
+            log.durationSeconds = duration > 0 ? duration : nil
+            log.distance = WorkoutSetInput.positive(WorkoutSetInput.decimal(distanceText))
+            log.distanceUnit = log.distance == nil ? nil : distanceUnit
+            log.caloriesBurned = WorkoutSetInput.positive(WorkoutSetInput.wholeNumber(caloriesText))
+            log.avgHeartRate = WorkoutSetInput.positive(WorkoutSetInput.wholeNumber(heartRateText))
             // Default values for strength fields
             log.reps = 1
             log.weight = 0
@@ -487,8 +484,8 @@ struct EditExerciseLogView: View {
         let trimmedWeight = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
         let emptyReps = isNew ? 0 : log.reps
         let emptyWeight = isNew ? 0 : log.weight
-        let reps = trimmedReps.isEmpty ? emptyReps : (Int(trimmedReps) ?? log.reps)
-        let weight = trimmedWeight.isEmpty ? emptyWeight : (Double(trimmedWeight) ?? log.weight)
+        let reps = trimmedReps.isEmpty ? emptyReps : (WorkoutSetInput.wholeNumber(trimmedReps) ?? log.reps)
+        let weight = trimmedWeight.isEmpty ? emptyWeight : (WorkoutSetInput.decimal(trimmedWeight) ?? log.weight)
         return (reps, weight)
     }
 
@@ -536,7 +533,25 @@ struct EditExerciseLogView: View {
         }
     }
 
+    private var validationError: String? {
+        let decimalText = (isCardioExercise ? distanceText : weightText).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !decimalText.isEmpty && WorkoutSetInput.decimal(decimalText) == nil {
+            return isCardioExercise ? "Enter a valid distance." : "Enter a valid weight."
+        }
+        let integers = isCardioExercise ? [caloriesText, heartRateText] : [repsText]
+        if integers.contains(where: {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && WorkoutSetInput.wholeNumber($0) == nil
+        }) {
+            return isCardioExercise ? "Use whole numbers for calories and heart rate." : "Enter a whole number of reps."
+        }
+        return nil
+    }
+
     private func saveAndDismiss() {
+        if let validationError {
+            saveErrorMessage = validationError
+            return
+        }
         if shouldRemoveEmptyDraft {
             // Nothing was written to `log`; a failed removal leaves it exactly as saved.
             guard removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set") else {
@@ -593,17 +608,27 @@ struct EditExerciseLogView: View {
 
     private func showHistoryForExercise(name: String) { historyExerciseName = name }
 
-    private func lastThreeWorkouts(forExerciseName name: String) -> [(date: Date, sets: [ExerciseLog])] {
+    private func fetchLatestStrengthSet() -> WorkoutStatistics.LatestStrengthSet? {
+        let rawName = log.exerciseDefinition?.name ?? log.exerciseName ?? ""
+        guard !WorkoutStatistics.normalizeExerciseName(rawName).isEmpty else { return nil }
         let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         let sessions = (try? modelContext.fetch(descriptor)) ?? []
-        var result: [(Date, [ExerciseLog])] = []
+        return WorkoutStatistics.latestStrengthSet(
+            forExerciseName: rawName,
+            excludingLogID: log.id,
+            in: sessions
+        )
+    }
+
+    private func lastThreeWorkouts(forExerciseName name: String) -> [(date: Date, sets: [WorkoutStatistics.ConfirmedHistorySet])] {
+        let normalizedTarget = WorkoutStatistics.normalizeExerciseName(name)
+        let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        let sessions = (try? modelContext.fetch(descriptor)) ?? []
+        var result: [(Date, [WorkoutStatistics.ConfirmedHistorySet])] = []
         for s in sessions {
-            // Filter sets for this exercise, excluding placeholder entries (0 reps and 0 weight)
-            let sets = (s.exerciseLogs ?? [])
-                .filter { ($0.exerciseName ?? "") == name }
-                .filter { !($0.reps == 0 && $0.weight == 0) }
+            let sets = WorkoutStatistics.confirmedHistorySets(in: s, normalizedExerciseName: normalizedTarget)
             if !sets.isEmpty {
-                result.append((s.date, sets.sorted { $0.setNumber < $1.setNumber }))
+                result.append((s.date, sets))
             }
             if result.count >= 3 { break }
         }

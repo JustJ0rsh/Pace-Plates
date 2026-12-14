@@ -8,6 +8,7 @@ enum WorkoutStatistics {
     private enum Measurement {
         case strength(reps: Int, weight: Double)
         case duration(Double)
+        case distance(Double, String)
     }
 
     /// Value snapshot of a confirmed strength set for read-only strength estimates (e.g. Est. 1RM).
@@ -25,6 +26,20 @@ enum WorkoutStatistics {
         let id: UUID
         let setNumber: Int
         let summaryText: String
+    }
+
+    /// Read-only strength summary for an exercise in a target weight unit:
+    /// Epley estimated 1RM alongside the heaviest actual weight lifted.
+    struct ExerciseStrengthSummary: Sendable, Equatable {
+        let estimatedOneRepMax: Double
+        let maxWeight: Double
+    }
+
+    /// Most recently confirmed strength set for an exercise (used as greyed-out input hints).
+    struct LatestStrengthSet: Sendable, Equatable {
+        let reps: Int
+        let weight: Double
+        let weightUnit: String
     }
 
     /// Canonical exercise name normalizer shared across catalog lookup, 1RM attribution, and preferences.
@@ -109,7 +124,10 @@ enum WorkoutStatistics {
             switch measured {
             case let .strength(reps, weight):
                 let repsLabel = log.isIsolated ? "\(reps) x 2" : "\(reps) reps"
-                summary = "\(repsLabel) @ \(String(format: "%.1f", weight)) \(log.weightUnit)"
+                let amount = weight.formatted(.number.grouping(.never).precision(.fractionLength(1...3)))
+                summary = "\(repsLabel) @ \(amount) \(log.weightUnit)"
+            case let .distance(distance, unit):
+                summary = "\(distance.formatted()) \(unit)"
             case let .duration(seconds):
                 let total = Int(seconds.rounded())
                 let mins = total / 60
@@ -121,24 +139,70 @@ enum WorkoutStatistics {
         return rows.sorted { $0.setNumber < $1.setNumber }
     }
 
+    /// Returns the most recent confirmed strength set for an exercise across sessions ordered
+    /// newest-first, using the same normalized name matching and confirmed-set measurement rules
+    /// as history, volume, and Est. 1RM.
+    static func latestStrengthSet(
+        forExerciseName rawName: String,
+        excludingLogID: UUID? = nil,
+        in sessions: [WorkoutSession]
+    ) -> LatestStrengthSet? {
+        let target = normalizeExerciseName(rawName)
+        guard !target.isEmpty else { return nil }
+        for session in sessions {
+            guard let rules = SessionRules(session) else { continue }
+            var bestSetNumber = Int.min
+            var latestInSession: LatestStrengthSet?
+            for log in session.exerciseLogs ?? [] {
+                if let excludingLogID, log.id == excludingLogID { continue }
+                let candidate = log.exerciseDefinition?.name ?? log.exerciseName ?? ""
+                guard normalizeExerciseName(candidate) == target else { continue }
+                guard case let .strength(reps, weight) = rules.measurement(log),
+                      reps > 0, weight.isFinite, weight >= 0 else { continue }
+                if latestInSession == nil || log.setNumber >= bestSetNumber {
+                    bestSetNumber = log.setNumber
+                    latestInSession = LatestStrengthSet(
+                        reps: reps,
+                        weight: weight,
+                        weightUnit: log.weightUnit
+                    )
+                }
+            }
+            if let latestInSession {
+                return latestInSession
+            }
+        }
+        return nil
+    }
+
     /// Upper sanity bound for displayed Est. 1RM values to prevent overflow traps.
     nonisolated static let maxDisplayableEstimate: Double = 1_000_000
 
-    /// Pure value-based Epley Est. 1RM projection keyed by normalized exercise name.
-    /// Uses per-limb raw reps (capped at `maxEpleyReps` to avoid runaway high-rep inflation),
-    /// excludes assistance loads/exercises, and suppresses ambiguous mixed load bases
+    /// Pure value-based Epley Est. 1RM and highest actual weight projection keyed by normalized
+    /// exercise name. Uses per-limb raw reps (capped at `maxEpleyReps` to avoid runaway high-rep
+    /// inflation), excludes assistance loads/exercises, and suppresses ambiguous mixed load bases
     /// (including mixing an unspecified basis with an explicit basis).
-    nonisolated static func estimatedOneRepMaxByExercise(
+    nonisolated static func strengthSummaryByExercise(
         from sets: [ConfirmedStrengthSet],
         targetUnit: String,
         maxEpleyReps: Int = 12
-    ) -> [String: Double] {
+    ) -> [String: ExerciseStrengthSummary] {
+        strengthSummaryByExercise(from: sets, targetUnit: targetUnit, maxEpleyReps: maxEpleyReps, checkCancellation: {})
+    }
+
+    nonisolated static func strengthSummaryByExercise(
+        from sets: [ConfirmedStrengthSet],
+        targetUnit: String,
+        maxEpleyReps: Int = 12,
+        checkCancellation: () throws -> Void
+    ) rethrows -> [String: ExerciseStrengthSummary] {
         guard isWeightUnit(targetUnit), maxEpleyReps >= 1 else { return [:] }
         let unspecifiedBasis = "__unspecified__"
         var observedBases: [String: Set<String>] = [:]
-        var bestByName: [String: Double] = [:]
+        var bestByName: [String: ExerciseStrengthSummary] = [:]
 
         for set in sets {
+            try checkCancellation()
             guard set.reps > 0, set.weight.isFinite, set.weight > 0, isWeightUnit(set.weightUnit) else { continue }
             if isAssistanceExerciseName(set.normalizedExerciseName) { continue }
 
@@ -162,9 +226,15 @@ enum WorkoutStatistics {
             guard estimate.isFinite, estimate > 0, estimate <= maxDisplayableEstimate else { continue }
 
             if let existing = bestByName[set.normalizedExerciseName] {
-                if estimate > existing { bestByName[set.normalizedExerciseName] = estimate }
+                bestByName[set.normalizedExerciseName] = ExerciseStrengthSummary(
+                    estimatedOneRepMax: max(existing.estimatedOneRepMax, estimate),
+                    maxWeight: max(existing.maxWeight, converted)
+                )
             } else {
-                bestByName[set.normalizedExerciseName] = estimate
+                bestByName[set.normalizedExerciseName] = ExerciseStrengthSummary(
+                    estimatedOneRepMax: estimate,
+                    maxWeight: converted
+                )
             }
         }
 
@@ -173,6 +243,16 @@ enum WorkoutStatistics {
             bestByName.removeValue(forKey: name)
         }
         return bestByName
+    }
+
+    /// Pure value-based Epley Est. 1RM projection keyed by normalized exercise name.
+    nonisolated static func estimatedOneRepMaxByExercise(
+        from sets: [ConfirmedStrengthSet],
+        targetUnit: String,
+        maxEpleyReps: Int = 12
+    ) -> [String: Double] {
+        strengthSummaryByExercise(from: sets, targetUnit: targetUnit, maxEpleyReps: maxEpleyReps)
+            .mapValues(\.estimatedOneRepMax)
     }
 
     nonisolated static func isPlanned(_ session: WorkoutSession) -> Bool {
@@ -322,7 +402,7 @@ enum WorkoutStatistics {
 
     nonisolated private static func savedMeasurement(_ log: ExerciseLog) -> Measurement? {
         if log.isCardio {
-            return positiveDuration(log.durationSeconds.map(Double.init)).map(Measurement.duration)
+            return savedCardioMeasurement(log)
         }
         guard log.reps >= 0, validWeight(log.weight, unit: log.weightUnit) else { return nil }
         if log.reps > 0 { return .strength(reps: log.reps, weight: log.weight) }
@@ -336,6 +416,13 @@ enum WorkoutStatistics {
 
     nonisolated private static func validWeight(_ value: Double, unit: String) -> Bool {
         value.isFinite && value >= 0 && isWeightUnit(unit)
+    }
+
+    nonisolated private static func savedCardioMeasurement(_ log: ExerciseLog) -> Measurement? {
+        if let seconds = log.durationSeconds, seconds > 0 { return .duration(Double(seconds)) }
+        guard let distance = log.distance, distance.isFinite, distance > 0,
+              let unit = log.distanceUnit, unit == "mi" || unit == "km" else { return nil }
+        return .distance(distance, unit)
     }
 
     nonisolated private static func isWeightUnit(_ unit: String) -> Bool {
@@ -380,6 +467,8 @@ extension WorkoutStatistics {
             return "\(log.id.uuidString)|strength|\(reps)|\(weight.bitPattern)"
         case let .duration(seconds):
             return "\(log.id.uuidString)|duration|\(seconds.bitPattern)"
+        case let .distance(distance, unit):
+            return "\(log.id.uuidString)|distance|\(distance.bitPattern)|\(unit)"
         }
     }
 
