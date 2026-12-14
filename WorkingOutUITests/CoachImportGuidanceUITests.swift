@@ -65,46 +65,12 @@ final class CoachImportGuidanceUITests: XCTestCase {
         tap(app.buttons["coach.add_plan.file"], in: app)
         tap(app.buttons["coach.import.choose_file"], in: app)
         let filename = ProcessInfo.processInfo.environment["COACH_IMPORT_FIXTURE_FILENAME"] ?? "Coach Import Test.json"
-        let stem = (filename as NSString).deletingPathExtension
-        let predicate = NSPredicate(format: "label == %@ OR label == %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@", filename, stem, filename + ",", stem + ",")
-        func file() -> XCUIElement {
-            let fileView = app.collectionViews["File View"]
-            let cells = fileView.exists ? fileView.cells : app.cells
-            return cells.matching(predicate).firstMatch
+        try selectDocument(named: filename, in: app)
+        guard app.navigationBars["Review Program"].waitForExistence(timeout: 15) else {
+            let error = app.staticTexts["coach.import.error"]
+            XCTFail(error.exists ? error.label : "Files closed but Coach did not open the program for review.")
+            return
         }
-        if !file().waitForExistence(timeout: 4) {
-            let browseTab = app.tabBars.buttons["Browse"]
-            let browse = browseTab.exists ? browseTab : app.buttons["Browse"].firstMatch
-            XCTAssertTrue(browse.waitForExistence(timeout: 5), "The native Files picker must open before looking for its fixture.\n\(app.debugDescription)")
-            browse.tap()
-            if !file().waitForExistence(timeout: 2) {
-                let phone = app.buttons["On My iPhone"].firstMatch
-                let pad = app.buttons["On My iPad"].firstMatch
-                let location = phone.exists ? phone : pad
-                if location.waitForExistence(timeout: 3) { location.tap() }
-                else {
-                    let locationText = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["On My iPhone", "On My iPad"] as NSArray)).firstMatch
-                    if locationText.waitForExistence(timeout: 2) { locationText.tap() }
-                }
-            }
-        }
-        guard file().waitForExistence(timeout: 5) else {
-            if app.staticTexts.matching(predicate).firstMatch.exists {
-                XCTFail("The seeded fixture is visible but its selectable document cell was not found.\n\(app.debugDescription)")
-                return
-            }
-            throw XCTSkip("Seed \(filename) in the isolated Simulator's On My iPhone/iPad Files storage to run native file-import coverage.")
-        }
-        let documentCell = file()
-        XCTAssertTrue(documentCell.isEnabled, "The JSON document must be enabled by the importer's allowed file types.")
-        XCTAssertTrue(documentCell.isHittable, "The selected document cell must be reachable in the system picker.")
-        let icon = documentCell.images.firstMatch
-        if icon.exists, icon.frame.width > 0, icon.frame.height > 0, documentCell.frame.intersects(icon.frame) {
-            icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        } else {
-            documentCell.tap()
-        }
-        XCTAssertTrue(app.navigationBars["Review Program"].waitForExistence(timeout: 15), "Selecting a valid file must validate it and open review without a paste action.\n\(app.debugDescription)")
         XCTAssertTrue(app.staticTexts["File Import Test Plan"].exists)
         reveal(app.staticTexts["1 planned strength workout"], in: app)
         XCTAssertTrue(app.staticTexts["1 planned strength workout"].exists)
@@ -154,6 +120,55 @@ final class CoachImportGuidanceUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Program Saved"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "coach.plan.saved_unavailable").firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["coach.plan.open_saved"].exists, "Returning after deletion must not retain a stale link to the deleted model.")
+    }
+
+    private func selectDocument(named filename: String, in app: XCUIApplication) throws {
+        let picker = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Cancel"])).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), "The system document picker did not open.")
+
+        let stem = (filename as NSString).deletingPathExtension
+        let name = NSPredicate(format: "label == %@ OR label == %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",
+                               filename, stem, filename + ",", stem + ",")
+        let cell = app.cells.matching(name).firstMatch
+        if !cell.waitForExistence(timeout: 3) {
+            // A regular-width iPad already shows the Locations sidebar. Phones start in Recents.
+            let local = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label IN %@", ["On My iPhone", "On My iPad"])
+            ).firstMatch
+            if !local.exists {
+                let browse = app.buttons["Browse"].firstMatch
+                XCTAssertTrue(browse.waitForExistence(timeout: 5), "Files did not expose Browse or local storage.")
+                browse.tap()
+            }
+            if !cell.waitForExistence(timeout: 2), local.waitForExistence(timeout: 3) {
+                local.tap()
+            }
+        }
+        guard cell.waitForExistence(timeout: 5) else {
+            if app.staticTexts.matching(name).firstMatch.exists {
+                XCTFail("The fixture is visible but has no selectable document cell.")
+                return
+            }
+            throw XCTSkip("Seed \(filename) in the isolated Simulator's On My iPhone/iPad Files storage.")
+        }
+        XCTAssertTrue(cell.wait(for: \.isEnabled, toEqual: true, timeout: 5), "Files rejected the document type.")
+        XCTAssertTrue(cell.wait(for: \.isHittable, toEqual: true, timeout: 5), "The document is not reachable.")
+        cell.tap()
+
+        // A first tap can leave Files showing the selection. Never tap again after dismissal.
+        if !picker.waitForNonExistence(timeout: 3), cell.exists, cell.isHittable {
+            let open = app.buttons["Open"].firstMatch
+            if cell.isSelected && open.exists && open.isEnabled && open.isHittable {
+                open.tap()
+            } else if !cell.isSelected {
+                let icon = cell.images.firstMatch
+                if icon.exists && icon.isHittable && cell.frame.contains(icon.frame) {
+                    print("Files still showed the unselected fixture. Selecting its visible icon.")
+                    icon.tap()
+                }
+            }
+        }
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5), "Files did not finish selecting the JSON document.")
     }
 
     private func launch() -> XCUIApplication {
