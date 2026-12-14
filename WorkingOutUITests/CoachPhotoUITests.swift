@@ -29,7 +29,7 @@ final class CoachPhotoUITests: XCTestCase {
         defer { app.terminate() }
         tap(app.buttons["coach.body.add_photo"], in: app)
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), app.debugDescription)
-        tap(app.buttons["Cancel"], in: app)
+        tapPickerControl(app.buttons["Cancel"], in: app)
         XCTAssertTrue(app.navigationBars["Body Progress"].waitForExistence(timeout: 5))
         XCTAssertEqual(photoEditors(in: app).count, 0)
         let empty = app.staticTexts["No photos in this range. Measurements work without photos."]
@@ -42,7 +42,7 @@ final class CoachPhotoUITests: XCTestCase {
         defer { app.terminate() }
         tap(app.buttons["coach.body.add_photo"], in: app)
         selectBothSyntheticPhotos(in: app)
-        tap(pickerAddButton(in: app), in: app)
+        tapPickerControl(pickerAddButton(in: app), in: app)
         // Completion feedback is in the first section of the lazy List.
         app.collectionViews.firstMatch.swipeDown()
         app.collectionViews.firstMatch.swipeDown()
@@ -93,7 +93,7 @@ final class CoachPhotoUITests: XCTestCase {
         // two app-owned copies have been deleted. Cancel preserves an empty app.
         tap(app.buttons["coach.body.add_photo"], in: app)
         selectBothSyntheticPhotos(in: app)
-        tap(app.buttons["Cancel"], in: app)
+        tapPickerControl(app.buttons["Cancel"], in: app)
         XCTAssertTrue(app.navigationBars["Body Progress"].waitForExistence(timeout: 5))
         XCTAssertEqual(photoEditors(in: app).count, 0)
     }
@@ -113,6 +113,16 @@ final class CoachPhotoUITests: XCTestCase {
     }
     private func photoEditors(in app: XCUIApplication) -> XCUIElementQuery {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "coach.body.photo.edit."))
+    }
+    private func tapPickerControl(_ control: XCUIElement, in app: XCUIApplication) {
+        // Remote Photos controls can expose a valid frame but no XCTest activation point.
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard control.exists, control.isEnabled else { return false }
+            let frame = control.frame
+            return !frame.isEmpty && app.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 10), .completed)
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
     private func pickerAddButton(in app: XCUIApplication) -> XCUIElement {
         let done = app.navigationBars["Photos"].buttons["Done"]

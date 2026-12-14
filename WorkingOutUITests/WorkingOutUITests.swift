@@ -256,8 +256,10 @@ final class WorkingOutUITests: XCTestCase {
         let app = launchApp(startTab: "ai", fixture: nil)
         defer { app.terminate() }
         app.buttons["coach.add_plan"].tap()
-        app.buttons["Copy ChatGPT Prompt"].tap()
-        app.buttons["Preview Prompt"].tap()
+        app.buttons["coach.add_plan.prompt"].tap()
+        let preview = app.buttons["coach.prompt.preview"]
+        revealCoach(preview, in: app)
+        preview.tap()
         let copy = app.buttons["coach.prompt.copy"]
         revealCoach(copy, in: app, attempts: 12)
         copy.tap()
@@ -915,8 +917,13 @@ final class WorkingOutUITests: XCTestCase {
             XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
         }
 
-        // Reopening also checks that cancellation resets the presentation state.
-        app.buttons["Export Data"].tap()
+        // The last confirmation scrolls the first row out of the lazy list.
+        let reopen = app.buttons["Export Data"]
+        for _ in 0..<3 where !reopen.exists || !reopen.isHittable {
+            app.swipeDown()
+        }
+        waitForElement(reopen)
+        reopen.tap()
         let export = app.alerts["Export Data?"]
         waitForElement(export)
         export.buttons["Cancel"].tap()
@@ -1039,13 +1046,14 @@ final class WorkingOutUITests: XCTestCase {
         app.buttons["Delete All Data"].tap()
         let confirmation = app.alerts["Delete All Data?"]
         waitForElement(confirmation)
-        XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Any retained pre-Coach history and legacy iCloud records are kept.")).firstMatch.exists,
+        XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@",
+            "Retained recovery copies, existing iCloud records, Apple Health data, original library photos, and exported backups are kept.")).firstMatch.exists,
                       "Local deletion must disclose the history copies it retains")
         confirmation.buttons["Delete"].tap()
         let result = app.alerts["Backup & Data"]
         waitForElement(result)
         XCTAssertTrue(result.staticTexts.matching(NSPredicate(format: "label == %@",
-            "Current app history has been removed. Any retained pre-Coach history and legacy iCloud records are kept. Apple Health was not changed.")).firstMatch.exists)
+            "Current app history has been removed from this device. Retained recovery copies, existing iCloud records, Apple Health data, original library photos, and exported backups were kept.")).firstMatch.exists)
         result.buttons["OK"].tap()
 
         selectBackupTestTab("Workouts", in: app)
