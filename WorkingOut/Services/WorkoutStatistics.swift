@@ -29,17 +29,33 @@ enum WorkoutStatistics {
 
     /// Canonical exercise name normalizer shared across catalog lookup, 1RM attribution, and preferences.
     nonisolated static func normalizeExerciseName(_ raw: String) -> String {
-        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        t = t.replacingOccurrences(of: "\u{2019}", with: "'")
-        t = t.replacingOccurrences(of: "\u{2018}", with: "'")
-        t = t.replacingOccurrences(of: "\u{2013}", with: "-")
-        t = t.replacingOccurrences(of: "\u{2014}", with: "-")
-        t = t.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
-            .reduce("") { $0 + String($1) }
-        while t.contains("  ") {
-            t = t.replacingOccurrences(of: "  ", with: " ")
+        let alphanumerics = CharacterSet.alphanumerics
+        // Legacy imports and picker preferences use grapheme-aware space collapsing.
+        // Combining marks can attach to a separator, making it part of a distinct key.
+        if !raw.utf8.allSatisfy({ $0 < 128 }) {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var mapped = String(String.UnicodeScalarView(lower.unicodeScalars.map {
+                alphanumerics.contains($0) ? $0 : " "
+            }))
+            while mapped.contains("  ") {
+                mapped = mapped.replacingOccurrences(of: "  ", with: " ")
+            }
+            return mapped.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var key = ""
+        key.reserveCapacity(raw.utf8.count)
+        var pendingSpace = false
+        for scalar in raw.lowercased().unicodeScalars {
+            if alphanumerics.contains(scalar) {
+                if pendingSpace { key.append(" ") }
+                key.unicodeScalars.append(scalar)
+                pendingSpace = false
+            } else {
+                pendingSpace = !key.isEmpty
+            }
+        }
+        return key
     }
 
     nonisolated static func isAssistanceExerciseName(_ normalizedName: String) -> Bool {
@@ -57,9 +73,10 @@ enum WorkoutStatistics {
     }
 
     nonisolated static func confirmedStrengthSets(in session: WorkoutSession) -> [ConfirmedStrengthSet] {
+        guard let rules = SessionRules(session) else { return [] }
         var result: [ConfirmedStrengthSet] = []
-        for log in confirmedLogsNonisolated(in: session) {
-            guard case let .strength(reps, weight) = measurementNonisolated(log, in: session),
+        for log in session.exerciseLogs ?? [] {
+            guard case let .strength(reps, weight) = rules.measurement(log),
                   reps > 0, weight.isFinite, weight > 0 else { continue }
             guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
             let normalized = normalizeExerciseName(rawName)
@@ -82,12 +99,12 @@ enum WorkoutStatistics {
         in session: WorkoutSession,
         normalizedExerciseName target: String
     ) -> [ConfirmedHistorySet] {
-        guard !target.isEmpty else { return [] }
+        guard !target.isEmpty, let rules = SessionRules(session) else { return [] }
         var rows: [ConfirmedHistorySet] = []
-        for log in confirmedLogs(in: session) {
+        for log in session.exerciseLogs ?? [] {
             let candidate = log.exerciseDefinition?.name ?? log.exerciseName ?? ""
             guard normalizeExerciseName(candidate) == target else { continue }
-            guard let measured = measurement(log, in: session) else { continue }
+            guard let measured = rules.measurement(log) else { continue }
             let summary: String
             switch measured {
             case let .strength(reps, weight):
@@ -158,56 +175,123 @@ enum WorkoutStatistics {
         return bestByName
     }
 
-    static func isPlanned(_ session: WorkoutSession) -> Bool {
+    nonisolated static func isPlanned(_ session: WorkoutSession) -> Bool {
         session.sourceTemplateID != nil || session.coachExecutionID != nil
             || session.plannedSessionID != nil || session.completionProvenance == "planned_workout"
     }
 
-    static func confirmedLogs(in session: WorkoutSession) -> [ExerciseLog] {
-        guard isEligibleStatus(session) else { return [] }
-        return (session.exerciseLogs ?? []).filter {
-            // The parent array is authoritative for older rows without an
-            // inverse. A conflicting explicit owner is never counted here.
-            acceptsParentMembership(ownerID: $0.workoutSession?.id, sessionID: session.id)
-                && measurement($0, in: session) != nil
+    /// Read session-wide rules once while walking its logs in the owning context.
+    private struct SessionRules {
+        let id: UUID
+        let planned: Bool
+
+        nonisolated init?(_ session: WorkoutSession) {
+            guard ["legacy_recorded", "in_progress", "completed", "partial"].contains(session.executionStatusRaw) else { return nil }
+            id = session.id
+            planned = isPlanned(session)
         }
+
+        nonisolated func measurement(_ log: ExerciseLog) -> Measurement? {
+            guard acceptsParentMembership(ownerID: log.workoutSession?.id, sessionID: id) else { return nil }
+            if planned {
+                guard log.isCompleted else { return nil }
+                // A zero or invalid actual must never fall back to a planned target.
+                if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
+                    return explicitMeasurement(log)
+                }
+            }
+            // Manual edits and older checked plans without actuals use the saved fields.
+            return savedMeasurement(log)
+        }
+    }
+
+    static func confirmedLogs(in session: WorkoutSession) -> [ExerciseLog] {
+        guard let rules = SessionRules(session) else { return [] }
+        return (session.exerciseLogs ?? []).filter { rules.measurement($0) != nil }
     }
 
     /// Kept as an explicit value boundary: SwiftData may eagerly reconstruct
     /// inverses, while older decoded graphs can provide only parent membership.
-    static func acceptsParentMembership(ownerID: UUID?, sessionID: UUID) -> Bool {
+    nonisolated static func acceptsParentMembership(ownerID: UUID?, sessionID: UUID) -> Bool {
         ownerID == nil || ownerID == sessionID
     }
 
     static func hasActivity(_ session: WorkoutSession) -> Bool {
-        guard isEligibleStatus(session) else { return false }
-        if session.executionStatusRaw == "legacy_recorded" && !isPlanned(session) { return true }
+        guard let rules = SessionRules(session) else { return false }
+        if session.executionStatusRaw == "legacy_recorded" && !rules.planned { return true }
         if let duration = session.healthDuration, duration.isFinite && duration > 0 { return true }
-        return !confirmedLogs(in: session).isEmpty
+        return (session.exerciseLogs ?? []).contains { rules.measurement($0) != nil }
     }
 
     static func volume(for session: WorkoutSession, unit: String, category: String? = nil,
-                       logIDs: Set<UUID>? = nil) -> Double {
-        guard isWeightUnit(unit) else { return 0 }
+                       logIDs: Set<UUID>? = nil, onContribution: ((UUID, Double) -> Void)? = nil) -> Double {
+        guard isWeightUnit(unit), let rules = SessionRules(session) else { return 0 }
         let filter = category?.trimmingCharacters(in: .whitespacesAndNewlines)
         var total = 0.0
-        for log in confirmedLogs(in: session) {
+        for log in session.exerciseLogs ?? [] {
             if let logIDs, !logIDs.contains(log.id) { continue }
             if let filter, !filter.isEmpty, filter != "All",
                (log.exerciseDefinition?.muscleGroup ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != filter {
                 continue
             }
-            guard case let .strength(reps, weight) = measurement(log, in: session) else { continue }
+            guard case let .strength(reps, weight) = rules.measurement(log) else { continue }
             let converted = UnitConverter.weight(weight, from: log.weightUnit, to: unit)
             guard converted.isFinite && converted >= 0 else { continue }
             // Convert before multiplying so an Int.max unilateral value cannot trap.
             let repetitions = Double(reps) * (log.isIsolated ? 2 : 1)
             let contribution = repetitions * converted
-            let next = total + contribution
-            guard contribution.isFinite && contribution >= 0 && next.isFinite else { continue }
-            total = next
+            guard contribution.isFinite && contribution >= 0 else { continue }
+            onContribution?(log.id, contribution)
+            if (total + contribution).isFinite { total += contribution }
         }
         return total
+    }
+
+    struct ExerciseSummary: Identifiable {
+        let name: String
+        let sets: Int
+        let volume: Double
+        var id: String { name }
+    }
+
+    /// Quick View counts all rows, but only confirmed strength sets contribute volume.
+    static func breakdown(for session: WorkoutSession, unit: String)
+        -> (setCount: Int, totalVolume: Double, exercises: [ExerciseSummary]) {
+        let logs = session.exerciseLogs ?? []
+        var counts: [String: Int] = [:]
+        var groupsByID: [UUID: Set<String>] = [:]
+        for log in logs {
+            let name = displayName(for: log)
+            counts[name, default: 0] += 1
+            // Preserve the same ID-based subsets even for restored logs sharing a UUID.
+            groupsByID[log.id, default: []].insert(name)
+        }
+
+        var totals: [String: Double] = [:]
+        let total = volume(for: session, unit: unit) { id, amount in
+            for name in groupsByID[id] ?? [] {
+                let next = (totals[name] ?? 0) + amount
+                if next.isFinite { totals[name] = next }
+            }
+        }
+        var exercises: [ExerciseSummary] = counts.map { name, sets in
+            ExerciseSummary(name: name, sets: sets, volume: totals[name] ?? 0)
+        }
+        exercises.sort { lhs, rhs in
+            if lhs.sets == rhs.sets { return lhs.name < rhs.name }
+            return lhs.sets > rhs.sets
+        }
+        return (logs.count, total, exercises)
+    }
+
+    private static func displayName(for log: ExerciseLog) -> String {
+        let trimmedSnapshot = (log.exerciseName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSnapshot.isEmpty {
+            return trimmedSnapshot
+        }
+
+        let trimmedDefinition = (log.exerciseDefinition?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedDefinition.isEmpty ? "Exercise" : trimmedDefinition
     }
 
     /// Shares the same finite, nonnegative boundary with day/chart totals.
@@ -219,27 +303,7 @@ enum WorkoutStatistics {
         }
     }
 
-    private static func isEligibleStatus(_ session: WorkoutSession) -> Bool {
-        ["legacy_recorded", "in_progress", "completed", "partial"].contains(session.executionStatusRaw)
-    }
-
-    private static func measurement(_ log: ExerciseLog, in session: WorkoutSession) -> Measurement? {
-        guard isEligibleStatus(session) else { return nil }
-        if isPlanned(session) {
-            guard log.isCompleted else { return nil }
-            // A recorded zero or invalid actual must not become the planned
-            // nonzero target. Only older checked sets with no actuals use raw values.
-            if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
-                return explicitMeasurement(log)
-            }
-            return savedMeasurement(log)
-        }
-        // The manual editor stores entered values here. Old actual fields may be
-        // stale; reading raw values also keeps ordinary manual edits immediate.
-        return savedMeasurement(log)
-    }
-
-    private static func explicitMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func explicitMeasurement(_ log: ExerciseLog) -> Measurement? {
         if log.isCardio {
             return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)
         }
@@ -256,7 +320,7 @@ enum WorkoutStatistics {
         return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)
     }
 
-    private static func savedMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func savedMeasurement(_ log: ExerciseLog) -> Measurement? {
         if log.isCardio {
             return positiveDuration(log.durationSeconds.map(Double.init)).map(Measurement.duration)
         }
@@ -265,74 +329,12 @@ enum WorkoutStatistics {
         return positiveDuration(log.durationSeconds.map(Double.init)).map(Measurement.duration)
     }
 
-    private static func positiveDuration(_ value: Double?) -> Double? {
+    nonisolated private static func positiveDuration(_ value: Double?) -> Double? {
         guard let value, value.isFinite && value > 0 else { return nil }
         return value
     }
 
-    private static func validWeight(_ value: Double, unit: String) -> Bool {
-        value.isFinite && value >= 0 && isWeightUnit(unit)
-    }
-
-    nonisolated private static func isPlannedNonisolated(_ session: WorkoutSession) -> Bool {
-        session.sourceTemplateID != nil || session.coachExecutionID != nil
-            || session.plannedSessionID != nil || session.completionProvenance == "planned_workout"
-    }
-
-    nonisolated private static func confirmedLogsNonisolated(in session: WorkoutSession) -> [ExerciseLog] {
-        guard isEligibleStatusNonisolated(session) else { return [] }
-        return (session.exerciseLogs ?? []).filter {
-            ($0.workoutSession?.id == nil || $0.workoutSession?.id == session.id)
-                && measurementNonisolated($0, in: session) != nil
-        }
-    }
-
-    nonisolated private static func isEligibleStatusNonisolated(_ session: WorkoutSession) -> Bool {
-        ["legacy_recorded", "in_progress", "completed", "partial"].contains(session.executionStatusRaw)
-    }
-
-    nonisolated private static func measurementNonisolated(_ log: ExerciseLog, in session: WorkoutSession) -> Measurement? {
-        guard isEligibleStatusNonisolated(session) else { return nil }
-        if isPlannedNonisolated(session) {
-            guard log.isCompleted else { return nil }
-            if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
-                return explicitMeasurementNonisolated(log)
-            }
-            return savedMeasurementNonisolated(log)
-        }
-        return savedMeasurementNonisolated(log)
-    }
-
-    nonisolated private static func explicitMeasurementNonisolated(_ log: ExerciseLog) -> Measurement? {
-        if log.isCardio {
-            return positiveDurationNonisolated(log.actualDurationSeconds).map(Measurement.duration)
-        }
-        if let reps = log.actualReps {
-            guard reps >= 0 else { return nil }
-            if reps > 0 {
-                guard let weight = log.actualWeight, validWeightNonisolated(weight, unit: log.weightUnit) else { return nil }
-                return .strength(reps: reps, weight: weight)
-            }
-        }
-        if let weight = log.actualWeight, !validWeightNonisolated(weight, unit: log.weightUnit) { return nil }
-        return positiveDurationNonisolated(log.actualDurationSeconds).map(Measurement.duration)
-    }
-
-    nonisolated private static func savedMeasurementNonisolated(_ log: ExerciseLog) -> Measurement? {
-        if log.isCardio {
-            return positiveDurationNonisolated(log.durationSeconds.map(Double.init)).map(Measurement.duration)
-        }
-        guard log.reps >= 0, validWeightNonisolated(log.weight, unit: log.weightUnit) else { return nil }
-        if log.reps > 0 { return .strength(reps: log.reps, weight: log.weight) }
-        return positiveDurationNonisolated(log.durationSeconds.map(Double.init)).map(Measurement.duration)
-    }
-
-    nonisolated private static func positiveDurationNonisolated(_ value: Double?) -> Double? {
-        guard let value, value.isFinite && value > 0 else { return nil }
-        return value
-    }
-
-    nonisolated private static func validWeightNonisolated(_ value: Double, unit: String) -> Bool {
+    nonisolated private static func validWeight(_ value: Double, unit: String) -> Bool {
         value.isFinite && value >= 0 && isWeightUnit(unit)
     }
 
@@ -370,11 +372,9 @@ enum ExerciseLogRemoval {
 }
 
 #if DEBUG
-/// Debug-only parity probes: the same per-log measurement projection computed by the
-/// @MainActor path and by the nonisolated background path, so regression checks can assert
-/// the duplicated implementations never drift apart. Read-only; never mutates models.
+/// Compare SwiftData projections across independent main and background contexts.
 extension WorkoutStatistics {
-    private static func parityFingerprint(_ log: ExerciseLog, _ measured: Measurement) -> String {
+    nonisolated private static func parityFingerprint(_ log: ExerciseLog, _ measured: Measurement) -> String {
         switch measured {
         case let .strength(reps, weight):
             return "\(log.id.uuidString)|strength|\(reps)|\(weight.bitPattern)"
@@ -384,21 +384,16 @@ extension WorkoutStatistics {
     }
 
     static func mainActorMeasurementFingerprints(in session: WorkoutSession) -> [String] {
-        confirmedLogs(in: session).compactMap { log in
-            measurement(log, in: session).map { parityFingerprint(log, $0) }
+        guard let rules = SessionRules(session) else { return [] }
+        return confirmedLogs(in: session).compactMap { log in
+            rules.measurement(log).map { parityFingerprint(log, $0) }
         }.sorted()
     }
 
     nonisolated static func backgroundMeasurementFingerprints(in session: WorkoutSession) -> [String] {
-        confirmedLogsNonisolated(in: session).compactMap { log in
-            measurementNonisolated(log, in: session).map { measured -> String in
-                switch measured {
-                case let .strength(reps, weight):
-                    return "\(log.id.uuidString)|strength|\(reps)|\(weight.bitPattern)"
-                case let .duration(seconds):
-                    return "\(log.id.uuidString)|duration|\(seconds.bitPattern)"
-                }
-            }
+        guard let rules = SessionRules(session) else { return [] }
+        return (session.exerciseLogs ?? []).compactMap { log in
+            rules.measurement(log).map { parityFingerprint(log, $0) }
         }.sorted()
     }
 }

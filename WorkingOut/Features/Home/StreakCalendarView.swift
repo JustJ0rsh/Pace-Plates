@@ -19,29 +19,21 @@ struct StreakCalendarView: View {
         }
     }
 
-    // Activity type sets
-    private var cardioDays: Set<Date> {
-        var set = Set<Date>()
-        // Runs
-        let runDays = runningSessions.map { calendar.startOfDay(for: $0.date) }
-        set.formUnion(runDays)
-        // Cardio logged within gym sessions
-        for s in workoutSessions where WorkoutStatistics.hasActivity(s) {
-            if sessionHasCardio(s) { set.insert(calendar.startOfDay(for: s.date)) }
+    private func activityDays(since start: Date) -> (cardio: Set<Date>, lifts: Set<Date>) {
+        let calendar = self.calendar
+        var cardio = Set<Date>()
+        var lifts = Set<Date>()
+        for run in runningSessions.prefix(while: { $0.date >= start }) {
+            cardio.insert(calendar.startOfDay(for: run.date))
         }
-        return set
-    }
-
-    private var liftDays: Set<Date> {
-        var set = Set<Date>()
-        for s in workoutSessions where WorkoutStatistics.hasActivity(s) {
-            if sessionHasStrength(s) { set.insert(calendar.startOfDay(for: s.date)) }
+        for session in workoutSessions.prefix(while: { $0.date >= start }) {
+            let day = calendar.startOfDay(for: session.date)
+            if cardio.contains(day) && lifts.contains(day) { continue }
+            let logs = WorkoutStatistics.confirmedLogs(in: session)
+            if !cardio.contains(day), sessionHasCardio(logs) { cardio.insert(day) }
+            if !lifts.contains(day), sessionHasStrength(logs) { lifts.insert(day) }
         }
-        return set
-    }
-
-    private func monthStart(for date: Date) -> Date {
-        calendar.date(from: calendar.dateComponents([.year, .month], from: date)) ?? date
+        return (cardio, lifts)
     }
 
     private func monthName(for month: Date) -> String {
@@ -71,8 +63,7 @@ struct StreakCalendarView: View {
         return Array(syms[idx...] + syms[..<idx])
     }
 
-    private func sessionHasStrength(_ s: WorkoutSession) -> Bool {
-        let logs = WorkoutStatistics.confirmedLogs(in: s)
+    private func sessionHasStrength(_ logs: [ExerciseLog]) -> Bool {
         return logs.contains { log in
             let type = (log.exerciseType ?? "strength").lowercased()
             if type == "cardio" { return false }
@@ -82,8 +73,7 @@ struct StreakCalendarView: View {
         }
     }
 
-    private func sessionHasCardio(_ s: WorkoutSession) -> Bool {
-        let logs = WorkoutStatistics.confirmedLogs(in: s)
+    private func sessionHasCardio(_ logs: [ExerciseLog]) -> Bool {
         return logs.contains { log in
             if (log.exerciseType ?? "").lowercased() == "cardio" { return true }
             // Fallback heuristics based on name
@@ -98,8 +88,8 @@ struct StreakCalendarView: View {
 
     var body: some View {
         ScrollView {
-            let cardio = cardioDays
-            let lifts = liftDays
+            let visibleMonths = months
+            let activity = activityDays(since: visibleMonths.last ?? .distantPast)
             LazyVStack(alignment: .leading, spacing: 16) {
                 // Legend at the top
                 HStack(spacing: 16) {
@@ -127,7 +117,7 @@ struct StreakCalendarView: View {
                 }
                 .padding(.horizontal, 6)
 
-                ForEach(months, id: \.self) { month in
+                ForEach(visibleMonths, id: \.self) { month in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(monthName(for: month)).font(.headline)
 
@@ -144,8 +134,8 @@ struct StreakCalendarView: View {
                                         let date = (idx < cells.count) ? cells[idx] : nil
                                         let day = date.map { calendar.startOfDay(for: $0) }
                                         DayCell(date: date,
-                                                hasLift: day.map { lifts.contains($0) } ?? false,
-                                                hasCardio: day.map { cardio.contains($0) } ?? false)
+                                                hasLift: day.map { activity.lifts.contains($0) } ?? false,
+                                                hasCardio: day.map { activity.cardio.contains($0) } ?? false)
                                     }
                                 }
                             }

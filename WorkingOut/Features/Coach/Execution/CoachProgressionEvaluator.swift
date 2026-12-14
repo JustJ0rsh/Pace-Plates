@@ -4,37 +4,59 @@ import CryptoKit
 
 @MainActor
 enum CoachProgressionEvaluator {
-    static func evidence(context: ModelContext, planID: UUID? = nil) throws -> [CoachProgressionEvidence] {
+    private struct ReviewKey: Hashable {
+        let planID: UUID?
+        let phaseID: String?
+        let revisionID: UUID?
+    }
+
+    static func evidence(context: ModelContext, planID: UUID? = nil, matching evidenceIDs: Set<UUID>? = nil) throws -> [CoachProgressionEvidence] {
         let occurrences = try context.fetch(FetchDescriptor<PlannedSession>())
         let relevantOccurrences = occurrences.filter { planID == nil || $0.plan?.id == planID }
+        let occurrenceByID = Dictionary(relevantOccurrences.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let checks = try context.fetch(FetchDescriptor<CoachRecoveryCheckIn>()).sorted { $0.updatedAt > $1.updatedAt }
+        // Keep the newest index per local day. The lowest matching index wins across
+        // zones, including checks with an invalid zone that fall back to the plan.
+        var checkIndices: [TimeZone?: [String: Int]] = [:]
+        for index in checks.indices.reversed() {
+            let check = checks[index]
+            checkIndices[TimeZone(identifier: check.timeZoneIdentifier), default: [:]][check.civilDate] = index
+        }
         let gates = try context.fetch(FetchDescriptor<CoachPhaseReview>())
+        let gateByKey = Dictionary(gates.map {
+            (ReviewKey(planID: $0.planID, phaseID: $0.phaseID, revisionID: $0.revisionID), $0)
+        }, uniquingKeysWith: { first, _ in first })
         let revisions = try context.fetch(FetchDescriptor<CoachPlanRevision>())
+        let revisionByID = Dictionary(revisions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var phasesByRevision: [UUID: [CoachPhase]] = [:]
         var evidence: [CoachProgressionEvidence] = try context.fetch(FetchDescriptor<CoachSessionExecution>()).compactMap { item in
-            guard let occurrence = relevantOccurrences.first(where: { $0.id == item.plannedSessionID }),
+            guard evidenceIDs?.contains(item.id) != false,
+                  let occurrenceID = item.plannedSessionID, let occurrence = occurrenceByID[occurrenceID],
                   let data = item.prescriptionData,
                   case let .strength(prescription) = try JSONDecoder().decode(CoachSessionTemplate.self, from: data) else { return nil }
             let snapshot = try CoachExecutionCoordinator.snapshot(item)
             let revision = SHA256.hash(data: item.snapshotData ?? Data()).map { String(format: "%02x", $0) }.joined()
             let endedAt = item.endedAt ?? item.startedAt
             let planZone = occurrence.plan.map(CoachRepository.timeZone) ?? .current
-            let check = checks.first { check in
-                check.civilDate == CoachSchedule.civilDate(endedAt, timeZone: TimeZone(identifier: check.timeZoneIdentifier) ?? planZone)
+            let check = checkIndices.compactMap { zone, days in
+                days[CoachSchedule.civilDate(endedAt, timeZone: zone ?? planZone)]
+            }.min().map { checks[$0] }
+            let gate = gateByKey[ReviewKey(planID: occurrence.plan?.id, phaseID: occurrence.phaseID, revisionID: item.prescriptionRevisionID)]
+            let phase = try item.prescriptionRevisionID.flatMap { id -> CoachPhase? in
+                if phasesByRevision[id] == nil, let revision = revisionByID[id] {
+                    phasesByRevision[id] = try JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData).phases
+                }
+                return phasesByRevision[id]?.first { $0.id == occurrence.phaseID }
             }
-            let gate = gates.first { $0.planID == occurrence.plan?.id && $0.phaseID == occurrence.phaseID && $0.revisionID == item.prescriptionRevisionID }
-            let document = try revisions.first(where: { $0.id == item.prescriptionRevisionID }).map {
-                try JSONDecoder().decode(CoachPlanDocument.self, from: $0.documentData)
-            }
-            let phase = document?.phases.first { $0.id == occurrence.phaseID }
             let readinessReviewed = phase.map { $0.advanceMode == .scheduled || gate?.statusRaw == "ready" } ?? false
-            return CoachProgressionEvidence(executionID: item.id, endedAt: item.endedAt ?? item.startedAt,
+            return CoachProgressionEvidence(executionID: item.id, endedAt: endedAt,
                 status: item.statusRaw, prescription: prescription, results: snapshot.setResults, revision: revision,
                 painScore: check?.painScore, soreness: check?.soreness, readinessReviewed: readinessReviewed,
                 recoveryCheckInID: check?.id, phaseReviewID: gate?.id)
         }
         // Unstarted skipped and overdue occurrences have no execution record,
         // but still interrupt a required sequence of completed occurrences.
-        for row in relevantOccurrences where row.executionID == nil {
+        for row in relevantOccurrences where row.executionID == nil && evidenceIDs?.contains(row.id) != false {
             let zone = row.plan.map(CoachRepository.timeZone) ?? .current
             let today = CoachSchedule.civilDate(Date(), timeZone: zone)
             let day = row.currentCivilDate ?? CoachSchedule.civilDate(row.scheduledDate, timeZone: zone)
@@ -49,14 +71,18 @@ enum CoachProgressionEvaluator {
     }
 
     static func invalidateChangedEvidence(context: ModelContext) throws {
-        let evidence = try evidence(context: context)
-        let suggestions = try context.fetch(FetchDescriptor<CoachProgressionSuggestion>()).filter { $0.statusRaw == "pending" }
-        var changed = false
-        for suggestion in suggestions {
+        let suggestions = try context.fetch(FetchDescriptor<CoachProgressionSuggestion>(predicate: #Predicate { $0.statusRaw == "pending" }))
+        guard !suggestions.isEmpty else { return }
+        let requests = try suggestions.map { suggestion in
             let ids = try JSONDecoder().decode([UUID].self, from: suggestion.evidenceIDsData)
+            return (suggestion: suggestion, ids: Set(ids), count: ids.count)
+        }
+        let evidence = try evidence(context: context, matching: Set(requests.flatMap { $0.ids }))
+        var changed = false
+        for (suggestion, ids, count) in requests {
             let selected = evidence.filter { ids.contains($0.executionID) }
             let currentFingerprint = try CoachProgressionRules.fingerprint(selected)
-            if selected.count != ids.count || currentFingerprint != suggestion.evidenceFingerprint {
+            if selected.count != count || currentFingerprint != suggestion.evidenceFingerprint {
                 suggestion.statusRaw = "stale"; changed = true
             }
         }

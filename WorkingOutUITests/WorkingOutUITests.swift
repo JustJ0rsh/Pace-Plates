@@ -629,6 +629,41 @@ final class WorkingOutUITests: XCTestCase {
         runningAssistant.terminate()
     }
 
+    func testQuickViewShowsWorkoutAndExerciseVolumes() {
+        let app = launchApp(startTab: "workouts")
+        defer { app.terminate() }
+        waitForAnchor("workouts.ready", in: app)
+        let workout = app.staticTexts["Push Day"]
+        reveal(workout, in: app)
+        workout.press(forDuration: 0.7)
+        let quickView = app.buttons["Quick View"]
+        XCTAssertTrue(quickView.waitForExistence(timeout: 5))
+        quickView.tap()
+        XCTAssertTrue(app.staticTexts["4620 lbs"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Exercise Breakdown"].exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "1860 lbs").count, 2)
+        XCTAssertTrue(app.staticTexts["900 lbs"].exists)
+    }
+
+    func testRunStatsPreserveFallbackSplitRows() {
+        let app = launchApp(startTab: "runs", fixture: "restored_duplicate_runs")
+        defer { app.terminate() }
+        waitForAnchor("runs.ready", in: app)
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "runs.history.row.")).firstMatch
+        reveal(first, in: app)
+        first.tap()
+        XCTAssertTrue(app.navigationBars["Run Details"].waitForExistence(timeout: 5))
+        app.segmentedControls.buttons["Stats"].tap()
+        XCTAssertTrue(app.staticTexts["Splits"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        for marker in ["Km 1", "Km 2", "Km 3"] {
+            XCTAssertTrue(app.staticTexts[marker].exists)
+        }
+        XCTAssertFalse(app.staticTexts["Km 4"].exists)
+        // One average and three equal fallback paces.
+        XCTAssertEqual(app.staticTexts.matching(identifier: "6:40").count, 4)
+    }
+
     func testFindHistoryFiltersEachLogAndOpensWeightDetails() {
         let workouts = launchApp(startTab: "workouts")
         waitForAnchor("workouts.ready", in: workouts)

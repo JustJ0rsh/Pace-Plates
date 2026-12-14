@@ -97,6 +97,47 @@ enum CoachProgressionRecoveryRegressionChecks {
         let saved = try verification.fetch(FetchDescriptor<CoachProgressionSuggestion>())
         try require(saved.count == 1 && saved[0].id == suggestionID && saved[0].statusRaw == "pending", "restored action is persisted once")
 
+        do {
+            let (store, localPlan, _, _) = try fixture("evidence")
+            let local = store.mainContext
+            let executions = try local.fetch(FetchDescriptor<CoachSessionExecution>())
+            guard executions.count == 2 else { throw CoachRepositoryError.missingRecord }
+            let execution = executions[0]
+            localPlan.timeZoneIdentifier = "America/Los_Angeles"
+            execution.endedAt = Date(timeIntervalSince1970: 0)
+            func check(_ day: String, _ zone: String, _ updated: TimeInterval) -> CoachRecoveryCheckIn {
+                let check = CoachRecoveryCheckIn()
+                check.civilDate = day; check.timeZoneIdentifier = zone
+                check.updatedAt = Date(timeIntervalSince1970: updated)
+                local.insert(check)
+                return check
+            }
+            _ = check("1970-01-01", "Asia/Tokyo", 1)
+            let fallback = check("1969-12-31", "invalid-zone", 2)
+            let latest = check("1970-01-01", "Asia/Tokyo", 3)
+            try local.save()
+            let all = try CoachProgressionEvaluator.evidence(context: local, planID: localPlan.id)
+            guard let item = all.first(where: { $0.executionID == execution.id }) else { throw CoachRepositoryError.missingRecord }
+            try require(item.recoveryCheckInID == latest.id, "newest matching check wins across time zones and duplicate days")
+
+            // An unrelated unreadable prescription must not block a save.
+            executions[1].prescriptionData = Data([0xff])
+            try local.save()
+            try CoachProgressionEvaluator.invalidateChangedEvidence(context: local)
+            let pending = CoachProgressionSuggestion()
+            pending.planID = localPlan.id
+            pending.evidenceIDsData = try JSONEncoder().encode([execution.id])
+            pending.evidenceFingerprint = try CoachProgressionRules.fingerprint([item])
+            local.insert(pending)
+            try local.save()
+            try CoachProgressionEvaluator.invalidateChangedEvidence(context: local)
+            try require(pending.statusRaw == "pending", "unrelated history leaves matching evidence pending")
+            fallback.updatedAt = Date(timeIntervalSince1970: 4)
+            try local.save()
+            try CoachProgressionEvaluator.invalidateChangedEvidence(context: local)
+            try require(pending.statusRaw == "stale", "a newer check using the plan time zone invalidates earlier evidence")
+        }
+
         for decision in ["dismissed", "accepted", "edited"] {
             let (store, decisionPlan, future, check) = try fixture(decision)
             let decisionContext = store.mainContext

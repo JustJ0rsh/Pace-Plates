@@ -22,7 +22,7 @@ sources += [ROOT / path for path in [
     'WorkingOut/Features/Coach/Domain/CoachProgramDocument.swift',
     'WorkingOut/Services/UnitConverter.swift', 'WorkingOut/Services/WorkoutStatistics.swift',
     'WorkingOut/Services/WorkoutStatisticsRegressionChecks.swift',
-    'WorkingOut/Services/StreakService.swift',
+    'WorkingOut/Services/StreakService.swift', 'WorkingOut/Data/ExerciseCatalogMetadata.swift',
     'scripts/workout_statistics_checks.swift']]
 # This isolated statistics fixture never activates a continued-history store.
 stub = out / 'LocalHistoryContinuationFixture.swift'

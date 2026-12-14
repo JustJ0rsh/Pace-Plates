@@ -2423,14 +2423,6 @@ struct RunSessionDetailView: View {
         _isPreparingRoute = State(initialValue: !session.locations.isEmpty)
     }
 
-    private var coordinates: [CLLocationCoordinate2D] {
-        decodedCoordinates.map(\.cl)
-    }
-
-    private var fullCoordinates: [RunCoordinate] {
-        decodedCoordinates
-    }
-
     private static func color(for pace: RoutePaceClass) -> Color {
         switch pace {
         case .unknown: return .gray
@@ -2519,17 +2511,17 @@ struct RunSessionDetailView: View {
                             .font(.headline)
                         if isPreparingRoute {
                             ProgressView().frame(maxWidth: .infinity, minHeight: 260)
-                        } else if !coordinates.isEmpty {
+                        } else if !decodedCoordinates.isEmpty {
                             if showMap {
                                 Map(position: $camera) {
                                     ForEach(cachedSegments) { seg in
                                         MapPolyline(coordinates: seg.points, contourStyle: .geodesic)
                                             .stroke(seg.color, lineWidth: 4)
                                     }
-                                    if let start = coordinates.first {
+                                    if let start = decodedCoordinates.first?.cl {
                                         Annotation("Start", coordinate: start) { Circle().fill(Color.green).frame(width: 10, height: 10) }
                                     }
-                                    if let end = coordinates.last {
+                                    if let end = decodedCoordinates.last?.cl {
                                         Annotation("End", coordinate: end) { Circle().fill(Color.red).frame(width: 10, height: 10) }
                                     }
                                 }
@@ -2567,8 +2559,7 @@ struct RunSessionDetailView: View {
                 // Stats Tab
                 RunStatsView(
                     session: session,
-                    coordinates: coordinates,
-                    fullCoordinates: fullCoordinates,
+                    fullCoordinates: decodedCoordinates,
                     heartRateSamples: heartRateSamples,
                     isLoadingHeartRate: isLoadingHeartRate
                 )
@@ -2693,12 +2684,12 @@ struct RunSessionDetailView: View {
     }
     
     private func zoomToRoute() {
-        guard !coordinates.isEmpty else { return }
-        var minLat = coordinates.first!.latitude
+        guard let first = decodedCoordinates.first else { return }
+        var minLat = first.latitude
         var maxLat = minLat
-        var minLon = coordinates.first!.longitude
+        var minLon = first.longitude
         var maxLon = minLon
-        for c in coordinates.dropFirst() {
+        for c in decodedCoordinates.dropFirst() {
             minLat = min(minLat, c.latitude)
             maxLat = max(maxLat, c.latitude)
             minLon = min(minLon, c.longitude)
@@ -2771,7 +2762,6 @@ struct RunStatsView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage("measurementSystem") private var measurementSystem: String = "imperial"
     let session: RunningSession
-    let coordinates: [CLLocationCoordinate2D]
     let fullCoordinates: [RunCoordinate]
     let heartRateSamples: [(timestamp: Date, bpm: Double)]
     let isLoadingHeartRate: Bool
@@ -2816,12 +2806,10 @@ struct RunStatsView: View {
         let totalUnits = Int(session.distance)
         guard totalUnits > 0, session.distance > 0, session.duration > 0 else { return [] }
         
-        let timePerUnit = session.duration / session.distance
+        let pace = formatPaceTime(session.duration / session.distance)
         var result: [(Double, String, Double?)] = []
         
         for i in 1...totalUnits {
-            let splitTime = timePerUnit
-            let pace = formatPaceTime(splitTime)
             result.append((Double(i), pace, nil))
         }
         
@@ -2862,6 +2850,7 @@ struct RunStatsView: View {
         
         // Build cumulative distance array
         var cumulativeDistances: [(coord: RunCoordinate, distance: Double)] = [(coords[0], 0.0)]
+        cumulativeDistances.reserveCapacity(coords.count)
         var totalDistance = 0.0
         
         for i in 1..<coords.count {
@@ -2900,12 +2889,16 @@ struct RunStatsView: View {
         // Find split points at each COMPLETE mile/km marker
         var lastSplitTime: Date? = firstTimestamp
         var lastSplitDistance = 0.0
+        var splitIndex = cumulativeDistances.startIndex
         
         for splitNum in 1...completeUnits {
             let targetDistance = Double(splitNum) * metersPerUnit
             
-            // Find the first point that reaches or exceeds this distance marker
-            guard let splitIndex = cumulativeDistances.firstIndex(where: { $0.distance >= targetDistance }) else {
+            // A sparse GPS segment can cross several markers at the same point.
+            while splitIndex < cumulativeDistances.endIndex && cumulativeDistances[splitIndex].distance < targetDistance {
+                splitIndex += 1
+            }
+            guard splitIndex < cumulativeDistances.endIndex else {
                 // If we can't find this split point, use average pace
                 let timePerUnit = session.duration / session.distance
                 result.append((Double(splitNum), formatPaceTime(timePerUnit), nil))
@@ -3381,7 +3374,8 @@ struct RunStatsView: View {
                 }
                 
                 // Split Times
-                if !splits.isEmpty {
+                let splitRows = splits
+                if !splitRows.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 8) {
                             Image(systemName: "list.number")
@@ -3390,7 +3384,8 @@ struct RunStatsView: View {
                                 .font(.headline)
                         }
                         
-                        ForEach(Array(splits.enumerated()), id: \.offset) { index, split in
+                        ForEach(splitRows.indices, id: \.self) { index in
+                            let split = splitRows[index]
                             SplitRow(
                                 distance: split.distance,
                                 timeOrPace: split.pace,
@@ -3400,7 +3395,7 @@ struct RunStatsView: View {
                                 totalDistance: session.distance
                             )
                             
-                            if index < splits.count - 1 {
+                            if index < splitRows.count - 1 {
                                 Divider().opacity(0.2)
                             }
                         }

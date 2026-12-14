@@ -595,55 +595,8 @@ private struct WorkoutQuickViewSheet: View {
     let session: WorkoutSession
     let preferredWeightUnit: String
 
-    private struct ExerciseSummary: Identifiable {
-        let id: String
-        let name: String
-        let sets: Int
-        let volume: Double
-    }
-
-    private var logs: [ExerciseLog] {
-        (session.exerciseLogs ?? []).sorted {
-            if $0.exerciseOrder == $1.exerciseOrder {
-                return $0.setNumber < $1.setNumber
-            }
-            return $0.exerciseOrder < $1.exerciseOrder
-        }
-    }
-
-    private var uniqueExerciseCount: Int {
-        Set(logs.map { displayName(for: $0) }).count
-    }
-
-    private var totalVolume: Double {
-        WorkoutStatistics.volume(for: session, unit: preferredWeightUnit)
-    }
-
-    private var exerciseSummaries: [ExerciseSummary] {
-        let grouped = Dictionary(grouping: logs) { log in
-            displayName(for: log)
-        }
-
-        return grouped.map { name, groupedLogs in
-            let volume = WorkoutStatistics.volume(for: session, unit: preferredWeightUnit,
-                logIDs: Set(groupedLogs.map(\.id)))
-
-            return ExerciseSummary(
-                id: name,
-                name: name,
-                sets: groupedLogs.count,
-                volume: volume
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.sets == rhs.sets {
-                return lhs.name < rhs.name
-            }
-            return lhs.sets > rhs.sets
-        }
-    }
-
     var body: some View {
+        let breakdown = WorkoutStatistics.breakdown(for: session, unit: preferredWeightUnit)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -654,13 +607,13 @@ private struct WorkoutQuickViewSheet: View {
                 }
 
                 HStack(spacing: 12) {
-                    quickMetric(title: "Sets", value: "\(logs.count)")
-                    quickMetric(title: "Exercises", value: "\(uniqueExerciseCount)")
+                    quickMetric(title: "Sets", value: "\(breakdown.setCount)")
+                    quickMetric(title: "Exercises", value: "\(breakdown.exercises.count)")
                 }
 
                 quickMetric(
                     title: "Total Volume",
-                    value: String(format: "%.0f %@", totalVolume, preferredWeightUnit)
+                    value: String(format: "%.0f %@", breakdown.totalVolume, preferredWeightUnit)
                 )
 
                 if let notes = session.notes, !notes.isEmpty {
@@ -672,12 +625,12 @@ private struct WorkoutQuickViewSheet: View {
                     }
                 }
 
-                if !exerciseSummaries.isEmpty {
+                if !breakdown.exercises.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Exercise Breakdown")
                             .font(.headline)
 
-                        ForEach(exerciseSummaries.prefix(6)) { summary in
+                        ForEach(breakdown.exercises.prefix(6)) { summary in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(summary.name)
@@ -720,16 +673,6 @@ private struct WorkoutQuickViewSheet: View {
         .padding(12)
         .background(AppTheme.secondaryBackgroundColor)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private func displayName(for log: ExerciseLog) -> String {
-        let trimmedSnapshot = (log.exerciseName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSnapshot.isEmpty {
-            return trimmedSnapshot
-        }
-
-        let trimmedDefinition = (log.exerciseDefinition?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedDefinition.isEmpty ? "Exercise" : trimmedDefinition
     }
 }
 
