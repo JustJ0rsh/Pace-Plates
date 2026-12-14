@@ -1277,7 +1277,15 @@ final class WorkingOutUITests: XCTestCase {
         fixture: String,
         expectedPendingCount: Int
     ) -> XCUIApplication {
-        let app = launchApp(startTab: "workouts", fixture: fixture)
+        // Seed a previous session so the first Workouts sync sees the saved inbox.
+        // Launch maintenance can otherwise insert the fixture after that sync.
+        let app = launchApp(startTab: "home", fixture: fixture, disk: true)
+        waitForElement(app.buttons["home.settings.button"])
+        app.terminate()
+        app.launchEnvironment["UITEST_RESET_STATE"] = "0"
+        app.launchEnvironment.removeValue(forKey: "UITEST_FIXTURE")
+        app.launchEnvironment["UITEST_START_TAB"] = "workouts"
+        app.launch()
         waitForAnchor("workouts.ready", in: app)
 
         let inbox = app.buttons["workouts.wearableInbox"]
