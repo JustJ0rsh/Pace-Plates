@@ -32,7 +32,7 @@ private enum CatalogPickerTab: String, CaseIterable, Identifiable {
 
 private struct PickerExerciseItem: Identifiable {
     let id: String
-    let normalizedName: String
+    var normalizedName: String { searchKeys.name.normalized }
     let name: String
     /// Display group. For persisted rows stored as empty/"Other" that match a catalog entry,
     /// this is the catalog group; the stored record is never changed.
@@ -41,7 +41,21 @@ private struct PickerExerciseItem: Identifiable {
     let illustration: ExerciseIllustrationKey
     let definition: ExerciseDefinition?
     let isUserDefined: Bool
-    let searchKeys: [String]
+    let searchKeys: ExerciseCatalogMetadata.PickerKeys
+
+    init(
+        id: String, name: String, muscleGroup: String, equipment: ExerciseEquipment,
+        illustration: ExerciseIllustrationKey, definition: ExerciseDefinition?, isUserDefined: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.muscleGroup = muscleGroup
+        self.equipment = equipment
+        self.illustration = illustration
+        self.definition = definition
+        self.isUserDefined = isUserDefined
+        searchKeys = .init(name: name, muscleGroup: muscleGroup, equipment: equipment)
+    }
 }
 
 private struct PickerSection: Identifiable {
@@ -194,14 +208,12 @@ struct ExerciseCatalogSheet: View {
 
             itemsByNormalizedName[normalized] = PickerExerciseItem(
                 id: "def-\(String(describing: def.persistentModelID))-\(normalized)",
-                normalizedName: normalized,
                 name: trimmed,
                 muscleGroup: group,
                 equipment: resolved.equipment,
                 illustration: resolved.illustration,
                 definition: def,
-                isUserDefined: def.isUserDefined,
-                searchKeys: ExerciseCatalogMetadata.searchKeys(forName: trimmed)
+                isUserDefined: def.isUserDefined
             )
         }
 
@@ -219,23 +231,17 @@ struct ExerciseCatalogSheet: View {
         let override = preferences.equipmentOverride(for: entry.normalizedName)
         return PickerExerciseItem(
             id: "catalog-\(entry.normalizedName)",
-            normalizedName: entry.normalizedName,
             name: entry.name,
             muscleGroup: entry.muscleGroup,
             equipment: override ?? entry.equipment,
             illustration: entry.illustration,
             definition: nil,
-            isUserDefined: false,
-            searchKeys: ExerciseCatalogMetadata.searchKeys(forName: entry.name)
+            isUserDefined: false
         )
     }
 
     private var allUnfilteredItems: [PickerExerciseItem] {
         cachedCatalogItems.isEmpty ? buildUnfilteredItems() : cachedCatalogItems
-    }
-
-    private var allDisplayItems: [PickerExerciseItem] {
-        allUnfilteredItems.filter { !preferences.isHidden(normalizedName: $0.normalizedName) }
     }
 
     private var hiddenItems: [PickerExerciseItem] {
@@ -244,26 +250,18 @@ struct ExerciseCatalogSheet: View {
 
     private func passesFilters(_ item: PickerExerciseItem, normalizedQuery: String, canonicalQuery: String) -> Bool {
         if let selectedEquipment, item.equipment != selectedEquipment { return false }
-        guard !normalizedQuery.isEmpty else { return true }
-        if ExerciseCatalogMetadata.searchMatches(
-            normalizedQuery: normalizedQuery,
-            canonicalQuery: canonicalQuery,
-            keys: item.searchKeys
-        ) {
-            return true
-        }
-        return ExerciseCatalogMetadata.normalize(item.muscleGroup).contains(normalizedQuery)
-            || ExerciseCatalogMetadata.normalize(item.equipment.displayName).contains(normalizedQuery)
+        return item.searchKeys.matches(normalizedQuery: normalizedQuery, canonicalQuery: canonicalQuery)
     }
 
     /// Catalog: every visible exercise grouped by muscle group.
     /// Saved: "My Exercises" (every user-defined exercise, including ones created before Saved
     /// existed) followed by bookmarked built-ins grouped by muscle group.
-    private var sections: [PickerSection] {
+    private func sections(for items: [PickerExerciseItem]) -> [PickerSection] {
         let normalizedQuery = ExerciseCatalogMetadata.normalize(searchText)
         let canonicalQuery = ExerciseCatalogMetadata.canonicalKey(searchText)
-        let visible = allDisplayItems.filter {
-            passesFilters($0, normalizedQuery: normalizedQuery, canonicalQuery: canonicalQuery)
+        let visible = items.filter {
+            !preferences.isHidden(normalizedName: $0.normalizedName)
+                && passesFilters($0, normalizedQuery: normalizedQuery, canonicalQuery: canonicalQuery)
         }
 
         var result: [PickerSection] = []
@@ -305,7 +303,8 @@ struct ExerciseCatalogSheet: View {
     // MARK: - Body
 
     var body: some View {
-        let sections = self.sections
+        let items = allUnfilteredItems
+        let sections = sections(for: items)
         let groups = sections.map(\.title)
         return ZStack {
             sheetBackground.ignoresSafeArea()
@@ -354,7 +353,8 @@ struct ExerciseCatalogSheet: View {
             cachedCatalogItems = buildUnfilteredItems()
         }
         .onAppear {
-            cachedCatalogItems = buildUnfilteredItems()
+            // Reuse the first render's rows, then refresh on subsequent appearances.
+            cachedCatalogItems = cachedCatalogItems.isEmpty ? items : buildUnfilteredItems()
             if activeSection == nil {
                 activeSection = groups.first
             }
@@ -1250,36 +1250,23 @@ struct ExerciseCatalogSheet: View {
 
     /// Existing catalog item the typed name is a near-duplicate of (plural/shorthand/alias aware),
     /// or a catalog entry that is not loaded as a row (e.g. a removed built-in).
-    private func nearDuplicateItem(for rawName: String) -> PickerExerciseItem? {
-        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ExerciseCatalogMetadata.normalize(trimmed).count >= 2 else { return nil }
-        let items = allUnfilteredItems
-        let matches = Set(ExerciseCatalogMetadata.nearDuplicates(of: trimmed, among: items.map(\.name)))
-        if !matches.isEmpty {
-            let normalized = ExerciseCatalogMetadata.normalize(trimmed)
-            // Prefer the exact normalized match, then built-ins, then alphabetical.
-            return items
-                .filter { matches.contains($0.name) }
-                .sorted { lhs, rhs in
-                    if (lhs.normalizedName == normalized) != (rhs.normalizedName == normalized) {
-                        return lhs.normalizedName == normalized
-                    }
-                    if lhs.isUserDefined != rhs.isUserDefined { return !lhs.isUserDefined }
-                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-                }
-                .first
+    private func nearDuplicateItem(for candidate: ExerciseCatalogMetadata.NameKey) -> PickerExerciseItem? {
+        guard candidate.normalized.count >= 2 else { return nil }
+        // Rows are already alphabetical. An exact match wins, then the first built-in.
+        var best: PickerExerciseItem?
+        for item in allUnfilteredItems where item.searchKeys.name.isNearDuplicate(of: candidate) {
+            if item.normalizedName == candidate.normalized { return item }
+            if best == nil || (best?.isUserDefined == true && !item.isUserDefined) {
+                best = item
+            }
         }
-        if let entry = ExerciseCatalogMetadata.catalogEntry(matching: trimmed) {
-            return catalogOnlyItem(for: entry)
-        }
-        return nil
+        return best ?? candidate.entry.map { catalogOnlyItem(for: $0) }
     }
 
     /// True when the typed name is the same exercise as `item` ignoring case, punctuation and
     /// plurals (not merely an alias): submitting it must reuse `item`, never create a duplicate.
-    private func isSameExercise(_ rawName: String, as item: PickerExerciseItem) -> Bool {
-        ExerciseCatalogMetadata.normalize(rawName) == item.normalizedName
-            || ExerciseCatalogMetadata.canonicalKey(rawName) == ExerciseCatalogMetadata.canonicalKey(item.name)
+    private func isSameExercise(_ candidate: ExerciseCatalogMetadata.NameKey, as item: PickerExerciseItem) -> Bool {
+        candidate.normalized == item.normalizedName || candidate.canonical == item.searchKeys.name.canonical
     }
 
     private var customExerciseSheet: some View {
@@ -1289,9 +1276,10 @@ struct ExerciseCatalogSheet: View {
             muscleGroup: selectedMuscleGroup,
             equipmentOverride: selectedNewEquipment
         )
-        let duplicate = nearDuplicateItem(for: trimmedName)
+        let candidate = ExerciseCatalogMetadata.NameKey(trimmedName)
+        let duplicate = nearDuplicateItem(for: candidate)
         let synonymMerge = ExerciseCatalogMetadata.launchSynonymMerge(forName: trimmedName, muscleGroup: selectedMuscleGroup)
-        let reusesExisting = duplicate.map { isSameExercise(trimmedName, as: $0) } ?? false
+        let reusesExisting = duplicate.map { isSameExercise(candidate, as: $0) } ?? false
 
         return NavigationStack {
             Form {
@@ -1439,12 +1427,13 @@ struct ExerciseCatalogSheet: View {
 
         // A name that is the same as an existing built-in, on-demand catalog entry, or exercise is
         // reused as-is: never marked user-defined and its equipment tag is never overwritten.
-        if let existing = nearDuplicateItem(for: trimmed), isSameExercise(trimmed, as: existing) {
+        let candidate = ExerciseCatalogMetadata.NameKey(trimmed)
+        if let existing = nearDuplicateItem(for: candidate), isSameExercise(candidate, as: existing) {
             useExisting(existing)
             return
         }
 
-        let normalized = ExerciseCatalogMetadata.normalize(trimmed)
+        let normalized = candidate.normalized
         let chosenEquipment = selectedNewEquipment
         let resolved = ExerciseCatalogMetadata.resolve(
             name: trimmed,
@@ -1453,14 +1442,12 @@ struct ExerciseCatalogSheet: View {
         )
         let customItem = PickerExerciseItem(
             id: "custom-\(normalized)",
-            normalizedName: normalized,
             name: trimmed,
             muscleGroup: selectedMuscleGroup,
             equipment: chosenEquipment,
             illustration: resolved.illustration,
             definition: nil,
-            isUserDefined: true,
-            searchKeys: ExerciseCatalogMetadata.searchKeys(forName: trimmed)
+            isUserDefined: true
         )
         let applyLocalPreferences = { [preferences] in
             // Device-local equipment tag only after the definition committed.
@@ -1494,14 +1481,12 @@ struct ExerciseCatalogSheet: View {
             newExerciseName = ""
             let item = PickerExerciseItem(
                 id: "custom-\(normalized)",
-                normalizedName: normalized,
                 name: resolution.definition.name,
                 muscleGroup: customItem.muscleGroup,
                 equipment: customItem.equipment,
                 illustration: customItem.illustration,
                 definition: resolution.definition,
-                isUserDefined: resolution.definition.isUserDefined,
-                searchKeys: customItem.searchKeys
+                isUserDefined: resolution.definition.isUserDefined
             )
             if !pickedKeys.contains(normalized) { pickedItems.append(item) }
             return
@@ -1676,11 +1661,13 @@ struct ExerciseCatalogSheet: View {
         guard trimmed != item.name else { return nil }
         if trimmed.isEmpty { return "Enter a name." }
         if !ExerciseCatalogMetadata.isUsableExerciseName(trimmed) { return "Use at least one letter or number." }
-        let others = allUnfilteredItems.filter { $0.normalizedName != item.normalizedName }
-        if let clash = ExerciseCatalogMetadata.nearDuplicates(of: trimmed, among: others.map(\.name)).first {
-            return "“\(clash)” already exists."
+        let candidate = ExerciseCatalogMetadata.NameKey(trimmed)
+        if let clash = allUnfilteredItems.first(where: {
+            $0.normalizedName != item.normalizedName && $0.searchKeys.name.isNearDuplicate(of: candidate)
+        }) {
+            return "“\(clash.name)” already exists."
         }
-        if let entry = ExerciseCatalogMetadata.catalogEntry(matching: trimmed),
+        if let entry = candidate.entry,
            entry.normalizedName != item.normalizedName {
             return "“\(entry.name)” is already in the catalog."
         }
@@ -2034,14 +2021,12 @@ struct ExerciseCatalogSheet: View {
             )
             pickedItems[index] = PickerExerciseItem(
                 id: "def-\(String(describing: updatedDefinition.persistentModelID))-\(normalized)",
-                normalizedName: normalized,
                 name: name,
                 muscleGroup: group,
                 equipment: resolved.equipment,
                 illustration: resolved.illustration,
                 definition: updatedDefinition,
-                isUserDefined: updatedDefinition.isUserDefined,
-                searchKeys: ExerciseCatalogMetadata.searchKeys(forName: name)
+                isUserDefined: updatedDefinition.isUserDefined
             )
             return
         }

@@ -10,80 +10,51 @@ enum StreakService {
     static let weeklyThresholds: [Int] = [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 54]
 
     static func refreshAndReport(using context: ModelContext) {
-        let daily = dailyStreak(using: context)
-        let weekly = weeklyStreak(using: context)
-        reportAchievements(dailyStreak: daily, weeklyStreak: weekly)
+        let counts = streaks(using: context)
+        reportAchievements(dailyStreak: counts.daily, weeklyStreak: counts.weekly)
     }
 
-    static func dailyStreak(using context: ModelContext) -> Int {
-        let cal = Calendar.current
-        // Collect unique days with activity (workout session or running session)
-        var daySet: Set<Date> = []
-        if let workouts: [WorkoutSession] = try? context.fetch(FetchDescriptor<WorkoutSession>()) {
-            for s in workouts where WorkoutStatistics.hasActivity(s) { daySet.insert(cal.startOfDay(for: s.date)) }
+    /// Both streaks start at the most recent recorded activity, even after a gap.
+    static func streaks(using context: ModelContext) -> (daily: Int, weekly: Int) {
+        let calendar = Calendar.current
+        var days = Set<Date>()
+        var weeks = Set<DateComponents>()
+        var latest: Date?
+        func week(of date: Date) -> DateComponents {
+            calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: date)
         }
-        if let runs: [RunningSession] = try? context.fetch(FetchDescriptor<RunningSession>()) {
-            for r in runs { daySet.insert(cal.startOfDay(for: r.date)) }
+        func record(_ date: Date) {
+            if days.insert(calendar.startOfDay(for: date)).inserted {
+                weeks.insert(week(of: date))
+            }
+            latest = max(latest ?? date, date)
         }
-        guard let lastDay = daySet.max() else { return 0 }
-        var count = 0
-        var cursor = lastDay
-        while daySet.contains(cursor) {
-            count += 1
-            guard let prev = cal.date(byAdding: .day, value: -1, to: cursor) else { break }
-            cursor = prev
-        }
-        return count
-    }
 
-    static func weeklyStreak(using context: ModelContext) -> Int {
-        let cal = Calendar.current
-        // Build set of (yearForWeekOfYear, weekOfYear)
-        struct WeekKey: Hashable { let year: Int; let week: Int }
-        var weekSet: Set<WeekKey> = []
-
-        if let workouts: [WorkoutSession] = try? context.fetch(FetchDescriptor<WorkoutSession>()) {
-            for s in workouts where WorkoutStatistics.hasActivity(s) {
-                let comps = cal.dateComponents([.weekOfYear, .yearForWeekOfYear], from: s.date)
-                if let w = comps.weekOfYear, let y = comps.yearForWeekOfYear { weekSet.insert(.init(year: y, week: w)) }
+        if let workouts = try? context.fetch(FetchDescriptor<WorkoutSession>()) {
+            for workout in workouts where WorkoutStatistics.hasActivity(workout) {
+                record(workout.date)
             }
         }
-        if let runs: [RunningSession] = try? context.fetch(FetchDescriptor<RunningSession>()) {
-            for r in runs {
-                let comps = cal.dateComponents([.weekOfYear, .yearForWeekOfYear], from: r.date)
-                if let w = comps.weekOfYear, let y = comps.yearForWeekOfYear { weekSet.insert(.init(year: y, week: w)) }
-            }
+        if let runs = try? context.fetch(FetchDescriptor<RunningSession>()) {
+            for run in runs { record(run.date) }
         }
-        guard !weekSet.isEmpty else { return 0 }
+        guard let latest else { return (0, 0) }
 
-        // Anchor at the most recent activity week (by date), then walk back week-by-week
-        // Find the latest date among all activities
-        var latestDate: Date? = nil
-        var fdW = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-                if let lastWorkout: WorkoutSession = try? context.fetch(fdW).first(where: { WorkoutStatistics.hasActivity($0) }) {
-            latestDate = max(latestDate ?? lastWorkout.date, lastWorkout.date)
+        var daily = 0
+        var day = calendar.startOfDay(for: latest)
+        while days.contains(day) {
+            daily += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: day) else { break }
+            day = previous
         }
-        var fdR = FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        fdR.fetchLimit = 1
-        if let lastRun: RunningSession = try? context.fetch(fdR).first {
-            latestDate = max(latestDate ?? lastRun.date, lastRun.date)
+        var weekly = 0
+        var cursor = latest
+        while weeks.contains(week(of: cursor)) {
+            weekly += 1
+            guard let previous = calendar.date(byAdding: .weekOfYear, value: -1, to: cursor) else { break }
+            cursor = previous
         }
-        guard let anchor = latestDate else { return 0 }
-
-        // Start from anchor week and count consecutive weeks present
-        var count = 0
-        var cursor = anchor
-        while true {
-            let comps = cal.dateComponents([.weekOfYear, .yearForWeekOfYear], from: cursor)
-            if let w = comps.weekOfYear, let y = comps.yearForWeekOfYear, weekSet.contains(.init(year: y, week: w)) {
-                count += 1
-                guard let prev = cal.date(byAdding: .weekOfYear, value: -1, to: cursor) else { break }
-                cursor = prev
-            } else {
-                break
-            }
-        }
-        return count
+        return (daily, weekly)
     }
 }
 

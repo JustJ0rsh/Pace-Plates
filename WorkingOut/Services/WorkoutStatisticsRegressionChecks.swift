@@ -39,6 +39,28 @@ enum WorkoutStatisticsRegressionChecks {
             context.insert(value)
             return value
         }
+        try check(WorkoutStatistics.normalizeExerciseName("  DB—Row  /  Farmer’s (2)  ") == "db row farmer s 2"
+                  && WorkoutStatistics.normalizeExerciseName("  Développé—肩  ") == "développé 肩"
+                  && WorkoutStatistics.normalizeExerciseName(" -- ! ") == "",
+                  "exercise keys collapse punctuation and retain non-ASCII letters")
+        let row = ExerciseCatalogMetadata.PickerKeys(name: "Romanian Deadlifts", muscleGroup: "Lower-Back", equipment: .cable)
+        for query in ["rdl", "deadlift", "lower back", "cable"] {
+            try check(row.matches(normalizedQuery: query, canonicalQuery: ExerciseCatalogMetadata.canonicalKey(query)),
+                      "cached picker matches name, aliases, displayed group and equipment")
+        }
+        let tagged = ExerciseCatalogMetadata.PickerKeys(name: "Wall Sits", muscleGroup: "Legs", equipment: .cable)
+        try check(!tagged.matches(normalizedQuery: "bodyweight", canonicalQuery: "bodyweight")
+                  && tagged.matches(normalizedQuery: "cable", canonicalQuery: "cable"),
+                  "the displayed equipment override replaces default equipment in search")
+        let duplicateRows = ["DB Rows", "Dumbbell Row - Set 3", "DB Press", "RDL", "Wall Sits", "Custom Holds"]
+        let rowKeys = duplicateRows.map(ExerciseCatalogMetadata.NameKey.init)
+        for raw in ["Dumbbell Rows", "one arm dumbbell row", "custom hold", "Romanian Deadlift", "---", "s"] {
+            let candidate = ExerciseCatalogMetadata.NameKey(raw)
+            let matches = zip(duplicateRows, rowKeys).compactMap { $1.isNearDuplicate(of: candidate) ? $0 : nil }
+            try check(matches == ExerciseCatalogMetadata.nearDuplicates(of: raw, among: duplicateRows),
+                      "cached duplicates preserve suffix, shorthand, aliases and ordering")
+        }
+
         let manual = session("Yesterday's manually entered workout")
         let first = log(manual), second = log(manual, reps: 5, weight: 10)
         try context.save()
@@ -162,19 +184,25 @@ enum WorkoutStatisticsRegressionChecks {
         timedSet.workoutSession = timedWorkout
         streakContext.insert(timedWorkout); streakContext.insert(timedSet)
         try streakContext.save()
-        try check(StreakService.dailyStreak(using: streakContext) == 1,
-                  "a timed Coach workout without load contributes to the daily streak")
-        try check(StreakService.weeklyStreak(using: streakContext) == 1,
-                  "a timed Coach workout without load contributes to the weekly streak")
+        try check(StreakService.streaks(using: streakContext) == (1, 1),
+                  "a timed Coach workout without load contributes to both streaks")
         let reopenedStreak = try ModelContainer(for: schema, configurations: [streakConfig])
         let persistedContext = ModelContext(reopenedStreak)
-        try check(StreakService.dailyStreak(using: persistedContext) == 1
-                    && StreakService.weeklyStreak(using: persistedContext) == 1,
+        try check(StreakService.streaks(using: persistedContext) == (1, 1),
                   "timed Coach streak evidence survives reopening the store")
         timedSet.isCompleted = false; try streakContext.save()
-        try check(StreakService.dailyStreak(using: streakContext) == 0
-                    && StreakService.weeklyStreak(using: streakContext) == 0,
+        try check(StreakService.streaks(using: streakContext) == (0, 0),
                   "unchecking the only timed set removes its streak evidence")
+        let reference = Date(timeIntervalSince1970: 1_700_000_000)
+        timedWorkout.date = reference
+        timedSet.isCompleted = true
+        for offset in [0, -1, -7, -21] {
+            let date = Calendar.current.date(byAdding: .day, value: offset, to: reference)!
+            streakContext.insert(RunningSession(date: date, distance: 1, duration: 300))
+        }
+        try streakContext.save()
+        try check(StreakService.streaks(using: streakContext) == (2, 2),
+                  "runs and lifts share days and weeks and stop at the first gap")
         let repeated = session("Repeat workout targets")
         repeated.completionProvenance = "planned_workout"
         _ = log(repeated, reps: first.reps, weight: first.weight)
@@ -256,6 +284,20 @@ enum WorkoutStatisticsRegressionChecks {
                   "subset volume cannot bypass unchecked planned-set exclusion")
         try check(abs(WorkoutStatistics.volume(for: manual, unit: "lbs") - UnitConverter.weight(350, from: "kg", to: "lbs")) < 0.0001,
                   "volume conversion uses the production converter")
+        let quick = session("Mixed Quick View")
+        quick.sourceTemplateID = UUID()
+        let quickLift = log(quick, reps: 3, weight: 12, completed: true)
+        quickLift.exerciseName = "  Curl  "
+        quickLift.isIsolated = true
+        let unchecked = log(quick, reps: 5, weight: 100)
+        unchecked.exerciseName = "Curl"
+        let quickRun = log(quick, completed: true, type: "cardio", duration: 90)
+        quickRun.exerciseName = "Run"
+        let detail = WorkoutStatistics.breakdown(for: quick, unit: "kg")
+        try check(detail.setCount == 3 && detail.totalVolume == 72 && detail.exercises.map(\.name) == ["Curl", "Run"]
+                  && detail.exercises.map(\.sets) == [2, 1] && detail.exercises.map(\.volume) == [72, 0],
+                  "Quick View counts all sets, grouping by trimmed name, and measures only confirmed lifts")
+
         let canceled = session("Canceled", status: .canceled)
         _ = log(canceled, completed: true); canceled.healthDuration = 600
         try check(!WorkoutStatistics.hasActivity(canceled) && WorkoutStatistics.volume(for: canceled, unit: "kg") == 0,

@@ -294,9 +294,12 @@ final class WorkoutPlanGenerator {
                             return s
                         }
 
-                        let userStats: UserStats = await Self.collectRecentStats(context: request.modelContext, 
-                                                                                  weightUnit: request.weightUnit, 
-                                                                                  distanceUnit: request.distanceUnit)
+                        let userStats = await Self.collectRecentStats(
+                            context: request.modelContext,
+                            weightUnit: request.weightUnit,
+                            distanceUnit: request.distanceUnit,
+                            mode: .ask
+                        )
 
                         // Build concise prompt using centralized builder
                         // Include equipment from Settings if available
@@ -481,9 +484,12 @@ final class WorkoutPlanGenerator {
                         }
 
                         // Compute stats for prompt context
-                        let userStats: UserStats = await Self.collectRecentStats(context: request.modelContext, 
-                                                                                  weightUnit: request.weightUnit, 
-                                                                                  distanceUnit: request.distanceUnit)
+                        let userStats = await Self.collectRecentStats(
+                            context: request.modelContext,
+                            weightUnit: request.weightUnit,
+                            distanceUnit: request.distanceUnit,
+                            mode: .plan
+                        )
 
                         // Use proper Foundation Models API with guided generation
                         #if canImport(FoundationModels)
@@ -623,7 +629,12 @@ final class WorkoutPlanGenerator {
     }
 
     @MainActor
-    private static func collectRecentStats(context: ModelContext, weightUnit: String, distanceUnit: String) async -> UserStats {
+    private static func collectRecentStats(
+        context: ModelContext,
+        weightUnit: String,
+        distanceUnit: String,
+        mode: Mode
+    ) async -> UserStats {
         // Last 14 days
         let calendar = Calendar.current
         let start = calendar.date(byAdding: .day, value: -14, to: Date()) ?? Date()
@@ -633,20 +644,21 @@ final class WorkoutPlanGenerator {
             return calendar.date(from: comps) ?? calendar.startOfDay(for: Date())
         }()
 
-        // Fetch objects directly via SwiftData queries
-        let workouts: [WorkoutSession] = (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
-        let runs: [RunningSession] = (try? context.fetch(
-            FetchDescriptor<RunningSession>(
-                sortBy: [SortDescriptor(\RunningSession.date, order: .reverse)]
-            )
-        )) ?? []
-        let exerciseDefs: [ExerciseDefinition] = (try? context.fetch(FetchDescriptor<ExerciseDefinition>())) ?? []
-        let weights: [WeightEntry] = (try? context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)]))) ?? []
+        // The compact chat prompt uses only experience, latest weight and recent running stats.
+        var runQuery = FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        var weightQuery = FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        if mode == .ask {
+            runQuery.predicate = #Predicate<RunningSession> { $0.date >= start }
+            weightQuery.fetchLimit = 1
+        }
+        let workouts = mode == .plan ? (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? [] : []
+        let runs = (try? context.fetch(runQuery)) ?? []
+        let exerciseDefs = mode == .plan ? (try? context.fetch(FetchDescriptor<ExerciseDefinition>())) ?? [] : []
+        let weights = (try? context.fetch(weightQuery)) ?? []
 
-        // Filter last 14 days
         let recentWorkouts = workouts.filter { $0.date >= start }
-        let recentRuns = runs.filter { $0.date >= start }
-        let weeklyRuns = runs.filter { $0.date >= startOfWeek }
+        let recentRuns = mode == .plan ? runs.filter { $0.date >= start } : runs
+        let weeklyRuns = mode == .plan ? runs.filter { $0.date >= startOfWeek } : []
 
         // Volume = sum(reps * weight) across logs
         var totalLifted: Double = 0
@@ -703,12 +715,14 @@ final class WorkoutPlanGenerator {
             }
             if converted > 0 { recentDistances.append(converted) }
 
-            detailedRuns.append(DetailedRun(
-                date: run.date,
-                distance: run.distance,
-                duration: run.duration,
-                distanceUnit: run.distanceUnit
-            ))
+            if mode == .plan {
+                detailedRuns.append(DetailedRun(
+                    date: run.date,
+                    distance: run.distance,
+                    duration: run.duration,
+                    distanceUnit: run.distanceUnit
+                ))
+            }
         }
 
         // Weekly distance from local runs
@@ -723,16 +737,20 @@ final class WorkoutPlanGenerator {
 
         let latestWeight = weights.first?.weightUnit == weightUnit ? weights.first?.weight : (weights.first.map { convertWeight($0.weight, from: $0.weightUnit, to: weightUnit) })
 
-        let baselines = ExerciseRecommendationService.baselines(context: context, preferredUnit: weightUnit)
+        let baselines = mode == .plan
+            ? ExerciseRecommendationService.baselines(context: context, preferredUnit: weightUnit)
+            : []
         
         // Fetch HealthKit data asynchronously
         var todaySteps: Int? = nil
         var recentHealthKitRuns = 0
         var avgRecentPace: String? = nil
         
-        let hkManager = HealthKitManager.shared
-        if HKHealthStore.isHealthDataAvailable() {
-            todaySteps = try? await hkManager.todayStepCount()
+        if mode == .plan || aggDistanceUnits14d <= 0, HKHealthStore.isHealthDataAvailable() {
+            let hkManager = HealthKitManager.shared
+            if mode == .plan {
+                todaySteps = try? await hkManager.todayStepCount()
+            }
             if let hkWorkouts = try? await hkManager.fetchRecentRuns(limit: 10) {
                 let recent = hkWorkouts.filter { $0.endDate >= start }
                 recentHealthKitRuns = recent.count

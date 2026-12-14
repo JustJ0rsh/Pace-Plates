@@ -513,7 +513,10 @@ enum ExerciseCatalogMetadata {
     /// Canonical comparison key: normalized, shorthand expanded (`db`/`bb`/`kb`), glued words split
     /// (`pullup`), possessive `s` dropped, and every token singularized. Never persisted.
     static func canonicalKey(_ name: String) -> String {
-        let normalized = normalize(name)
+        canonicalKey(normalized: normalize(name))
+    }
+
+    private static func canonicalKey(normalized: String) -> String {
         guard !normalized.isEmpty else { return "" }
         var tokens: [String] = []
         for raw in normalized.split(separator: " ").map(String.init) {
@@ -643,37 +646,61 @@ enum ExerciseCatalogMetadata {
         let normalized = normalize(baseName)
         guard !normalized.isEmpty else { return nil }
         if let exact = byNormalizedName[normalized] { return exact }
-        let canonical = canonicalKey(baseName)
+        let canonical = canonicalKey(normalized: normalized)
         if let byCanonical = entriesByCanonicalKey[canonical] { return byCanonical }
         if let target = aliasToEntryName[canonical], let entry = entryByName[target] { return entry }
         return nil
     }
 
-    /// Precomputed search keys for an exercise: its normalized name, its canonical key, and the
-    /// canonical aliases of the catalog entry it resolves to. Compute once per row, not per keystroke.
-    static func searchKeys(forName name: String) -> [String] {
-        let normalizedName = normalize(name)
-        var keys = [normalizedName]
-        keys.append(canonicalKey(name)) // index 1 is always the canonical key
-        let entryKey = catalogEntry(matching: name)?.normalizedName ?? normalizedName
-        keys.append(contentsOf: searchAliasesByNormalizedName[entryKey] ?? [])
-        return keys
+    /// Keep the full name for equality and search. Only catalog lookup strips template suffixes.
+    struct NameKey {
+        let normalized: String
+        let canonical: String
+        let entry: CatalogExerciseEntry?
+        private let aliases: [String]
+
+        init(_ rawName: String) {
+            normalized = normalize(rawName)
+            canonical = canonicalKey(normalized: normalized)
+            entry = catalogEntry(matching: rawName)
+            aliases = searchAliasesByNormalizedName[entry?.normalizedName ?? normalized] ?? []
+        }
+
+        func isNearDuplicate(of candidate: NameKey) -> Bool {
+            guard !candidate.canonical.isEmpty else { return false }
+            if canonical == candidate.canonical { return true }
+            guard let target = candidate.entry else { return false }
+            return entry?.normalizedName == target.normalizedName
+        }
+
+        /// Name keys match substrings, while aliases such as "rdl" match prefixes only.
+        func matches(normalizedQuery: String, canonicalQuery: String) -> Bool {
+            if normalizedQuery.isEmpty || normalized.contains(normalizedQuery) { return true }
+            guard !canonicalQuery.isEmpty else { return false }
+            return canonical.contains(canonicalQuery) || aliases.contains { $0.hasPrefix(canonicalQuery) }
+        }
     }
 
-    /// Matches a search query against precomputed `searchKeys(forName:)`. The normalized query must
-    /// be a substring of the name keys; canonical query forms ("pullup" → "pull up", "db row" →
-    /// "dumbbell row", plurals) also match, and alias keys ("rdl", "ohp") match by prefix.
-    static func searchMatches(normalizedQuery: String, canonicalQuery: String, keys: [String]) -> Bool {
-        guard !normalizedQuery.isEmpty else { return true }
-        guard let normalizedName = keys.first else { return false }
-        if normalizedName.contains(normalizedQuery) { return true }
-        guard !canonicalQuery.isEmpty else { return false }
-        if keys.count > 1, keys[1].contains(canonicalQuery) { return true }
-        return keys.dropFirst(2).contains { $0.hasPrefix(canonicalQuery) }
+    /// Built with the picker row so edits and local overrides update the searchable display values.
+    struct PickerKeys {
+        let name: NameKey
+        private let group: String
+        private let equipment: String
+
+        init(name: String, muscleGroup: String, equipment: ExerciseEquipment) {
+            self.name = NameKey(name)
+            group = normalize(muscleGroup)
+            self.equipment = normalize(equipment.displayName)
+        }
+
+        func matches(normalizedQuery: String, canonicalQuery: String) -> Bool {
+            name.matches(normalizedQuery: normalizedQuery, canonicalQuery: canonicalQuery)
+                || group.contains(normalizedQuery) || equipment.contains(normalizedQuery)
+        }
     }
 
     static func searchMatches(query: String, name: String) -> Bool {
-        searchMatches(normalizedQuery: normalize(query), canonicalQuery: canonicalKey(query), keys: searchKeys(forName: name))
+        NameKey(name).matches(normalizedQuery: normalize(query), canonicalQuery: canonicalKey(query))
     }
 
     /// Existing names that `candidate` is a near-duplicate of: same canonical key (ignoring plurals,

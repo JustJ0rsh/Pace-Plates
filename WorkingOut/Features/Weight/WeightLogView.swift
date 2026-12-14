@@ -43,7 +43,7 @@ struct WeightLogView: View {
     @State private var selectedRange: TimeRange = .days7
     
     // Dynamic domain for chart X-axis based on selected filter
-    private var last7DaysDomain: ClosedRange<Date> {
+    private var chartDomain: ClosedRange<Date> {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
         let days = max(1, selectedRange.days - 1)
@@ -111,16 +111,16 @@ struct WeightLogView: View {
                                     .font(.headline)
                                     .foregroundStyle(AppTheme.textColor)
                             }
-                            // Compute and render the chart section in a smaller subview
-                            let filtered = chartPrep(entries: weightEntries, preferredWeightUnit: preferredWeightUnit, xDomain: last7DaysDomain).sorted
-                            Text(weightTrendSummary(entries: filtered))
+                            let domain = chartDomain
+                            let points = WeightChartPoint.project(weightEntries, within: domain, unit: preferredWeightUnit)
+                            Text(weightTrendSummary(entries: points))
                                 .font(.subheadline)
                                 .foregroundStyle(AppTheme.secondaryTextColor)
                             WeightChartSection(
-                                entries: filtered,
+                                entries: points,
                                 preferredWeightUnit: preferredWeightUnit,
                                 weightGoal: weightGoal,
-                                xDomain: last7DaysDomain,
+                                xDomain: domain,
                                 selectedChartDate: $selectedChartDate,
                                 lockedChartDate: $lockedChartDate
                             )
@@ -465,30 +465,6 @@ struct WeightLogView: View {
         return now - weightLastHealthImportAt >= minInterval
     }
 
-    private func chartPrep(entries: [WeightEntry], preferredWeightUnit: String, xDomain: ClosedRange<Date>) -> (
-        sorted: [WeightEntry],
-        convertedWeights: [Double],
-        yLower: Double,
-        yUpper: Double,
-        latest: WeightEntry?,
-        oldest: WeightEntry?
-    ) {
-        let sortedAll = entries.sorted { $0.date < $1.date }
-        // Filter to last 7 days
-        let sorted = sortedAll.filter { $0.date >= xDomain.lowerBound && $0.date < xDomain.upperBound }
-        let convertedWeights = sorted.map { UnitConverter.weight($0.weight, from: $0.weightUnit, to: preferredWeightUnit) }
-        let cMin = convertedWeights.min() ?? 0
-        let cMax = convertedWeights.max() ?? 0
-        let cSpan = max(1.0, cMax - cMin)
-        let cPad = max(0.5, cSpan * 0.15)
-        let yLower = cMin - cPad
-        let yUpper = cMax + cPad
-        let latest = sorted.last
-        let oldest = sorted.first
-
-        return (sorted, convertedWeights, yLower, yUpper, latest, oldest)
-    }
-
     private func comparisonEntry(for entry: WeightEntry) -> WeightEntry? {
         guard let index = weightEntries.firstIndex(where: { $0.id == entry.id }) else { return nil }
         let olderIndex = index + 1
@@ -496,18 +472,16 @@ struct WeightLogView: View {
         return weightEntries[olderIndex]
     }
 
-    private func weightTrendSummary(entries: [WeightEntry]) -> String {
+    private func weightTrendSummary(entries: [WeightChartPoint]) -> String {
         guard let latest = entries.last else {
             return "Log a weight to see your trend."
         }
 
-        let latestValue = UnitConverter.weight(latest.weight, from: latest.weightUnit, to: preferredWeightUnit)
         guard let oldest = entries.first, entries.count >= 2 else {
-            return "Latest: \(latestValue.formatted(.number.precision(.fractionLength(1)))) \(preferredWeightUnit)."
+            return "Latest: \(latest.weight.formatted(.number.precision(.fractionLength(1)))) \(preferredWeightUnit)."
         }
 
-        let oldestValue = UnitConverter.weight(oldest.weight, from: oldest.weightUnit, to: preferredWeightUnit)
-        let delta = latestValue - oldestValue
+        let delta = latest.weight - oldest.weight
         guard abs(delta) >= 0.05 else {
             return "No change in \(rangeDescription)."
         }
@@ -628,9 +602,26 @@ private struct WeightQuickViewSheet: View {
     }
 }
 
-// MARK: - Extracted subview to lower type-checking complexity
+private struct WeightChartPoint: Identifiable {
+    let id: UUID
+    let date: Date
+    let weight: Double
+
+    static func project(_ newestFirst: [WeightEntry], within domain: ClosedRange<Date>, unit: String) -> [Self] {
+        // The query is newest first. Sort only the window so equal timestamps keep their query order.
+        newestFirst
+            .prefix { $0.date >= domain.lowerBound }
+            .drop { $0.date >= domain.upperBound }
+            .map { entry in
+                Self(id: entry.id, date: entry.date,
+                     weight: UnitConverter.weight(entry.weight, from: entry.weightUnit, to: unit))
+            }
+            .sorted { $0.date < $1.date }
+    }
+}
+
 private struct WeightChartSection: View {
-    let entries: [WeightEntry]
+    let entries: [WeightChartPoint]
     let preferredWeightUnit: String
     let weightGoal: String
     let xDomain: ClosedRange<Date>
@@ -638,10 +629,10 @@ private struct WeightChartSection: View {
     @Binding var lockedChartDate: Date?
 
     var body: some View {
-        // Precompute light-weight values to help the type-checker
-        let convertedWeights = entries.map { UnitConverter.weight($0.weight, from: $0.weightUnit, to: preferredWeightUnit) }
-        let cMin = convertedWeights.min() ?? 0
-        let cMax = convertedWeights.max() ?? 0
+        let calendar = Calendar.current
+        let weights = entries.lazy.map(\.weight)
+        let cMin = weights.min() ?? 0
+        let cMax = weights.max() ?? 0
         let cSpan = max(1.0, cMax - cMin)
         let cPad = max(0.5, cSpan * 0.15)
         let yLower = cMin - cPad
@@ -652,24 +643,24 @@ private struct WeightChartSection: View {
             Chart(entries) { entry in
                 LineMark(
                     x: .value("Date", entry.date),
-                    y: .value("Weight", UnitConverter.weight(entry.weight, from: entry.weightUnit, to: preferredWeightUnit))
+                    y: .value("Weight", entry.weight)
                 )
                 .interpolationMethod(.linear)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .symbol(Circle())
-                .symbolSize(convertedWeights.count <= 8 ? 40 : 0)
+                .symbolSize(entries.count <= 8 ? 40 : 0)
                 .foregroundStyle(AppTheme.accentColor)
 
                 // Use locked date for persistent highlight
                 if let displayDate = lockedChartDate ?? selectedChartDate,
-                   Calendar.current.isDate(entry.date, inSameDayAs: displayDate) {
+                   calendar.isDate(entry.date, inSameDayAs: displayDate) {
                     RuleMark(x: .value("Selected", entry.date))
                         .foregroundStyle(AppTheme.accentColor.opacity(0.3))
                         .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 5]))
 
                     PointMark(
                         x: .value("Date", entry.date),
-                        y: .value("Weight", UnitConverter.weight(entry.weight, from: entry.weightUnit, to: preferredWeightUnit))
+                        y: .value("Weight", entry.weight)
                     )
                     .symbol(Circle())
                     .symbolSize(100)
@@ -700,11 +691,11 @@ private struct WeightChartSection: View {
             .foregroundColor(AppTheme.textColor)
 
             // Selected-day summary (uses locked date to stay open until X is clicked)
-            if let lockedDate = lockedChartDate,
-               let selectedEntry = entries.first(where: { Calendar.current.isDate($0.date, inSameDayAs: lockedDate) }) {
-                let selectedDate = lockedDate
-                let entriesOnDay = entries.filter { Calendar.current.isDate($0.date, inSameDayAs: selectedDate) }
-                let previousEntry = entries.filter { $0.date < Calendar.current.startOfDay(for: selectedDate) }.last
+            if let selectedDate = lockedChartDate,
+               let index = entries.firstIndex(where: { calendar.isDate($0.date, inSameDayAs: selectedDate) }) {
+                let selectedEntry = entries[index]
+                let entriesOnDay = entries[index...].prefix { calendar.isDate($0.date, inSameDayAs: selectedDate) }
+                let previousEntry = entries[..<index].last
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -729,14 +720,12 @@ private struct WeightChartSection: View {
                             Text("Weight")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondaryTextColor)
-                            Text(String(format: "%.1f %@", UnitConverter.weight(selectedEntry.weight, from: selectedEntry.weightUnit, to: preferredWeightUnit), preferredWeightUnit))
+                            Text(String(format: "%.1f %@", selectedEntry.weight, preferredWeightUnit))
                                 .font(.title3.bold())
                         }
 
                         if let prev = previousEntry {
-                            let currentWeight = UnitConverter.weight(selectedEntry.weight, from: selectedEntry.weightUnit, to: preferredWeightUnit)
-                            let prevWeight = UnitConverter.weight(prev.weight, from: prev.weightUnit, to: preferredWeightUnit)
-                            let change = currentWeight - prevWeight
+                            let change = selectedEntry.weight - prev.weight
                             let isUp = change >= 0
                             let isGoodChange = (weightGoal == "gain") ? isUp : !isUp
 
@@ -773,7 +762,7 @@ private struct WeightChartSection: View {
             // Latest vs oldest summary
             if let latest = entries.last, let oldest = entries.first {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(String(format: "%.1f", UnitConverter.weight(latest.weight, from: latest.weightUnit, to: preferredWeightUnit)))
+                    Text(String(format: "%.1f", latest.weight))
                         .font(.system(size: 32, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                     Text(preferredWeightUnit)
@@ -781,9 +770,7 @@ private struct WeightChartSection: View {
                         .foregroundStyle(AppTheme.secondaryTextColor)
                     Spacer()
                     if entries.count >= 2 {
-                        let latestConv = UnitConverter.weight(latest.weight, from: latest.weightUnit, to: preferredWeightUnit)
-                        let oldestConv = UnitConverter.weight(oldest.weight, from: oldest.weightUnit, to: preferredWeightUnit)
-                        let delta = latestConv - oldestConv
+                        let delta = latest.weight - oldest.weight
                         let isUp = delta >= 0
                         let arrow = isUp ? "arrow.up" : "arrow.down"
                         let deltaText = String(format: "%.1f", abs(delta))

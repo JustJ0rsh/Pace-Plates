@@ -51,27 +51,18 @@ struct HomeView: View {
     
     // MARK: Derived Data
 
-    // Sample computed properties for chart data (replace with actual logic)
-    // Optimized: Only process runs from the last 7 days
-    private var dailyRunTotalsLast7: [(date: Date, distance: Double)] {
+    private var recentRuns: (daily: [(date: Date, distance: Double)], longest: Double) {
         let calendar = Calendar.current
-        let startOfWindow = last7DaysDomain.lowerBound
-        
-        // Since runningSessions is sorted by date descending, we can stop once we go past the window
-        let relevantSessions = runningSessions.prefix { $0.date >= startOfWindow }
-        
-        let grouped = Dictionary(grouping: relevantSessions) { session in
-            calendar.startOfDay(for: session.date)
+        let start = last7DaysDomain.lowerBound
+        var totals: [Date: Double] = [:]
+        var longest = 0.0
+        for session in runningSessions.prefix(while: { $0.date >= start }) {
+            let distance = UnitConverter.distance(session.distance, from: session.distanceUnit, to: distanceUnit)
+            longest = max(longest, distance)
+            totals[calendar.startOfDay(for: session.date), default: 0] += distance
         }
-        
-        let summed: [(date: Date, distance: Double)] = grouped.map { (key: Date, value: [RunningSession]) in
-            let totalDistance = value.reduce(0.0) { partial, session in
-                partial + UnitConverter.distance(session.distance, from: session.distanceUnit, to: distanceUnit)
-            }
-            return (date: key, distance: totalDistance)
-        }
-        
-        return summed.sorted { $0.date < $1.date }
+        let daily = totals.map { (date: $0.key, distance: $0.value) }.sorted { $0.date < $1.date }
+        return (daily, longest)
     }
 
     // Build a sorted series for the chart in the preferred unit
@@ -98,9 +89,9 @@ struct HomeView: View {
     }
     
     // Auto-centered Y range for body weight chart with padding
-    private var weightYDomain: ClosedRange<Double>? {
-        guard let minVal = weightDailySeriesLast7.map(\.weight).min(),
-              let maxVal = weightDailySeriesLast7.map(\.weight).max(),
+    private func weightYDomain(for data: [(date: Date, weight: Double)]) -> ClosedRange<Double>? {
+        guard let minVal = data.map(\.weight).min(),
+              let maxVal = data.map(\.weight).max(),
               minVal.isFinite, maxVal.isFinite, minVal != maxVal else {
             // Fallback to nil so Charts chooses automatically
             return nil
@@ -152,33 +143,45 @@ struct HomeView: View {
         value.formatted(.number.precision(.fractionLength(1)))
     }
 
-    private var selectedChartSummary: String {
+    private func weightSummary(_ data: [(date: Date, weight: Double)]) -> String {
+        guard let latest = data.last else { return "Log a weight to see your trend." }
+        guard let oldest = data.first, data.count >= 2 else {
+            return "Latest: \(formattedOneDecimal(latest.weight)) \(preferredWeightUnit)."
+        }
+        let delta = latest.weight - oldest.weight
+        guard abs(delta) >= 0.05 else { return "No change over 7 days." }
+        let direction = delta < 0 ? "Down" : "Up"
+        return "\(direction) \(formattedOneDecimal(abs(delta))) \(preferredWeightUnit) over 7 days."
+    }
+
+    private func chartSummary(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(AppTheme.secondaryTextColor)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var selectedChart: some View {
         switch selectedChartTab {
         case .volume:
-            let total = WorkoutStatistics.sumFiniteVolumes(workoutVolumePerDayLast7.map(\.volume))
-            guard total > 0 else { return "Log a workout to see your volume trend." }
-            return "You lifted \(formattedWholeNumber(total)) \(preferredWeightUnit) this week."
+            let data = workoutVolumePerDayLast7
+            let total = WorkoutStatistics.sumFiniteVolumes(data.map(\.volume))
+            chartSummary(total > 0 ? "You lifted \(formattedWholeNumber(total)) \(preferredWeightUnit) this week."
+                                   : "Log a workout to see your volume trend.")
+            volumeChartView(data: data)
         case .runs:
-            let startOfWindow = last7DaysDomain.lowerBound
-            let recentActivities = runningSessions.prefix { $0.date >= startOfWindow }
-            let longest = recentActivities
-                .map { UnitConverter.distance($0.distance, from: $0.distanceUnit, to: distanceUnit) }
-                .max() ?? 0
-            guard longest > 0 else { return "Start a run to see your distance trend." }
-            return "Longest activity: \(formattedOneDecimal(longest)) \(distanceUnit)."
+            let data = recentRuns
+            chartSummary(data.longest > 0 ? "Longest activity: \(formattedOneDecimal(data.longest)) \(distanceUnit)."
+                                         : "Start a run to see your distance trend.")
+            runsChartView(data: data.daily)
         case .weight:
             let data = weightDailySeriesLast7
-            guard let latest = data.last else { return "Log a weight to see your trend." }
-            guard let oldest = data.first, data.count >= 2 else {
-                return "Latest: \(formattedOneDecimal(latest.weight)) \(preferredWeightUnit)."
-            }
-            let delta = latest.weight - oldest.weight
-            guard abs(delta) >= 0.05 else { return "No change over 7 days." }
-            let direction = delta < 0 ? "Down" : "Up"
-            return "\(direction) \(formattedOneDecimal(abs(delta))) \(preferredWeightUnit) over 7 days."
+            chartSummary(weightSummary(data))
+            weightChartView(data: data)
         }
     }
-    
+
     // MARK: Chart Builders
 
     @ViewBuilder
@@ -282,7 +285,7 @@ struct HomeView: View {
                     .symbolSize(70)
                     .foregroundStyle(AppTheme.accentColor)
                 }
-                .modifier(ChartYScaleWrapper(domain: weightYDomain))
+                .modifier(ChartYScaleWrapper(domain: weightYDomain(for: data)))
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 6)) { value in
                         AxisGridLine()
@@ -737,25 +740,7 @@ struct HomeView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    Text(selectedChartSummary)
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondaryTextColor)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    // Chart content swaps based on selected tab
-                    Group {
-                        switch selectedChartTab {
-                        case .volume:
-                            let data = workoutVolumePerDayLast7
-                            volumeChartView(data: data)
-                        case .runs:
-                            let data = dailyRunTotalsLast7
-                            runsChartView(data: data)
-                        case .weight:
-                            let data = weightDailySeriesLast7
-                            weightChartView(data: data)
-                        }
-                    }
+                    selectedChart
                 }
                 .floatingTile()
             }
