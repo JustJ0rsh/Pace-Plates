@@ -351,6 +351,9 @@ final class WorkoutTemplateService {
             } else {
                 // Use the template's suggested values (standard template behavior)
                 guard templateExercise.sets > 0 else { continue }
+                // Older templates have no type. A prescription takes precedence over a catalog label.
+                let isCardio = templateExercise.reps == 0 && (templateExercise.suggestedWeight ?? 0) == 0
+                    && ExerciseCatalogMetadata.catalogEntry(matching: templateExercise.name)?.muscleGroup == "Cardio"
                 for setNumber in 1...templateExercise.sets {
                     let log = ExerciseLog(
                         reps: templateExercise.reps,
@@ -359,7 +362,7 @@ final class WorkoutTemplateService {
                         setNumber: setNumber,
                         exerciseName: templateExercise.name,
                         exerciseOrder: templateExercise.order,
-                        exerciseType: ExerciseCatalogMetadata.catalogEntry(matching: templateExercise.name)?.muscleGroup == "Cardio" ? "cardio" : "strength"
+                        exerciseType: isCardio ? "cardio" : "strength"
                     )
                     
                     log.workoutSession = session
@@ -387,28 +390,66 @@ final class WorkoutTemplateService {
         var notes: String?
     }
 
+    static func templateReps(_ reps: Int, isIsolated: Bool) -> Int {
+        guard isIsolated, reps > 0 else { return reps }
+        return reps <= Int.max / 2 ? reps * 2 : Int.max
+    }
+
+    private static func perSideLine(number: Int, reps: Int) -> String {
+        "  ↳ Set \(number) • \(reps) reps per side"
+    }
+
+    // The shipped template reader accepts plain decimal numbers, without exponents or grouping.
+    static func templateDecimal(_ value: Double) -> String {
+        value == 0 ? "0" : value.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))
+            .grouping(.never).precision(.significantDigits(1...17)))
+    }
+
+    static func strengthSetLine(number: Int, reps: Int, isIsolated: Bool, weight: Double, unit: String, notes: String?) -> String {
+        // 2.5.4 reads only decimal weights and total reps. It ignores the extra line.
+        let total = templateReps(reps, isIsolated: isIsolated)
+        let amount = templateDecimal(weight)
+        var line = "Set \(number): \(total) reps @ \(amount) \(unit)"
+        if let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            line += " | " + notes.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: " ")
+        }
+        if isIsolated {
+            line += "\n" + perSideLine(number: number, reps: reps)
+        }
+        return line
+    }
+
     private func parsePerSetData(from notes: String?) -> [TemplateSet] {
         guard let notes, !notes.isEmpty else { return [] }
         var result: [TemplateSet] = []
-        let lines = notes.components(separatedBy: .newlines)
+        let lines = notes.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        // Older shared workouts put each set's note on its own line.
+        func followingNote(_ index: Int) -> String? {
+            let prefix = "  Note: "
+            guard index + 1 < lines.count, lines[index + 1].hasPrefix(prefix) else { return nil }
+            return String(lines[index + 1].dropFirst(prefix.count))
+        }
         
-        for line in lines {
-            // Shared and local templates both write per-side sets as "8 x 2".
+        for (index, line) in lines.enumerated() {
+            // Continue accepting the original shared workout spelling, "8 x 2".
             if let match = try? NSRegularExpression(pattern: "^Set\\s+(\\d+):\\s+(\\d+)\\s+(reps|x\\s*2)\\s+@\\s+([0-9.]+)\\s+([^\\s|]+)(?:\\s+\\|\\s*(.*))?$", options: [])
                 .firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
                 
-                if let repsRange = Range(match.range(at: 2), in: line),
-                   let weightRange = Range(match.range(at: 4), in: line),
-                   let unitRange = Range(match.range(at: 5), in: line) {
-                    
-                    let reps = Int(String(line[repsRange])) ?? 0
-                    let weight = Double(String(line[weightRange])) ?? 0
-                    let unit = String(line[unitRange])
-                    let isolated = capturedString(at: 3, from: match, in: line) != "reps"
-                    let setNotes = capturedString(at: 6, from: match, in: line)
-                    
-                    result.append(TemplateSet(reps: reps, weight: weight, weightUnit: unit,
-                                              isIsolated: isolated, notes: setNotes))
+                if let unit = capturedString(at: 5, from: match, in: line) {
+                    let reps = capturedInt(at: 2, from: match, in: line)
+                    let weight = capturedString(at: 4, from: match, in: line).flatMap(WorkoutSetInput.decimal)
+                    let perSide = capturedString(at: 3, from: match, in: line) != "reps"
+                    let setNotes = capturedString(at: 6, from: match, in: line) ?? followingNote(index)
+                    var set = TemplateSet(reps: reps ?? 0, weight: weight ?? 0, weightUnit: unit,
+                                          isIsolated: perSide && (reps ?? 0) <= Int.max / 2, notes: setNotes)
+                    // Only trust an adjacent annotation agreeing with this exact set and total.
+                    if !perSide, let reps, weight != nil, reps.isMultiple(of: 2), index + 1 < lines.count,
+                       let number = capturedInt(at: 1, from: match, in: line),
+                       lines[index + 1] == Self.perSideLine(number: number, reps: reps / 2) {
+                        set.reps = reps / 2
+                        set.isIsolated = true
+                    }
+                    result.append(set)
                 }
             }
             // Shared templates can omit the time. Older local templates write
@@ -436,7 +477,7 @@ final class WorkoutTemplateService {
                                           distance: WorkoutSetInput.positive(distance), distanceUnit: unit,
                                           caloriesBurned: WorkoutSetInput.positive(calories),
                                           avgHeartRate: WorkoutSetInput.positive(heartRate),
-                                          notes: capturedString(at: 7, from: match, in: line)))
+                                          notes: capturedString(at: 7, from: match, in: line) ?? followingNote(index)))
             }
         }
         
@@ -485,7 +526,7 @@ final class WorkoutTemplateService {
                 let seconds = totalSeconds % 60
                 var cardio = "Set \(log.setNumber): \(minutes):\(String(format: "%02d", seconds))"
                 if let distance = log.distance {
-                    cardio += " \(String(format: "%.6g", distance))"
+                    cardio += " \(Self.templateDecimal(distance))"
                     if let unit = log.distanceUnit, !unit.isEmpty {
                         cardio += " \(unit)"
                     }
@@ -498,7 +539,8 @@ final class WorkoutTemplateService {
                 }
                 base = cardio
             } else {
-                base = "Set \(log.setNumber): \(log.displayRepsText) @ \(String(format: "%.6g", log.weight)) \(log.weightUnit)"
+                return Self.strengthSetLine(number: log.setNumber, reps: log.reps, isIsolated: log.isIsolated,
+                                            weight: log.weight, unit: log.weightUnit, notes: log.notes)
             }
 
             guard let notes = log.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -511,7 +553,7 @@ final class WorkoutTemplateService {
 
         return (
             sortedLogs.count,
-            firstLog.reps,
+            Self.templateReps(firstLog.reps, isIsolated: firstLog.isIsolated),
             firstLog.weight,
             firstLog.weightUnit,
             lines.joined(separator: "\n")

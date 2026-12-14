@@ -1,22 +1,6 @@
 import SwiftUI
 import SwiftData
 
-/// Pure value result of a catalog pick. No live SwiftData model crosses the sheet boundary:
-/// callers re-resolve `definitionID` in their own context when they need the model.
-struct ExerciseCatalogSelection: Hashable, Sendable, Identifiable {
-    /// Persisted `ExerciseDefinition.id`. Every pick is materialized before it is handed to the
-    /// caller, so this is non-`nil` in practice; callers still treat `nil` as a failed link.
-    let definitionID: UUID?
-    let name: String
-    let normalizedName: String
-    let muscleGroup: String
-    let equipment: ExerciseEquipment
-    let illustration: ExerciseIllustrationKey
-    let isUserDefined: Bool
-
-    var id: String { normalizedName }
-}
-
 /// Outcome reported by the caller's commit handler.
 enum ExerciseCatalogCommitOutcome {
     case committed
@@ -1894,8 +1878,10 @@ struct ExerciseCatalogSheet: View {
         var inserted: [ExerciseDefinition] = []
         var selections: [ExerciseCatalogSelection] = []
         for item in items {
-            var definition = item.definition
-            if definition == nil {
+            let definition: ExerciseDefinition
+            if let existing = item.definition {
+                definition = existing
+            } else {
                 let resolution = ExerciseCatalogResolver.findOrCreate(
                     name: item.name,
                     muscleGroup: item.muscleGroup,
@@ -1906,19 +1892,20 @@ struct ExerciseCatalogSheet: View {
                 if resolution.insertedNew { inserted.append(resolution.definition) }
                 definition = resolution.definition
             }
-            let name = definition?.name ?? item.name
-            let resolvedMuscleGroup = definition.map {
-                ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: $0.muscleGroup)
-            } ?? item.muscleGroup
             selections.append(ExerciseCatalogSelection(
-                definitionID: definition?.id,
-                name: name,
-                normalizedName: ExerciseCatalogMetadata.normalize(name),
-                muscleGroup: resolvedMuscleGroup,
-                equipment: item.equipment,
-                illustration: item.illustration,
-                isUserDefined: definition?.isUserDefined ?? item.isUserDefined
+                definition: definition, equipment: item.equipment, illustration: item.illustration
             ))
+        }
+
+        // Coach plans store only the shared UUID, so they cannot distinguish duplicate rows.
+        if context == .coach {
+            guard let live = try? modelContext.fetch(FetchDescriptor<ExerciseDefinition>()),
+                  selections.allSatisfy({ $0.canLinkToCoach(in: live) }) else {
+                inserted.forEach { modelContext.delete($0) }
+                isCommittingSelection = false
+                errorMessage = "This exercise could not be uniquely identified. Choose a different exercise or add a custom one."
+                return
+            }
         }
 
         // Contexts whose caller does not save (Coach) get their new definitions

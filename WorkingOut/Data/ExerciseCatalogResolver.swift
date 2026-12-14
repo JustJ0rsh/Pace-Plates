@@ -1,6 +1,41 @@
 import Foundation
 import SwiftData
 
+/// A restored library may have several physical rows with the same synced UUID.
+/// The SwiftData identifier is used only during the pick, never stored or synced.
+struct ExerciseCatalogSelection: Hashable, Sendable, Identifiable {
+    private let rowID: PersistentIdentifier
+    let definitionID: UUID
+    let name: String
+    let normalizedName: String
+    let muscleGroup: String
+    let equipment: ExerciseEquipment
+    let illustration: ExerciseIllustrationKey
+    let isUserDefined: Bool
+
+    var id: String { normalizedName }
+
+    init(definition: ExerciseDefinition, equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey) {
+        rowID = definition.persistentModelID
+        definitionID = definition.id
+        name = definition.name
+        normalizedName = ExerciseCatalogMetadata.normalize(definition.name)
+        muscleGroup = ExerciseCatalogMetadata.displayMuscleGroup(name: definition.name, storedGroup: definition.muscleGroup)
+        self.equipment = equipment
+        self.illustration = illustration
+        isUserDefined = definition.isUserDefined
+    }
+
+    func resolve(in definitions: [ExerciseDefinition]) -> ExerciseDefinition? {
+        definitions.first { $0.persistentModelID == rowID && $0.id == definitionID && $0.name == name }
+    }
+
+    func canLinkToCoach(in definitions: [ExerciseDefinition]) -> Bool {
+        let matching = definitions.filter { $0.id == definitionID }
+        return matching.count == 1 && resolve(in: matching) != nil
+    }
+}
+
 /// Shared normalized find-or-create for `ExerciseDefinition`, used by the exercise catalog
 /// picker (Workouts, Templates, Coach) and the workout importer. It only reads and inserts in
 /// the caller's context; it never saves, so the caller owns commit and rollback.
