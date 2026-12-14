@@ -330,7 +330,7 @@ struct WorkoutSessionExerciseRow: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let distance = log.distance, let unit = log.distanceUnit {
-                                    Text("• \(String(format: "%.2f", distance)) \(unit)")
+                                    Text("\(log.formattedDuration == nil ? "" : "• ")\(String(format: "%.2f", distance)) \(unit)")
                                         .foregroundStyle(.secondary)
                                 }
                                 if let pace = log.calculatedPace {
@@ -339,7 +339,8 @@ struct WorkoutSessionExerciseRow: View {
                                 }
                             }
                         } else {
-                            Text("\(log.displayRepsText) @ \(String(format: "%.1f", log.weight)) \(log.weightUnit)")
+                            let weight = log.weight.formatted(.number.grouping(.never).precision(.fractionLength(1...3)))
+                            Text("\(log.displayRepsText) @ \(weight) \(log.weightUnit)")
                                 .foregroundStyle(.secondary)
                         }
                     }

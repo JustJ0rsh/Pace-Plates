@@ -65,6 +65,88 @@ enum WorkoutStatisticsRegressionChecks {
                       "cached duplicates preserve suffix, shorthand, aliases and ordering")
         }
 
+        let reclassified = log(session("Strength with edited category"), reps: 8, weight: 135)
+        let definition = ExerciseDefinition(name: "Bench Press", muscleGroup: "Chest", isUserDefined: true)
+        context.insert(definition)
+        reclassified.exerciseDefinition = definition
+        definition.muscleGroup = "Cardio"
+        try check(!WorkoutSetInput.isCardio(reclassified), "a category edit cannot turn a historical strength set into cardio")
+        try check(WorkoutSetInput.decimal("22,5") == 22.5 && WorkoutSetInput.decimal("22.5") == 22.5,
+                  "both decimal separators work")
+        for value in ["22,3.4", "-5", "nan", "inf"] {
+            try check(WorkoutSetInput.decimal(value) == nil, "invalid measurements must not be saved")
+        }
+        for weight in [41.25, 0.125, 22.6796185] {
+            try check(WorkoutSetInput.decimal(WorkoutSetInput.editableDecimal(weight)) == weight,
+                      "opening an editor preserves the stored weight")
+        }
+        try check(WorkoutSetInput.isEmptyCardio(duration: 0, distance: "", calories: "", heartRate: "", notes: " "),
+                  "unused cardio drafts are discarded")
+        try check(WorkoutSetInput.isEmptyCardio(duration: 0, distance: "0,00", calories: " 0 ", heartRate: "0", notes: ""),
+                  "zero-only drafts do not leave empty sets behind")
+        try check(WorkoutSetInput.wholeNumber("  8 ") == 8 && WorkoutSetInput.wholeNumber(" 250\n") == 250
+                  && WorkoutSetInput.wholeNumber("-1") == nil && WorkoutSetInput.wholeNumber("2.5") == nil,
+                  "whole numbers tolerate pasted whitespace but reject negatives and fractions")
+        try check(WorkoutSetInput.decimal(WorkoutSetInput.weightLabel(41.25)) == 41.25
+                  && WorkoutSetInput.weightLabel(135) == "135", "weight hints preserve fractional plates")
+        for index in 0..<4 {
+            var fields = Array(repeating: "", count: 4)
+            fields[index] = "1"
+            try check(!WorkoutSetInput.isEmptyCardio(duration: 0, distance: fields[0], calories: fields[1],
+                                                      heartRate: fields[2], notes: fields[3]),
+                      "partial cardio entries are retained without a duration")
+        }
+        let squat = log(session("Squat leaderboard"), weight: 180, completed: true)
+        squat.exerciseName = "Bodyweight Squats"
+        try check(!ExerciseCatalogMetadata.qualifiesForStrengthScore(squat, equipmentOverride: nil),
+                  "body weight is never submitted as a squat record")
+        squat.loadBasis = "addedToBodyweight"
+        try check(ExerciseCatalogMetadata.qualifiesForStrengthScore(squat, equipmentOverride: nil),
+                  "explicit added load remains eligible")
+        squat.exerciseName = "Back Squat"
+        squat.loadBasis = nil
+        try check(ExerciseCatalogMetadata.qualifiesForStrengthScore(squat, equipmentOverride: nil)
+                  && !ExerciseCatalogMetadata.qualifiesForStrengthScore(squat, equipmentOverride: .bodyweight),
+                  "honor device bodyweight tags while retaining normal loaded squats")
+
+        let loaded = log(session("Tagged exercise"), weight: 20, completed: true)
+        loaded.exerciseName = "Custom rotation"
+        let rotation = ExerciseDefinition(name: "Custom rotation", muscleGroup: "Core", isUserDefined: true)
+        context.insert(rotation)
+        loaded.exerciseDefinition = rotation
+        try check(!ExerciseCatalogMetadata.qualifiesForStrengthScore(loaded, equipmentOverride: nil)
+                  && ExerciseCatalogMetadata.qualifiesForStrengthScore(loaded, equipmentOverride: .dumbbell),
+                  "an explicit equipment tag overrides inferred bodyweight for custom core exercises")
+        loaded.exerciseName = "Dips"
+        try check(ExerciseCatalogMetadata.qualifiesForStrengthScore(loaded, equipmentOverride: .machine),
+                  "a machine tag overrides the default equipment")
+        loaded.loadBasis = "assistance"
+        try check(!ExerciseCatalogMetadata.qualifiesForStrengthScore(loaded, equipmentOverride: .machine),
+                  "machine assistance is never external load")
+
+        let source = session("Per-side template")
+        let curl = log(source, reps: 8, weight: 25)
+        curl.exerciseName = "Dumbbell Curls"
+        curl.isIsolated = true
+        curl.notes = "Keep form"
+        let ordinary = log(source, reps: 6, weight: 20)
+        ordinary.exerciseName = curl.exerciseName
+        ordinary.setNumber = 2
+        let crunch = log(source, reps: 10, weight: 0)
+        crunch.exerciseName = "Bicycle Crunches"
+        let templates = WorkoutTemplateService.shared
+        let template = templates.createTemplateFromWorkout(session: source, context: context)
+        let replay = templates.createWorkoutFromTemplate(template: template, context: context)
+        let copies = replay.exerciseLogs ?? []
+        try check(copies.count == 3 && copies.contains { $0.isIsolated && $0.reps == 8 && $0.notes == "Keep form" }
+                  && copies.contains { !$0.isIsolated && $0.reps == 6 }, "templates preserve each set's per-side flag")
+        try check(copies.contains { $0.exerciseName == "Bicycle Crunches" && !WorkoutSetInput.isCardio($0) },
+                  "unlinked template crunches remain strength sets")
+        copies.forEach { $0.isCompleted = true }
+        try check(WorkoutStatistics.strengthSummaryByExercise(from: WorkoutStatistics.confirmedStrengthSets(in: source), targetUnit: "kg")
+                  == WorkoutStatistics.strengthSummaryByExercise(from: WorkoutStatistics.confirmedStrengthSets(in: replay), targetUnit: "kg"),
+                  "template reuse preserves the per-limb strength estimate")
+
         let manual = session("Yesterday's manually entered workout")
         let first = log(manual), second = log(manual, reps: 5, weight: 10)
         try context.save()
@@ -236,6 +318,40 @@ enum WorkoutStatisticsRegressionChecks {
         let emptyCardio = session("Untouched cardio")
         _ = log(emptyCardio, type: "cardio", duration: 0)
         try check(!WorkoutStatistics.hasActivity(emptyCardio), "cardio defaults do not count strength placeholder fields")
+        let distanceOnly = session("Manual distance")
+        let run = log(distanceOnly, reps: 1, weight: 0, type: "cardio")
+        run.distance = 2.5
+        try check(!WorkoutStatistics.hasActivity(distanceOnly), "a distance without units is ambiguous")
+        run.distanceUnit = "km"
+        try check(WorkoutStatistics.hasActivity(distanceOnly) && WorkoutStatistics.volume(for: distanceOnly, unit: "kg") == 0,
+                  "distance alone counts as activity without adding lifting volume")
+        try check(WorkoutStatistics.confirmedHistorySets(in: distanceOnly, normalizedExerciseName: "fixture")
+            .first?.summaryText == "\(2.5.formatted()) km", "history shows a distance-only cardio entry")
+        let distanceTemplate = templates.createTemplateFromWorkout(session: distanceOnly, context: context)
+        let replayedRun = templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs?.first
+        try check(replayedRun?.isCardio == true && replayedRun?.durationSeconds == nil
+                  && replayedRun?.distance == 2.5 && replayedRun?.distanceUnit == "km",
+                  "distance-only local templates must not invent a zero duration")
+        distanceTemplate.exercises?.first?.notes = "Set 1: 3.10 mi\nSet 2: 12:05 2.0 km ; calories=110 ; avgHR=130"
+        let sharedRuns = (templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? [])
+            .sorted { $0.setNumber < $1.setNumber }
+        try check(sharedRuns.count == 2 && sharedRuns[0].isCardio && sharedRuns[0].durationSeconds == nil
+                  && sharedRuns[0].distance == 3.1 && sharedRuns[0].distanceUnit == "mi"
+                  && sharedRuns[1].durationSeconds == 725 && sharedRuns[1].distance == 2
+                  && sharedRuns[1].caloriesBurned == 110 && sharedRuns[1].avgHeartRate == 130,
+                  "shared templates keep both distance-only and timed sets")
+        let strengthExercise = distanceTemplate.exercises?.first
+        strengthExercise?.name = "Back Squat"
+        strengthExercise?.sets = 2
+        strengthExercise?.reps = 8
+        strengthExercise?.suggestedWeight = 70
+        for note in ["Set 1: 8 reps", "Set 1: 8"] {
+            strengthExercise?.notes = note
+            let logs = templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? []
+            try check(logs.count == 2 && logs.allSatisfy {
+                !$0.isCardio && $0.reps == 8 && $0.weight == 70 && $0.distance == nil
+            }, "freeform strength notes must not turn into distance-only cardio")
+        }
         let timed = session("Timed strength")
         _ = log(timed, reps: 0, weight: 0, duration: 60)
         try check(WorkoutStatistics.hasActivity(timed) && WorkoutStatistics.volume(for: timed, unit: "kg") == 0,
@@ -449,6 +565,68 @@ enum WorkoutStatisticsRegressionChecks {
         )
         try check(historyRows.count == 1 && historyRows.first?.summaryText == "5 reps @ 60.0 kg",
                   "confirmed history sets use explicit planned actuals and omit unchecked or zero-actual targets")
+
+        // Strength summary tracks both Est. 1RM and highest actual weight lifted independently
+        let summarySession = session("Strength Summary")
+        let highRepSet = log(summarySession, reps: 10, weight: 100, completed: false)
+        highRepSet.exerciseName = "Incline Press"
+        highRepSet.setNumber = 1
+        let heavySet = log(summarySession, reps: 2, weight: 120, completed: false)
+        heavySet.exerciseName = "Incline Press"
+        heavySet.setNumber = 2
+        let summaryByName = WorkoutStatistics.strengthSummaryByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: summarySession),
+            targetUnit: "kg"
+        )
+        // 100 * (1 + 10/30) = 133.333... > 120 * (1 + 2/30) = 128.0, while max actual weight is 120.0
+        try check(abs((summaryByName["incline press"]?.estimatedOneRepMax ?? 0) - (100.0 * (1.0 + 10.0 / 30.0))) < 0.01,
+                  "strength summary selects best Epley Est. 1RM across sets")
+        try check(abs((summaryByName["incline press"]?.maxWeight ?? 0) - 120.0) < 0.01,
+                  "strength summary selects highest actual weight lifted independently of Est. 1RM set")
+
+        // Latest strength set returns most recent confirmed set (excluding current draft) by normalized name
+        let olderSession = session("Older Bicep Session")
+        olderSession.date = Date(timeIntervalSince1970: 1_799_000_000)
+        let olderCurl = log(olderSession, reps: 12, weight: 25, completed: false)
+        olderCurl.exerciseName = "Hammer Curls"
+        olderCurl.weightUnit = "lbs"
+        olderCurl.setNumber = 1
+
+        let newerSession = session("Newer Bicep Session")
+        newerSession.date = Date(timeIntervalSince1970: 1_800_500_000)
+        let newerCurl1 = log(newerSession, reps: 10, weight: 30, completed: false)
+        newerCurl1.exerciseName = "Hammer Curls"
+        newerCurl1.weightUnit = "lbs"
+        newerCurl1.setNumber = 1
+        let newerCurl2 = log(newerSession, reps: 8, weight: 35, completed: false)
+        newerCurl2.exerciseName = "hammer curls"
+        newerCurl2.weightUnit = "lbs"
+        newerCurl2.setNumber = 2
+        let currentDraft = log(newerSession, reps: 0, weight: 0, completed: false)
+        currentDraft.exerciseName = "Hammer Curls"
+        currentDraft.weightUnit = "lbs"
+        currentDraft.setNumber = 3
+
+        let latestCurl = WorkoutStatistics.latestStrengthSet(
+            forExerciseName: "Hammer Curls",
+            excludingLogID: currentDraft.id,
+            in: [newerSession, olderSession]
+        )
+        try check(latestCurl == WorkoutStatistics.LatestStrengthSet(reps: 8, weight: 35, weightUnit: "lbs"),
+                  "latest strength set returns the highest-numbered confirmed set in the most recent session")
+        let latestCurlExcludingSet2 = WorkoutStatistics.latestStrengthSet(
+            forExerciseName: "Hammer Curls",
+            excludingLogID: newerCurl2.id,
+            in: [newerSession, olderSession]
+        )
+        try check(latestCurlExcludingSet2 == WorkoutStatistics.LatestStrengthSet(reps: 10, weight: 30, weightUnit: "lbs"),
+                  "latest strength set excludes the active log ID when resolving previous hints")
+        let latestNeverDone = WorkoutStatistics.latestStrengthSet(
+            forExerciseName: "Never Performed Exercise",
+            in: [newerSession, olderSession]
+        )
+        try check(latestNeverDone == nil,
+                  "latest strength set returns nil when an exercise has no prior confirmed sets")
 
         // MARK: - @MainActor vs nonisolated background parity across every fixture above
         try context.save()

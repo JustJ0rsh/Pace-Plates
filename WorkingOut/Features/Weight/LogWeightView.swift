@@ -7,31 +7,48 @@ struct LogWeightView: View {
     
     @State private var weight: Double? // Use optional Double for TextField
     @FocusState private var weightFocused: Bool
-    @AppStorage("weightUnit") private var weightUnit = "lbs" // Default unit
+    @State private var weightUnit = UnitConverter.canonicalWeightUnit(UserDefaults.standard.string(forKey: "weightUnit") ?? "lbs")
     @State private var saveErrorMessage: String? = nil
     @State private var healthErrorMessage: String? = nil
     @State private var savedEntry: WeightEntry? = nil
     @State private var isSaving = false
     
     private var isInputValid: Bool {
-        weight != nil && weight ?? 0 > 0
+        guard let weight else { return false }
+        return weight.isFinite && weight > 0
     }
     
     var body: some View {
         NavigationStack {
             Form {
-                HStack {
-                    Text("Weight")
-                    Spacer()
-                    TextField("Enter weight", value: $weight, format: .number)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .focused($weightFocused)
-                }
-                
-                Picker("Unit", selection: $weightUnit) {
-                    Text("Pounds (lbs)").tag("lbs")
-                    Text("Kilograms (kg)").tag("kg")
+                if savedEntry != nil {
+                    Section("Saved in Pace & Plates") {
+                        if let healthErrorMessage {
+                            Text(healthErrorMessage)
+                            Button("Retry") { syncWeightToHealth() }
+                                .accessibilityIdentifier("weight.health.retry")
+                            Button("Done") { dismiss() }
+                                .accessibilityIdentifier("weight.health.done")
+                        } else {
+                            ProgressView("Saving to Apple Health…")
+                        }
+                    }
+                } else {
+                    HStack {
+                        Text("Weight")
+                        Spacer()
+                        TextField("Enter weight", value: $weight, format: .number)
+                            // The floating iPad decimal pad covers Save in this sheet.
+                            .keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .focused($weightFocused)
+                    }
+
+                    Picker("Unit", selection: $weightUnit) {
+                        Text("Pounds (lbs)").tag("lbs")
+                        Text("Kilograms (kg)").tag("kg")
+                    }
+                    .accessibilityIdentifier("weight.log.unit")
                 }
             }
             .appBackground(AppTheme.gradientWeight)
@@ -46,28 +63,18 @@ struct LogWeightView: View {
             .navigationTitle("Log Weight")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSaving || savedEntry != nil)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        saveWeight()
+                if savedEntry == nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
                     }
-                    .disabled(!isInputValid || isSaving || savedEntry != nil)
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { saveWeight() }
+                            .disabled(!isInputValid)
+                    }
                 }
             }
-            .interactiveDismissDisabled(isSaving || savedEntry != nil)
+            .interactiveDismissDisabled(isSaving)
             .onAppear { weightFocused = true }
-            .alert("Saved in Pace & Plates", isPresented: Binding(
-                get: { healthErrorMessage != nil },
-                set: { if !$0 { healthErrorMessage = nil } }
-            )) {
-                Button("Retry") { healthErrorMessage = nil; syncWeightToHealth() }
-                Button("Done") { healthErrorMessage = nil; dismiss() }
-            } message: {
-                Text(healthErrorMessage ?? "The weight could not be saved to Apple Health.")
-            }
             .alert("Save Failed", isPresented: Binding(
                 get: { saveErrorMessage != nil },
                 set: { if !$0 { saveErrorMessage = nil } }
@@ -80,7 +87,7 @@ struct LogWeightView: View {
     }
     
     private func saveWeight() {
-        guard let weightValue = weight else { return }
+        guard savedEntry == nil, isInputValid, let weightValue = weight else { return }
         
         let newEntry = WeightEntry(weight: weightValue, weightUnit: weightUnit)
         if CoachPersistence.isLocal(modelContext) { newEntry.provenance = "manual" }
@@ -91,6 +98,7 @@ struct LogWeightView: View {
             action: "save weight entry",
             onFailure: { message in saveErrorMessage = message }
         ) {
+            weightFocused = false
             savedEntry = newEntry
             syncWeightToHealth()
         } else {
@@ -101,6 +109,7 @@ struct LogWeightView: View {
 
     private func syncWeightToHealth() {
         guard let entry = savedEntry, !isSaving else { return }
+        healthErrorMessage = nil
         isSaving = true
         Task {
             do {

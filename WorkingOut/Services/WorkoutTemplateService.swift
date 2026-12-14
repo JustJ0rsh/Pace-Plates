@@ -325,12 +325,6 @@ final class WorkoutTemplateService {
             // Check if notes contain detailed per-set data (from imported workouts)
             let perSetData = parsePerSetData(from: templateExercise.notes)
             
-            // Detect exercise type (cardio if notes contain duration/distance data)
-            let isCardio = perSetData.first?.durationSeconds != nil
-                || perSetData.first?.distance != nil
-                || perSetData.first?.caloriesBurned != nil
-                || perSetData.first?.avgHeartRate != nil
-            
             if !perSetData.isEmpty {
                 // Use the detailed per-set data
                 for (index, setData) in perSetData.enumerated() {
@@ -341,7 +335,7 @@ final class WorkoutTemplateService {
                         setNumber: index + 1,
                         exerciseName: templateExercise.name,
                         exerciseOrder: templateExercise.order,
-                        exerciseType: isCardio ? "cardio" : "strength",
+                        exerciseType: setData.isCardio ? "cardio" : "strength",
                         durationSeconds: setData.durationSeconds,
                         distance: setData.distance,
                         distanceUnit: setData.distanceUnit,
@@ -350,6 +344,7 @@ final class WorkoutTemplateService {
                         notes: setData.notes
                     )
                     
+                    log.isIsolated = setData.isIsolated
                     log.workoutSession = session
                     context.insert(log)
                 }
@@ -363,7 +358,8 @@ final class WorkoutTemplateService {
                         weightUnit: templateExercise.weightUnit,
                         setNumber: setNumber,
                         exerciseName: templateExercise.name,
-                        exerciseOrder: templateExercise.order
+                        exerciseOrder: templateExercise.order,
+                        exerciseType: ExerciseCatalogMetadata.catalogEntry(matching: templateExercise.name)?.muscleGroup == "Cardio" ? "cardio" : "strength"
                     )
                     
                     log.workoutSession = session
@@ -377,61 +373,70 @@ final class WorkoutTemplateService {
         return session
     }
     
-    /// Parses per-set data from notes string
-    /// Format: "Set 1: 34 reps @ 110.0 lbs\nSet 2: 20 reps @ 160.0 lbs"
-    private func parsePerSetData(from notes: String?) -> [(reps: Int, weight: Double, weightUnit: String, durationSeconds: Int?, distance: Double?, distanceUnit: String?, caloriesBurned: Int?, avgHeartRate: Int?, notes: String?)] {
-        guard let notes = notes, !notes.isEmpty else { return [] }
-        
-        var result: [(Int, Double, String, Int?, Double?, String?, Int?, Int?, String?)] = []
+    private struct TemplateSet {
+        var reps = 0
+        var weight = 0.0
+        var weightUnit = "lbs"
+        var isIsolated = false
+        var isCardio = false
+        var durationSeconds: Int?
+        var distance: Double?
+        var distanceUnit: String?
+        var caloriesBurned: Int?
+        var avgHeartRate: Int?
+        var notes: String?
+    }
+
+    private func parsePerSetData(from notes: String?) -> [TemplateSet] {
+        guard let notes, !notes.isEmpty else { return [] }
+        var result: [TemplateSet] = []
         let lines = notes.components(separatedBy: .newlines)
         
         for line in lines {
-            // Parse strength format: "Set 1: 34 reps @ 110.0 lbs | optional notes"
-            if let match = try? NSRegularExpression(pattern: "^Set\\s+(\\d+):\\s+(\\d+)\\s+reps\\s+@\\s+([0-9.]+)\\s+([^\\s|]+)(?:\\s+\\|\\s*(.*))?$", options: [])
+            // Shared and local templates both write per-side sets as "8 x 2".
+            if let match = try? NSRegularExpression(pattern: "^Set\\s+(\\d+):\\s+(\\d+)\\s+(reps|x\\s*2)\\s+@\\s+([0-9.]+)\\s+([^\\s|]+)(?:\\s+\\|\\s*(.*))?$", options: [])
                 .firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
                 
                 if let repsRange = Range(match.range(at: 2), in: line),
-                   let weightRange = Range(match.range(at: 3), in: line),
-                   let unitRange = Range(match.range(at: 4), in: line) {
+                   let weightRange = Range(match.range(at: 4), in: line),
+                   let unitRange = Range(match.range(at: 5), in: line) {
                     
                     let reps = Int(String(line[repsRange])) ?? 0
                     let weight = Double(String(line[weightRange])) ?? 0
                     let unit = String(line[unitRange])
-                    let setNotes = capturedString(at: 5, from: match, in: line)
+                    let isolated = capturedString(at: 3, from: match, in: line) != "reps"
+                    let setNotes = capturedString(at: 6, from: match, in: line)
                     
-                    result.append((reps, weight, unit, nil, nil, nil, nil, nil, setNotes))
+                    result.append(TemplateSet(reps: reps, weight: weight, weightUnit: unit,
+                                              isIsolated: isolated, notes: setNotes))
                 }
             }
-            // Parse cardio format:
-            // "Set 1: 30:00 5.0 mi ; calories=250 ; avgHR=145 | optional notes"
-            // Metric annotations are optional, so existing template notes still parse.
-            else if let match = try? NSRegularExpression(pattern: "^Set\\s+(\\d+):\\s+(\\d+):(\\d+)(?:\\s+([0-9.]+)(?:\\s+([^\\s;|]+))?)?(?:\\s*;\\s*calories=(\\d+))?(?:\\s*;\\s*avgHR=(\\d+))?(?:\\s+\\|\\s*(.*))?$", options: [])
-                .firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
-                
-                if let minRange = Range(match.range(at: 2), in: line),
-                   let secRange = Range(match.range(at: 3), in: line) {
-                    
-                    let minutes = Int(String(line[minRange])) ?? 0
-                    let seconds = Int(String(line[secRange])) ?? 0
-                    let totalSeconds = minutes * 60 + seconds
-                    
-                    var distance: Double? = nil
-                    var distanceUnit: String? = nil
-                    
-                    if match.numberOfRanges >= 6,
-                       let distRange = Range(match.range(at: 4), in: line),
-                       let unitRange = Range(match.range(at: 5), in: line) {
-                        distance = Double(String(line[distRange]))
-                        distanceUnit = String(line[unitRange])
-                    } else if let distRange = Range(match.range(at: 4), in: line) {
-                        distance = Double(String(line[distRange]))
-                    }
-                    
-                    let calories = capturedInt(at: 6, from: match, in: line)
-                    let avgHeartRate = capturedInt(at: 7, from: match, in: line)
-                    let setNotes = capturedString(at: 8, from: match, in: line)
-                    result.append((0, 0, "lbs", totalSeconds, distance, distanceUnit, calories, avgHeartRate, setNotes))
+            // Shared templates can omit the time. Older local templates write
+            // 0:00 for an untimed set. Both must remain cardio on replay.
+            else if let match = try? NSRegularExpression(
+                pattern: #"^Set\s+\d+:(?:\s+(\d+):(\d+))?(?:\s+([0-9.]+)(?:\s+([^\s;|]+))?)?(?:\s*;\s*calories=(\d+))?(?:\s*;\s*avgHR=(\d+))?(?:\s+\|\s*(.*))?$"#
+            ).firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
+                let minutes = capturedInt(at: 1, from: match, in: line)
+                let seconds = capturedInt(at: 2, from: match, in: line)
+                let distance = capturedString(at: 3, from: match, in: line).flatMap(WorkoutSetInput.decimal)
+                let unit = capturedString(at: 4, from: match, in: line)
+                let calories = capturedInt(at: 5, from: match, in: line)
+                let heartRate = capturedInt(at: 6, from: match, in: line)
+                var duration: Int?
+                if let minutes, let seconds {
+                    guard minutes <= (Int.max - seconds) / 60 else { continue }
+                    duration = WorkoutSetInput.positive(minutes * 60 + seconds)
+                } else if let distance {
+                    // Require units to distinguish distances from notes like "Set 1: 8 reps".
+                    guard distance > 0, unit == "mi" || unit == "km" else { continue }
+                } else if calories == nil && heartRate == nil {
+                    continue
                 }
+                result.append(TemplateSet(isCardio: true, durationSeconds: duration,
+                                          distance: WorkoutSetInput.positive(distance), distanceUnit: unit,
+                                          caloriesBurned: WorkoutSetInput.positive(calories),
+                                          avgHeartRate: WorkoutSetInput.positive(heartRate),
+                                          notes: capturedString(at: 7, from: match, in: line)))
             }
         }
         
@@ -493,7 +498,7 @@ final class WorkoutTemplateService {
                 }
                 base = cardio
             } else {
-                base = "Set \(log.setNumber): \(log.effectiveReps) reps @ \(String(format: "%.6g", log.weight)) \(log.weightUnit)"
+                base = "Set \(log.setNumber): \(log.displayRepsText) @ \(String(format: "%.6g", log.weight)) \(log.weightUnit)"
             }
 
             guard let notes = log.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -506,7 +511,7 @@ final class WorkoutTemplateService {
 
         return (
             sortedLogs.count,
-            firstLog.effectiveReps,
+            firstLog.reps,
             firstLog.weight,
             firstLog.weightUnit,
             lines.joined(separator: "\n")

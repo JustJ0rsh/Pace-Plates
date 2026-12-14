@@ -16,9 +16,9 @@ class PersistenceController {
         let launchConfiguration = AppLaunchConfiguration.current
         if launchConfiguration.usesIsolatedStore {
             #if DEBUG
-            if ["unavailable_history", "unavailable_recovered_history"].contains(launchConfiguration.fixtureName ?? "") {
+            if ["unavailable_history", "unavailable_recovered_history", "unavailable_continued_history"].contains(launchConfiguration.fixtureName ?? "") {
                 return PersistenceController(unavailableHistoryFixtureReset: launchConfiguration.shouldResetState,
-                    damagedRecoverySelection: launchConfiguration.fixtureName == "unavailable_recovered_history")
+                    fixture: launchConfiguration.fixtureName)
             }
             if ["recoverable_history", "reviewable_history"].contains(launchConfiguration.fixtureName ?? "") {
                 return PersistenceController(retainedHistoryFixtureReset: launchConfiguration.shouldResetState,
@@ -629,7 +629,7 @@ class PersistenceController {
         cloudHistoryStatus.prepare()
     }
 
-    private convenience init(unavailableHistoryFixtureReset reset: Bool, damagedRecoverySelection: Bool = false) {
+    private convenience init(unavailableHistoryFixtureReset reset: Bool, fixture: String?) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("UITestUnavailableHistory", isDirectory: true)
         let ownership = folder.appendingPathComponent("ownership", isDirectory: true)
         let legacy = folder.appendingPathComponent("default.store")
@@ -640,8 +640,8 @@ class PersistenceController {
             if reset || !FileManager.default.fileExists(atPath: legacy.path) {
                 try Data("synthetic-unreadable-history".utf8).write(to: legacy)
                 try Data("synthetic-unreadable-journal".utf8).write(to: restoration.appendingPathComponent("restoration.json"))
-                if damagedRecoverySelection {
-                    let recovered = ownership.appendingPathComponent("RecoveredHistory")
+                if fixture == "unavailable_recovered_history" || fixture == "unavailable_continued_history" {
+                    let recovered = ownership.appendingPathComponent(fixture == "unavailable_recovered_history" ? "RecoveredHistory" : "ContinuedHistory")
                     try CoachLocalOwnership.prepareDirectory(recovered)
                     try Data("synthetic unreadable recovered selection".utf8).write(to: recovered.appendingPathComponent("selection.json"))
                 }

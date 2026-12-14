@@ -95,29 +95,32 @@ struct ContentView: View {
     #endif
 
     private func storageRecovery(_ error: String) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Image(systemName: "externaldrive.badge.exclamationmark")
-                .font(.largeTitle)
-            Text("Some history is unavailable").font(.title.bold())
-            Text("Your saved files have been kept. Retry recovery after unlocking your device, or review a retained copy before choosing separate history for new entries.")
-            Button("Retry History Recovery") { Task { await persistenceController.retryHistoryRecovery() } }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("storage.retryRecovery")
-            if !persistenceController.retainedHistoryCandidates.isEmpty {
-                Button("Review Saved History") { showingRetainedCopies = true }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Image(systemName: "externaldrive.badge.exclamationmark")
+                    .font(.largeTitle)
+                Text("Some history is unavailable").font(.title.bold())
+                Text("Your saved files have been kept. Retry recovery after unlocking your device, or review a retained copy before choosing separate history for new entries.")
+                Button("Retry History Recovery") { Task { await persistenceController.retryHistoryRecovery() } }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("storage.retryRecovery")
+                if !persistenceController.retainedHistoryCandidates.isEmpty {
+                    Button("Review Saved History") { showingRetainedCopies = true }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("storage.reviewCopies")
+                }
+                Button("Continue with New Local History") { Task { await persistenceController.continueWithNewLocalHistory() } }
                     .buttonStyle(.bordered)
-                    .accessibilityIdentifier("storage.reviewCopies")
+                    .accessibilityIdentifier("storage.continueLocal")
+                DisclosureGroup("Recovery details") { Text(error).font(.caption) }
+                Text("Keep the app installed to retain both histories. Export a backup before recovering or combining older records.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Button("Continue with New Local History") { Task { await persistenceController.continueWithNewLocalHistory() } }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("storage.continueLocal")
-            DisclosureGroup("Recovery details") { Text(error).font(.caption) }
-            Text("Keep the app installed to retain both histories. Export a backup before recovering or combining older records.")
-                .font(.caption).foregroundStyle(.secondary)
+            .padding(24)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
-        .padding(24)
-        .frame(maxWidth: 640)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
         .background(AppTheme.backgroundColor)
         .preferredColorScheme(appTheme.preferredColorScheme)
         .accessibilityElement(children: .contain)

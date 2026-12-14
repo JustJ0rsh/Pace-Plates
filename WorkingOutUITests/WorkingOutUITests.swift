@@ -1,5 +1,16 @@
 import XCTest
 
+extension XCUIApplication {
+    @MainActor
+    func selectAppTab(_ title: String) {
+        // iPad can expose its top tabs as buttons outside the tab bar.
+        let bottomTab = tabBars.buttons[title].firstMatch
+        let tab = bottomTab.exists ? bottomTab : buttons[title].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.tap()
+    }
+}
+
 @MainActor
 final class WorkingOutUITests: XCTestCase {
     override func setUpWithError() throws {
@@ -151,7 +162,7 @@ final class WorkingOutUITests: XCTestCase {
         let session = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "coach.today.session.")).firstMatch
         revealCoach(session, in: app, attempts: 10)
         let occurrenceID = String(session.identifier.dropFirst("coach.today.session.".count))
-        selectBackupTestTab("Workouts", in: app)
+        app.selectAppTab("Workouts")
         let plannedWorkout = app.buttons["workouts.planned.session." + occurrenceID]
         revealCoach(plannedWorkout, in: app)
         plannedWorkout.tap()
@@ -171,7 +182,7 @@ final class WorkingOutUITests: XCTestCase {
         finish.tap()
         XCTAssertTrue(finish.waitForNonExistence(timeout: 5), "Finish saves the entered set and closes")
         XCTAssertFalse(app.buttons["Save Partial"].exists)
-        selectBackupTestTab("Coach", in: app)
+        app.selectAppTab("Coach")
         returnToCoachRoot(app)
         let savedOccurrence = app.buttons["coach.today.session." + occurrenceID]
         revealCoach(savedOccurrence, in: app)
@@ -374,7 +385,7 @@ final class WorkingOutUITests: XCTestCase {
         revealCoach(finish, in: app); finish.tap()
         XCTAssertTrue(finish.waitForNonExistence(timeout: 5), "Finish saves and closes without changing completion state")
         XCTAssertFalse(app.buttons["Save Partial"].exists)
-        selectBackupTestTab("Workouts", in: app)
+        app.selectAppTab("Workouts")
         XCTAssertTrue(app.staticTexts["1 result"].waitForExistence(timeout: 10), "Resume must preserve one actual workout")
     }
 
@@ -389,7 +400,7 @@ final class WorkingOutUITests: XCTestCase {
         let session = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "coach.today.session.")).firstMatch
         revealCoach(session, in: app, attempts: 10)
         let occurrenceID = session.identifier
-        selectBackupTestTab("Runs", in: app)
+        app.selectAppTab("Runs")
         let plannedRun = app.buttons["runs.planned.session." + occurrenceID.dropFirst("coach.today.session.".count)]
         revealCoach(plannedRun, in: app); plannedRun.tap()
         app.buttons["coach.session.start"].tap()
@@ -420,7 +431,7 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Save Partial"].waitForExistence(timeout: 5)); app.buttons["Save Partial"].tap()
         XCTAssertTrue(app.buttons["home.settings.button"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["home.activeActivity.resume"].exists)
-        selectBackupTestTab("Coach", in: app)
+        app.selectAppTab("Coach")
         returnToCoachRoot(app)
         let completed = app.buttons[occurrenceID]
         revealCoach(completed, in: app)
@@ -645,6 +656,15 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Exercise Breakdown"].exists)
         XCTAssertEqual(app.staticTexts.matching(identifier: "1860 lbs").count, 2)
         XCTAssertTrue(app.staticTexts["900 lbs"].exists)
+    }
+
+    func testStairClimbingChartIncludesOlderStepperRecords() {
+        let app = launchApp(startTab: "runs", fixture: "stair_history")
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Longest activity: 3.0 mi."].waitForExistence(timeout: 15))
+        app.buttons["runs.chart.activity"].tap()
+        app.buttons["runs.chart.activity.stairClimbing"].tap()
+        XCTAssertTrue(app.staticTexts["Longest activity: 2.0 mi."].waitForExistence(timeout: 5))
     }
 
     func testRunStatsPreserveFallbackSplitRows() {
@@ -939,7 +959,7 @@ final class WorkingOutUITests: XCTestCase {
         export.buttons["Cancel"].tap()
         XCTAssertTrue(export.waitForNonExistence(timeout: 5))
 
-        selectBackupTestTab("Workouts", in: app)
+        app.selectAppTab("Workouts")
         waitForAnchor("workouts.ready", in: app)
         waitForElement(app.staticTexts["Upper Body Focus"])
         XCTAssertTrue(app.staticTexts["3 results"].exists)
@@ -1029,7 +1049,7 @@ final class WorkingOutUITests: XCTestCase {
         )
         result.buttons["OK"].tap()
 
-        selectBackupTestTab("Workouts", in: app)
+        app.selectAppTab("Workouts")
         waitForAnchor("workouts.ready", in: app)
         waitForElement(app.staticTexts["Upper Body Focus"])
         XCTAssertTrue(app.staticTexts["3 results"].exists)
@@ -1043,14 +1063,14 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("workouts.ready", in: app)
         waitForElement(app.staticTexts["Upper Body Focus"])
         XCTAssertTrue(app.staticTexts["3 results"].exists)
-        selectBackupTestTab("Runs", in: app)
+        app.selectAppTab("Runs")
         waitForAnchor("runs.ready", in: app)
         XCTAssertTrue(app.staticTexts["Longest activity: 4.1 mi."].waitForExistence(timeout: 5))
-        selectBackupTestTab("Weight", in: app)
+        app.selectAppTab("Weight")
         waitForAnchor("weight.ready", in: app)
         XCTAssertTrue(app.staticTexts["Down 2.0 lbs over 7 days."].waitForExistence(timeout: 5))
 
-        selectBackupTestTab("Home", in: app)
+        app.selectAppTab("Home")
         openSettingsRoot(in: app)
         openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
         app.buttons["Delete All Data"].tap()
@@ -1066,30 +1086,22 @@ final class WorkingOutUITests: XCTestCase {
             "Current app history has been removed from this device. Retained recovery copies, existing iCloud records, Apple Health data, original library photos, and exported backups were kept.")).firstMatch.exists)
         result.buttons["OK"].tap()
 
-        selectBackupTestTab("Workouts", in: app)
+        app.selectAppTab("Workouts")
         waitForAnchor("workouts.ready", in: app)
         waitForElement(app.staticTexts["No workouts yet"])
         waitForElement(app.buttons["Start First Workout"])
         XCTAssertFalse(app.staticTexts["Upper Body Focus"].exists)
 
-        selectBackupTestTab("Runs", in: app)
+        app.selectAppTab("Runs")
         waitForAnchor("runs.ready", in: app)
         waitForElement(app.staticTexts["No Runs Logged"])
         waitForElement(app.buttons["Start First Run"])
         XCTAssertFalse(app.staticTexts["Longest activity: 4.1 mi."].exists)
 
-        selectBackupTestTab("Weight", in: app)
+        app.selectAppTab("Weight")
         waitForAnchor("weight.ready", in: app)
         waitForElement(app.staticTexts["No Weight Logged"])
         XCTAssertFalse(app.staticTexts["Down 2.0 lbs over 7 days."].exists)
-    }
-
-    private func selectBackupTestTab(_ title: String, in app: XCUIApplication) {
-        // iPhone exposes a tab bar; recent iPad layouts can expose the top tabs as buttons.
-        let tabBarButton = app.tabBars.buttons[title].firstMatch
-        let button = tabBarButton.exists ? tabBarButton : app.buttons[title].firstMatch
-        waitForElement(button)
-        button.tap()
     }
 
     func testSettingsScreenshot() {
@@ -1233,6 +1245,24 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(weight.buttons["weight.action.import_health"].exists)
         weight.buttons["Cancel"].tap()
         weight.terminate()
+    }
+
+    func testCancellingWeightEntryKeepsPreferredUnit() {
+        let app = launchApp(startTab: "home", fixture: nil)
+        defer { app.terminate() }
+        let log = app.buttons["home.today.weight.log"]
+        XCTAssertTrue(log.waitForExistence(timeout: 15))
+        log.tap()
+        let unit = app.buttons["weight.log.unit"]
+        XCTAssertTrue(unit.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(unit.label.contains("Pounds (lbs)"), unit.label)
+        unit.tap()
+        app.buttons["Kilograms (kg)"].tap()
+        XCTAssertTrue(unit.label.contains("Kilograms (kg)"), unit.label)
+        app.navigationBars["Log Weight"].buttons["Cancel"].tap()
+        log.tap()
+        XCTAssertTrue(unit.waitForExistence(timeout: 5))
+        XCTAssertTrue(unit.label.contains("Pounds (lbs)"), unit.label)
     }
 
     private func launchApp(

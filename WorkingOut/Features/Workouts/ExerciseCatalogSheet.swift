@@ -103,10 +103,9 @@ struct ExerciseCatalogSheet: View {
     @State private var selectedEquipment: ExerciseEquipment? = nil
     @State private var searchText = ""
     @State private var cachedCatalogItems: [PickerExerciseItem] = []
-    @State private var estimated1RMByName: [String: Double] = [:]
-    @State private var explicitLoadNames: Set<String> = []
+    @State private var strength: ExerciseCatalogStrength?
     @State private var activeSection: String? = nil
-    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var scrollPosition = ScrollPosition()
     @State private var isCommittingSelection = false
 
     @State private var showingAddCustomExercise = false
@@ -306,11 +305,9 @@ struct ExerciseCatalogSheet: View {
         let items = allUnfilteredItems
         let sections = sections(for: items)
         let groups = sections.map(\.title)
-        return ZStack {
-            sheetBackground.ignoresSafeArea()
-
-            exerciseListContent(sections: sections)
-        }
+        return exerciseListContent(sections: sections)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background { sheetBackground.ignoresSafeArea() }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 topHeaderBar
@@ -321,6 +318,7 @@ struct ExerciseCatalogSheet: View {
                 equipmentFilterRow
                     .padding(.bottom, 4)
             }
+            .frame(maxWidth: .infinity)
             .background {
                 // Light progressive fade: rows stay visible and refract behind the glass header & chips.
                 LinearGradient(
@@ -343,7 +341,7 @@ struct ExerciseCatalogSheet: View {
         }
         .preferredColorScheme(AppTheme.preferredColorScheme)
         .task(id: estimateTaskKey) {
-            await loadEstimatedOneRepMaxes()
+            await loadStrengthSummaries()
         }
         .onChange(of: groups) { _, newGroups in
             if let current = activeSection, newGroups.contains(current) { return }
@@ -461,10 +459,6 @@ struct ExerciseCatalogSheet: View {
         return isTintedTheme ? AppTheme.secondaryBackgroundColor.opacity(0.78) : Color(white: 0.135)
     }
 
-    private var cardBorderColor: Color {
-        themeOption == .light ? Color.black.opacity(0.06) : Color.clear
-    }
-
     // MARK: - Top Header Bar
 
     @ViewBuilder
@@ -484,9 +478,8 @@ struct ExerciseCatalogSheet: View {
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 12) {
                     closeHeaderButton
-                    Spacer(minLength: 4)
                     tabSegmentPill
-                    Spacer(minLength: 4)
+                        .frame(maxWidth: .infinity, alignment: .center)
                     addCustomHeaderButton
                 }
             }
@@ -604,6 +597,8 @@ struct ExerciseCatalogSheet: View {
                 .padding(.horizontal, 16)
             }
         }
+        .defaultScrollAnchor(.leading, for: .initialOffset)
+        .defaultScrollAnchor(.center, for: .alignment)
     }
 
     // MARK: - Exercise List & Scrubber
@@ -615,14 +610,15 @@ struct ExerciseCatalogSheet: View {
     private func exerciseListContent(sections: [PickerSection]) -> some View {
         let groups = sections.map(\.title)
         return ScrollViewReader { proxy in
-            ZStack(alignment: .trailing) {
+            Group {
                 if sections.isEmpty {
                     emptyStateView
                 } else {
-                    ScrollView {
+                    ScrollView(.vertical) {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             if showsSaveHint {
                                 saveHintBanner
+                                    .geometryGroup()
                                     .padding(.bottom, 16)
                             }
 
@@ -642,6 +638,7 @@ struct ExerciseCatalogSheet: View {
                                         isFirst: rowIndex == 0,
                                         isLast: rowIndex == section.items.count - 1
                                     )
+                                    .geometryGroup()
                                     .id("\(section.title)::\(item.id)")
                                 }
                             }
@@ -652,10 +649,14 @@ struct ExerciseCatalogSheet: View {
                             }
                         }
                         .scrollTargetLayout()
+                        // The viewport sets the width before lazy rows and history badges load.
                         .padding(.horizontal, 16)
-                        .padding(.top, 4)
-                        .padding(.bottom, 24)
+                        .containerRelativeFrame(.horizontal)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .defaultScrollAnchor(.top, for: .initialOffset)
+                    .contentMargins(.top, 4, for: .scrollContent)
+                    .contentMargins(.bottom, 24, for: .scrollContent)
                     .id(filterScrollIdentity)
                     .scrollPosition($scrollPosition)
                     .scrollEdgeEffectStyle(.soft, for: .top)
@@ -671,16 +672,19 @@ struct ExerciseCatalogSheet: View {
                             activeSection = firstVisible
                         }
                     }
-                    .onChange(of: searchText) { _, _ in
-                        activeSection = groups.first
-                        scrollPosition.scrollTo(edge: .top)
-                    }
-                    .onChange(of: filterScrollIdentity) { _, _ in
-                        activeSection = groups.first
-                        scrollPosition = ScrollPosition(edge: .top)
-                    }
                 }
-
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Keep observing while the empty state replaces the scroll view.
+            .onChange(of: searchText) { _, _ in
+                activeSection = groups.first
+                scrollPosition.scrollTo(edge: .top)
+            }
+            .onChange(of: filterScrollIdentity) { _, _ in
+                activeSection = groups.first
+                scrollPosition = ScrollPosition()
+            }
+            .overlay(alignment: .trailing) {
                 ExerciseSectionScrubber(
                     sections: groups,
                     activeSection: activeSection
@@ -746,7 +750,7 @@ struct ExerciseCatalogSheet: View {
                         .stroke(AppTheme.accentColor.opacity(themeOption == .light ? 0.16 : 0.22), lineWidth: 0.75)
                 )
         )
-        .padding(.trailing, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("exercise_picker.save_hint")
     }
@@ -833,7 +837,7 @@ struct ExerciseCatalogSheet: View {
     }
 
     private func exerciseContextPreview(for item: PickerExerciseItem) -> some View {
-        let est1RM = displayedOneRepMax(for: item)
+        let strengthSummary = displayedStrengthSummary(for: item)
         return VStack(spacing: 12) {
             ExerciseThumbnailView(
                 illustration: item.illustration,
@@ -853,14 +857,14 @@ struct ExerciseCatalogSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondaryTextColor)
 
-                if let est1RM {
-                    oneRepMaxBadge(value: est1RM)
+                if let strengthSummary {
+                    strengthBadges(for: strengthSummary, alignment: .center)
                         .padding(.top, 2)
                 }
             }
         }
         .padding(18)
-        .frame(width: 252)
+        .frame(width: dynamicTypeSize.isAccessibilitySize ? 290 : 252)
         .background(sheetBackground)
     }
 
@@ -881,8 +885,8 @@ struct ExerciseCatalogSheet: View {
                     Text("\(item.muscleGroup) • \(item.equipment.displayName)")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryTextColor)
-                    if let est1RM = displayedOneRepMax(for: item) {
-                        oneRepMaxBadge(value: est1RM)
+                    if let strengthSummary = displayedStrengthSummary(for: item) {
+                        strengthBadges(for: strengthSummary, alignment: .center)
                             .padding(.top, 4)
                     }
                 }
@@ -949,21 +953,20 @@ struct ExerciseCatalogSheet: View {
                     .padding(.trailing, 18)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(shape.fill(cardSurfaceColor))
         .clipShape(shape)
     }
 
-    /// Bodyweight-equipment movements (Push-Ups, Pull-Ups, Plank, Dips…) only show Est. 1RM when a
-    /// set recorded a recognized external load basis; otherwise the "load" is just body weight.
-    private func displayedOneRepMax(for item: PickerExerciseItem) -> Double? {
-        guard let value = estimated1RMByName[item.normalizedName],
-              value.isFinite, value > 0, value <= WorkoutStatistics.maxDisplayableEstimate else { return nil }
-        if item.equipment == .bodyweight && !explicitLoadNames.contains(item.normalizedName) { return nil }
-        return value
+    /// Bodyweight-equipment movements (Push-Ups, Pull-Ups, Plank, Dips…) only show strength badges
+    /// when a set recorded a recognized external load basis; otherwise the "load" is just body weight.
+    private func displayedStrengthSummary(for item: PickerExerciseItem) -> ExerciseCatalogStrength.Badges? {
+        strength?.badges(for: item.normalizedName, preferredUnit: preferredWeightUnit,
+                         requiresExternalLoad: item.equipment == .bodyweight)
     }
 
     private func exerciseRow(_ item: PickerExerciseItem) -> some View {
-        let est1RM = displayedOneRepMax(for: item)
+        let strengthSummary = displayedStrengthSummary(for: item)
         let isBookmarked = preferences.isSaved(normalizedName: item.normalizedName)
         let isPicked = isMultiSelect && pickedKeys.contains(item.normalizedName)
 
@@ -978,7 +981,10 @@ struct ExerciseCatalogSheet: View {
                 ExerciseThumbnailView(illustration: item.illustration, equipment: item.equipment, size: 48)
 
                 VStack(alignment: .leading, spacing: 2.5) {
-                    HStack(spacing: 6) {
+                    let titleLayout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                        : AnyLayout(HStackLayout(spacing: 6))
+                    titleLayout {
                         Text(item.name)
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(AppTheme.textColor)
@@ -1006,13 +1012,13 @@ struct ExerciseCatalogSheet: View {
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryTextColor)
 
-                    if let est1RM {
-                        oneRepMaxBadge(value: est1RM)
+                    if let strengthSummary {
+                        strengthBadges(for: strengthSummary, alignment: .leading)
                             .padding(.top, 2)
                     }
                 }
 
-                Spacer(minLength: 16)
+                Spacer(minLength: 8)
 
                 if isMultiSelect {
                     Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
@@ -1021,6 +1027,7 @@ struct ExerciseCatalogSheet: View {
                         .accessibilityHidden(true)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 14)
             .padding(.trailing, 22) // Keep clear of the right-edge section scrubber
             .padding(.vertical, 9)
@@ -1092,20 +1099,55 @@ struct ExerciseCatalogSheet: View {
         pickedItems.removeAll { $0.normalizedName == item.normalizedName }
     }
 
-    private func oneRepMaxBadge(value: Double) -> some View {
-        let unitLabel = UnitConverter.canonicalWeightUnit(preferredWeightUnit)
-        let formattedValue = value.rounded().formatted(.number.precision(.fractionLength(0)))
-        let label = Text("1RM ").foregroundStyle(AppTheme.accentColor.opacity(0.75))
-        let amount = Text("\(formattedValue) \(unitLabel)").foregroundStyle(AppTheme.accentColor)
+    private func strengthBadges(
+        for summary: ExerciseCatalogStrength.Badges,
+        alignment: HorizontalAlignment
+    ) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                oneRepMaxBadge(summary.estimate)
+                maxWeightBadge(summary.maximum)
+            }
+
+            VStack(alignment: alignment, spacing: 4) {
+                oneRepMaxBadge(summary.estimate)
+                maxWeightBadge(summary.maximum)
+            }
+        }
+    }
+
+    private func oneRepMaxBadge(_ value: ExerciseCatalogStrength.Amount) -> some View {
+        let label = Text("Est. 1RM ").foregroundStyle(AppTheme.accentColor.opacity(0.75))
+        let amount = Text(verbatim: value.visible).foregroundStyle(AppTheme.accentColor)
         return Text("\(label)\(amount)")
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            Capsule()
-                .fill(AppTheme.accentColor.opacity(0.16))
-        )
-        .accessibilityLabel("Est. 1RM \(formattedValue) \(unitLabel)")
+            .font(.caption.weight(.semibold))
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.75)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppTheme.accentColor.opacity(0.16))
+            )
+            .accessibilityLabel("Estimated one-rep max \(value.spoken)")
+    }
+
+    private func maxWeightBadge(_ value: ExerciseCatalogStrength.Amount) -> some View {
+        let label = Text("Max ").foregroundStyle(AppTheme.secondaryTextColor)
+        let amount = Text(verbatim: value.visible).foregroundStyle(AppTheme.textColor.opacity(0.92))
+        return Text("\(label)\(amount)")
+            .font(.caption.weight(.semibold))
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.75)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppTheme.secondaryTextColor.opacity(themeOption == .light ? 0.12 : 0.18))
+            )
+            .accessibilityLabel("Max weight \(value.spoken)")
     }
 
     // MARK: - Empty States
@@ -1817,33 +1859,15 @@ struct ExerciseCatalogSheet: View {
         return groups
     }
 
-    // MARK: - Async Off-Main Read-Only Est. 1RM Projection
+    // MARK: - Async Off-Main Read-Only Strength Summary Projection
 
-    private func loadEstimatedOneRepMaxes() async {
-        // Run the SwiftData scan and Epley aggregation off the MainActor on a dedicated
-        // read-only context from the same ModelContainer (zero writes, never opens a second container).
-        let container = modelContext.container
+    private func loadStrengthSummaries() async {
         let targetUnit = preferredWeightUnit
-        let computed: (estimates: [String: Double], explicitLoad: Set<String>) = await Task.detached(priority: .userInitiated) {
-            let backgroundContext = ModelContext(container)
-            backgroundContext.autosaveEnabled = false
-            let sessions = (try? backgroundContext.fetch(FetchDescriptor<WorkoutSession>())) ?? []
-            var confirmedSets: [WorkoutStatistics.ConfirmedStrengthSet] = []
-            confirmedSets.reserveCapacity(sessions.count * 6)
-            for session in sessions {
-                if Task.isCancelled { return ([:], []) }
-                confirmedSets.append(contentsOf: WorkoutStatistics.confirmedStrengthSets(in: session))
-            }
-            if Task.isCancelled { return ([:], []) }
-            var explicit: Set<String> = []
-            for set in confirmedSets where WorkoutStatistics.isRecognizedExternalLoadBasis(set.loadBasis) {
-                explicit.insert(set.normalizedExerciseName)
-            }
-            return (WorkoutStatistics.estimatedOneRepMaxByExercise(from: confirmedSets, targetUnit: targetUnit), explicit)
-        }.value
-        guard !Task.isCancelled else { return }
-        estimated1RMByName = computed.estimates
-        explicitLoadNames = computed.explicitLoad
+        let computed = try? await ExerciseCatalogStrength.load(
+            in: modelContext.container, targetUnit: targetUnit
+        )
+        guard !Task.isCancelled, targetUnit == preferredWeightUnit else { return }
+        strength = computed
     }
 
     // MARK: - Selection & Commit

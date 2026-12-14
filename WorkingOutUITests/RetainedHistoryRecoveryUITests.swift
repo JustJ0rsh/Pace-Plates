@@ -8,6 +8,7 @@ final class RetainedHistoryRecoveryUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["UITEST_MODE": "1", "UITEST_RESET_STATE": "1", "UITEST_START_TAB": "home",
                                  "UITEST_FIXTURE": "recoverable_history"]
+        app.launchEnvironment["UITEST_DENY_WEIGHT_WRITE"] = "1"
         app.launch()
         defer { app.terminate() }
         let banner = app.buttons["cloud.history.banner"]
@@ -25,25 +26,18 @@ final class RetainedHistoryRecoveryUITests: XCTestCase {
         field.tap()
         field.typeText("87")
         app.navigationBars["Log Weight"].buttons["Save"].tap()
-        let denyHealthAccess = app.buttons["UIA.Health.DoNotAllow.Button"]
-        if denyHealthAccess.waitForExistence(timeout: 5) {
-            denyHealthAccess.tap()
-            let confirmation = app.alerts["Health Access"].buttons["OK"]
-            if confirmation.waitForExistence(timeout: 4) { confirmation.tap() }
-        }
-        let healthWarning = app.alerts["Saved in Pace & Plates"]
-        if healthWarning.waitForExistence(timeout: 10) {
-            healthWarning.buttons["Done"].tap()
-        }
+        let done = app.buttons["weight.health.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
         XCTAssertTrue(app.navigationBars["Log Weight"].waitForNonExistence(timeout: 10))
-        app.tabBars.buttons["Weight"].tap()
+        app.selectAppTab("Weight")
         XCTAssertTrue(app.staticTexts["2 results"].waitForExistence(timeout: 10))
         app.terminate()
         app.launchEnvironment["UITEST_RESET_STATE"] = "0"
         app.launchEnvironment["UITEST_START_TAB"] = "workouts"
         app.launch()
         XCTAssertTrue(app.staticTexts["Recovered original workout"].waitForExistence(timeout: 20), app.debugDescription)
-        app.tabBars.buttons["Weight"].tap()
+        app.selectAppTab("Weight")
         XCTAssertTrue(app.staticTexts["2 results"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["storage.continueLocal"].exists)
     }
@@ -63,7 +57,7 @@ final class RetainedHistoryRecoveryUITests: XCTestCase {
         copies.element(boundBy: 1).tap()
         XCTAssertTrue(app.buttons["cloud.history.banner"].waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["storage.continueLocal"].exists)
-        app.tabBars.buttons["Workouts"].tap()
+        app.selectAppTab("Workouts")
         XCTAssertTrue(app.staticTexts["Recovered original workout"].waitForExistence(timeout: 10), app.debugDescription)
     }
 

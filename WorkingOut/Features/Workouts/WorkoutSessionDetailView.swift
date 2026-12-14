@@ -339,7 +339,11 @@ struct WorkoutSessionDetailView: View {
             }
 
             GameCenterService.shared.reportStrengthForSession(
-                exerciseLogs: session.exerciseLogs,
+                exerciseLogs: session.exerciseLogs?.filter { log in
+                    let key = ExerciseCatalogMetadata.normalize(log.exerciseName ?? log.exerciseDefinition?.name ?? "")
+                    let equipment = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: key)
+                    return ExerciseCatalogMetadata.qualifiesForStrengthScore(log, equipmentOverride: equipment)
+                },
                 preferredWeightUnit: weightUnit
             )
             StreakService.refreshAndReport(using: modelContext)

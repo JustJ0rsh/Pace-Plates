@@ -6,7 +6,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchApp() -> XCUIApplication {
+    private func launchApp(largeText: Bool = false, fixture: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = [
             "UITEST_MODE": "1",
@@ -14,7 +14,11 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
             "UITEST_RESET_STATE": "1",
             "UITEST_START_TAB": "home"
         ]
+        app.launchEnvironment["UITEST_FIXTURE"] = fixture
         app.launchArguments = ["-ui_testing"]
+        if largeText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        }
         app.launch()
         return app
     }
@@ -32,6 +36,241 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(element.exists && element.isHittable, "Expected element to be visible: \(app.debugDescription)")
+    }
+
+    private func checkPickerAlignment(in app: XCUIApplication) {
+        let close = app.buttons["exercise_picker.close"]
+        let add = app.buttons["exercise_picker.add_custom"]
+        let row = app.buttons.containing(.staticText, identifier: "Bodyweight Squats").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let headerCenter = (close.frame.midX + add.frame.midX) / 2
+        XCTAssertEqual(headerCenter, app.frame.midX, accuracy: 2)
+        XCTAssertEqual(row.frame.midX, headerCenter, accuracy: 3)
+        XCTAssertGreaterThanOrEqual(row.frame.minY, app.buttons["exercise_picker.equipment.barbell"].frame.maxY)
+        XCTAssertTrue(row.isHittable)
+    }
+
+    private func startWorkoutAndOpenCatalog(_ app: XCUIApplication) {
+        let start = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        reveal(start, in: app)
+        start.tap()
+        openCatalog(app)
+    }
+
+    private func openCatalog(_ app: XCUIApplication) {
+        let add = app.buttons["workout.addExercise"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        reveal(add, in: app)
+        add.tap()
+        XCTAssertTrue(app.buttons["exercise_picker.close"].waitForExistence(timeout: 10))
+    }
+
+    private func checkBadges(_ row: XCUIElement, estimate: Int, maximum: String, unit: String) {
+        XCTAssertTrue(row.staticTexts["Estimated one-rep max \(estimate) \(unit)"].waitForExistence(timeout: 8))
+        XCTAssertTrue(row.staticTexts["Max weight \(maximum) \(unit)"].exists)
+    }
+
+    func testRapidExerciseChangesPreserveHistoryAndMetricBadges() {
+        let app = launchApp(fixture: "picker_history")
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let abductor = app.buttons.containing(.staticText, identifier: "Abductor").firstMatch
+        let adductor = app.buttons.containing(.staticText, identifier: "Adductor").firstMatch
+        checkBadges(abductor, estimate: 405, maximum: "320", unit: "pounds")
+        checkBadges(adductor, estimate: 424, maximum: "335", unit: "pounds")
+        app.buttons["exercise_picker.multi_select"].tap()
+        for row in [abductor, adductor, abductor, adductor, abductor, adductor, abductor] { row.tap() }
+        XCTAssertFalse(abductor.isSelected)
+        XCTAssertTrue(adductor.isSelected)
+        checkBadges(abductor, estimate: 405, maximum: "320", unit: "pounds")
+        checkBadges(adductor, estimate: 424, maximum: "335", unit: "pounds")
+        attachScreenshot("picker-alternating-pounds")
+        app.buttons["exercise_picker.close"].tap()
+        app.buttons["workout.finish"].tap()
+
+        let settings = app.buttons["home.settings.button"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let metric = app.segmentedControls.buttons["Metric"]
+        XCTAssertTrue(metric.waitForExistence(timeout: 8))
+        metric.tap()
+        XCTAssertTrue(metric.isSelected)
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
+        startWorkoutAndOpenCatalog(app)
+        for (row, weight, estimate) in [(abductor, 320.0, 184), (adductor, 335.0, 192)] {
+            let kg = Measurement(value: weight, unit: UnitMass.pounds).converted(to: .kilograms).value
+            let amount = kg.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+            checkBadges(row, estimate: estimate, maximum: amount, unit: "kilograms")
+            XCTAssertFalse(row.label.contains("pounds"))
+        }
+        attachScreenshot("picker-kilograms")
+    }
+
+    func testSameCountEditRefreshesReopenedPicker() {
+        let app = launchApp(fixture: "picker_history")
+        defer { app.terminate() }
+        let workouts = app.tabBars.buttons["Workouts"]
+        XCTAssertTrue(workouts.waitForExistence(timeout: 15))
+        workouts.tap()
+        let history = app.staticTexts["3 exercises • 3 sets"].firstMatch
+        reveal(history, in: app)
+        history.tap()
+        openCatalog(app)
+        let row = app.buttons.containing(.staticText, identifier: "Abductor").firstMatch
+        checkBadges(row, estimate: 405, maximum: "320", unit: "pounds")
+        app.buttons["exercise_picker.close"].tap()
+
+        XCTAssertTrue(app.buttons["workout.addExercise"].waitForExistence(timeout: 8))
+        let set = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "8 reps @ 320")).firstMatch
+        reveal(set, in: app)
+        set.tap()
+        let reps = app.textFields["Reps"]
+        XCTAssertTrue(reps.waitForExistence(timeout: 8))
+        XCTAssertEqual(reps.value as? String, "8")
+        reps.typeText(XCUIKeyboardKey.delete.rawValue + "6")
+        XCTAssertEqual(reps.value as? String, "6")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        let edited = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "6 reps @ 320")).firstMatch
+        XCTAssertTrue(edited.waitForExistence(timeout: 8))
+        XCTAssertFalse(set.exists)
+        openCatalog(app)
+        checkBadges(row, estimate: 384, maximum: "320", unit: "pounds")
+        XCTAssertFalse(row.label.contains("405 pounds"))
+        attachScreenshot("picker-same-count-edit")
+        app.buttons["exercise_picker.close"].tap()
+        app.buttons["workout.finish"].tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 8))
+    }
+
+    func testPickerAlignmentWithCustomExercisesAndHistory() {
+        let app = launchApp(fixture: "picker_history")
+        defer { app.terminate() }
+        let start = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        reveal(start, in: app)
+        start.tap()
+        let add = app.buttons["workout.addExercise"]
+        for attempt in 1...2 {
+            reveal(add, in: app)
+            add.tap()
+            let row = app.buttons.containing(.staticText, identifier: "Abductor").firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            attachScreenshot("picker-history-\(attempt)")
+            let badge = row.staticTexts["Estimated one-rep max 405 pounds"]
+            XCTAssertTrue(badge.waitForExistence(timeout: 5))
+            let hint = app.otherElements["exercise_picker.save_hint"]
+            XCTAssertTrue(hint.exists)
+            XCTAssertEqual(hint.frame.midX, app.frame.midX, accuracy: 3)
+            XCTAssertEqual(row.frame.minX, app.frame.minX + 16, accuracy: 2)
+            XCTAssertEqual(row.frame.maxX, app.frame.maxX - 16, accuracy: 2)
+            XCTAssertGreaterThanOrEqual(app.staticTexts["Legs"].firstMatch.frame.minX, row.frame.minX)
+            checkPickerAlignment(in: app)
+            app.buttons["exercise_picker.close"].tap()
+        }
+    }
+
+    func testPickerAlignmentAtLargeText() {
+        let app = launchApp(largeText: true)
+        defer { app.terminate() }
+        let start = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        reveal(start, in: app)
+        start.tap()
+        let add = app.buttons["workout.addExercise"]
+        reveal(add, in: app)
+        add.tap()
+        XCTAssertTrue(app.searchFields["exercise_picker.search"].waitForExistence(timeout: 10))
+        checkPickerAlignment(in: app)
+        attachScreenshot("picker-large-text")
+    }
+
+    func testLargeTextHistoryInMultiSelect() {
+        let app = launchApp(largeText: true, fixture: "picker_history")
+        defer { app.terminate() }
+        let start = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        reveal(start, in: app)
+        start.tap()
+        let add = app.buttons["workout.addExercise"]
+        reveal(add, in: app)
+        add.tap()
+        let multi = app.buttons["exercise_picker.multi_select"]
+        XCTAssertTrue(multi.waitForExistence(timeout: 10))
+        multi.tap()
+        let row = app.buttons.containing(.staticText, identifier: "Abductor").firstMatch
+        let maxWeight = row.staticTexts["Max weight 320 pounds"]
+        XCTAssertTrue(maxWeight.waitForExistence(timeout: 8))
+        row.swipeUp()
+        XCTAssertEqual(row.frame.midX, app.frame.midX, accuracy: 3)
+        for label in ["Estimated one-rep max 405 pounds", "Max weight 320 pounds"] {
+            let badge = row.staticTexts[label]
+            XCTAssertTrue(badge.exists)
+            XCTAssertGreaterThanOrEqual(badge.frame.minX, row.frame.minX)
+            XCTAssertLessThanOrEqual(badge.frame.maxX, row.frame.maxX)
+        }
+        attachScreenshot("picker-large-text-history")
+    }
+
+    func testDecimalWeightAndDistanceOnlyCardio() {
+        let app = launchApp()
+        defer { app.terminate() }
+        let start = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        reveal(start, in: app)
+        start.tap()
+        let add = app.buttons["workout.addExercise"]
+        func pick(_ name: String) {
+            reveal(add, in: app)
+            add.tap()
+            let search = app.searchFields["exercise_picker.search"]
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            search.tap()
+            search.typeText(name)
+            let result = app.buttons.containing(.staticText, identifier: name).firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            result.tap()
+            XCTAssertTrue(app.navigationBars["Edit Set"].waitForExistence(timeout: 10))
+        }
+        pick("Bench Press")
+        let weight = app.textFields["Weight"]
+        app.textFields["Reps"].typeText("8")
+        weight.tap()
+        weight.typeText("41,25")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        let amount = 41.25.formatted(.number.grouping(.never).precision(.fractionLength(1...3)))
+        let saved = app.buttons.containing(.staticText, identifier: "8 reps @ \(amount) lbs").firstMatch
+        reveal(saved, in: app)
+        saved.tap()
+        XCTAssertTrue(weight.waitForExistence(timeout: 5))
+        XCTAssertEqual(weight.value as? String, "41.25")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        reveal(add, in: app)
+        add.tap()
+        let search = app.searchFields["exercise_picker.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("Bench Press")
+        let bench = app.buttons.containing(.staticText, identifier: "Bench Press").firstMatch
+        XCTAssertTrue(bench.staticTexts["Max weight \(amount) pounds"].waitForExistence(timeout: 8))
+        bench.tap()
+        XCTAssertTrue(weight.waitForExistence(timeout: 5))
+        XCTAssertEqual(weight.placeholderValue, amount)
+        app.navigationBars["Edit Set"].buttons["Cancel"].tap()
+        pick("Running")
+        let distance = app.textFields["0.00"]
+        XCTAssertTrue(distance.waitForExistence(timeout: 5))
+        distance.tap()
+        distance.typeText("0")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Running"].exists)
+        pick("Running")
+        XCTAssertTrue(distance.waitForExistence(timeout: 5))
+        distance.tap()
+        distance.typeText("3.1")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "3.10 mi")).firstMatch.waitForExistence(timeout: 5))
     }
 
     func testTabNavigationPickerSearchCancelAndCleanNumericInputs() {
@@ -60,6 +299,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         // 3. Verify Liquid Glass Exercise Catalog Picker opens; test equipment chip + Saved tab.
         let searchField = app.searchFields["exercise_picker.search"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
+        checkPickerAlignment(in: app)
         attachScreenshot("01-picker-catalog")
 
         let barbellChip = app.buttons["exercise_picker.equipment.barbell"]
@@ -72,9 +312,14 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         savedTab.tap()
         catalogTab.tap()
 
-        // 4. Scroll down first, then search "Bench Press" to verify scroll resets and results aren't blank.
+        // Search can remove the scroll view entirely. Clearing it must return to the first group.
         app.swipeUp()
         app.swipeUp()
+        searchField.tap()
+        searchField.typeText("zzznotanexercise")
+        XCTAssertTrue(app.staticTexts["No Matching Exercises"].waitForExistence(timeout: 5))
+        app.buttons["exercise_picker.search.clear"].tap()
+        checkPickerAlignment(in: app)
         searchField.tap()
         searchField.typeText("Bench Press")
         let benchButton = app.buttons.containing(.staticText, identifier: "Bench Press").firstMatch
@@ -122,15 +367,24 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         reveal(recordedSet, in: app)
         XCTAssertTrue(recordedSet.exists, app.debugDescription)
 
-        // 8. Re-open picker to verify Est. 1RM badge renders for the logged Bench Press set.
+        // 8. Re-open picker to verify Est. 1RM and Max weight badges render for the logged Bench Press set.
         reveal(addExercise, in: app)
         addExercise.tap()
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         searchField.tap()
         searchField.typeText("Bench Press")
-        let est1RM = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Est. 1RM")).firstMatch
+        let est1RM = app.staticTexts["Estimated one-rep max 171 pounds"]
         XCTAssertTrue(est1RM.waitForExistence(timeout: 10), app.debugDescription)
+        let maxWeight = app.staticTexts["Max weight 135 pounds"]
+        XCTAssertTrue(maxWeight.waitForExistence(timeout: 5), app.debugDescription)
         attachScreenshot("06-picker-with-est-1rm")
+
+        // 9. Select Bench Press again and verify Edit Set shows the previous reps & weight as placeholders.
+        benchButton.tap()
+        XCTAssertTrue(repsField.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(repsField.placeholderValue, "8", app.debugDescription)
+        XCTAssertEqual(weightField.placeholderValue, "135", app.debugDescription)
+        app.navigationBars["Edit Set"].buttons["Cancel"].tap()
     }
 
     func testCustomExerciseCreationNeverDuplicatesBuiltInsAndDismissesCleanly() {
@@ -258,6 +512,8 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         addExercise.tap()
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(introText.waitForExistence(timeout: 2), "Intro banner must never reappear after X was pressed")
+        checkPickerAlignment(in: app)
+        attachScreenshot("picker-after-dismissal")
 
         // 2. Equipment filter chips + downward scroll stability.
         let barbellChip = app.buttons["exercise_picker.equipment.barbell"]
