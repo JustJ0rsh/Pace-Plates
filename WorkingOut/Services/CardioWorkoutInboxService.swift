@@ -11,6 +11,7 @@ enum CardioWorkoutInboxService {
     struct SyncResult {
         let inserted: Int
         let errorMessage: String?
+        var needsHealthPermission = false
 
         static let noChanges = SyncResult(inserted: 0, errorMessage: nil)
     }
@@ -19,6 +20,7 @@ enum CardioWorkoutInboxService {
         let inserted: Int
         let observedChanges: Int
         let errorMessage: String?
+        var needsHealthPermission = false
     }
 
     private struct WorkoutDetails {
@@ -147,7 +149,8 @@ enum CardioWorkoutInboxService {
             )
             totalInserted += page.inserted
             if let errorMessage = page.errorMessage {
-                return SyncResult(inserted: totalInserted, errorMessage: errorMessage)
+                return SyncResult(inserted: totalInserted, errorMessage: errorMessage,
+                                  needsHealthPermission: page.needsHealthPermission)
             }
             if page.observedChanges < max(pageLimit, 1) { break }
         }
@@ -170,10 +173,13 @@ enum CardioWorkoutInboxService {
         do {
             changes = try await dependencies.fetchChanges(limit)
         } catch {
+            let failure = error as NSError
             return PageResult(
                 inserted: 0,
                 observedChanges: 0,
-                errorMessage: error.localizedDescription
+                errorMessage: error.localizedDescription,
+                needsHealthPermission: failure.domain == HKErrorDomain &&
+                    failure.code == HKError.errorAuthorizationNotDetermined.rawValue
             )
         }
 

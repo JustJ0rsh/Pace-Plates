@@ -1429,7 +1429,7 @@ final class HealthKitManager: ObservableObject {
         }
         try await requestAuthorization()
         guard healthStore.authorizationStatus(for: type) == .sharingAuthorized else {
-            throw NSError(domain: "HealthKitManager", code: 2, userInfo: [NSLocalizedDescriptionKey: "Allow Pace & Plates to write Weight in the Health app under Sharing > Apps and Services."])
+            throw NSError(domain: "HealthKitManager", code: 2, userInfo: [NSLocalizedDescriptionKey: "In Settings, open Privacy & Security → Health → Pace & Plates and turn on Weight under Allow Pace & Plates to write."])
         }
         let healthUnit: HKUnit = UnitConverter.canonicalWeightUnit(unit) == "kg" ? .gramUnit(with: .kilo) : .pound()
         let sample = HKQuantitySample(type: type, quantity: HKQuantity(unit: healthUnit, doubleValue: weight), start: date, end: date)

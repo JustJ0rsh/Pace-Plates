@@ -176,8 +176,13 @@ final class CoachImportGuidanceUITests: XCTestCase {
         if !element.exists { _ = element.waitForExistence(timeout: 3) }
         for _ in 0..<12 {
             let window = app.windows.firstMatch.exists ? app.windows.firstMatch.frame : app.frame
-            let pinnedTop = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", ["coach.plan.activate", "coach.plan.save_draft", "coach.plan.next_step", "coach.import.review", "coach.prompt.copy"])).allElementsBoundByIndex
-                .filter { $0.frame.minY > window.midY && $0.frame.intersects(window) }.map { $0.frame.minY }.min() ?? window.maxY
+            let footerIDs = ["coach.plan.activate", "coach.plan.save_draft", "coach.plan.next_step", "coach.import.review", "coach.prompt.copy"]
+            let pinnedTop = footerIDs.compactMap { identifier -> CGFloat? in
+                let control = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+                guard control.exists else { return nil }
+                let frame = control.frame
+                return frame.minY > window.midY && frame.intersects(window) ? frame.minY : nil
+            }.min() ?? window.maxY
             let navigationBottom = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : window.minY
             // SwiftUI may report a switch as hittable while its thumb is covered by the footer.
             let switchVisible = !element.exists || element.elementType != .switch || (element.frame.midY > navigationBottom + 12 && element.frame.midY < pinnedTop - 12)

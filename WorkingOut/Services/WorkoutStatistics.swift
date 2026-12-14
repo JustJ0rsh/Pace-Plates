@@ -96,10 +96,12 @@ enum WorkoutStatistics {
         }
         if let reps = log.actualReps {
             guard reps >= 0 else { return nil }
-            if reps > 0 {
-                guard let weight = log.actualWeight, validWeight(weight, unit: log.weightUnit) else { return nil }
+            if reps > 0, let weight = log.actualWeight {
+                guard validWeight(weight, unit: log.weightUnit) else { return nil }
                 return .strength(reps: reps, weight: weight)
             }
+            // Load is optional in Coach. Recorded time is still activity when
+            // reps alone cannot establish lifting volume; never invent a load.
         }
         if let weight = log.actualWeight, !validWeight(weight, unit: log.weightUnit) { return nil }
         return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)

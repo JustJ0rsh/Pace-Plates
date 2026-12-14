@@ -180,6 +180,74 @@ import SQLite3
         try require(try digest() == before, "a refused other-device replacement changes no stored values")
         let unrevised = TrainingPlan(title: "Legacy", goal: "No revision", source: "manual", status: "draft", startDate: start)
         try require(try !repository().isFromAnotherDevice(unrevised), "a plan with no revision is not flagged")
+        // Reproduce a second device: only cloud-backed plan/occurrence records exist.
+        let cloud = fresh()
+        let restoredPlan = TrainingPlan(title: "Restored Coach plan", goal: "Preserve history", source: "coach_import", status: "paused", startDate: start)
+        restoredPlan.currentRevisionID = UUID()
+        let restored = PlannedSession(plan: restoredPlan, title: "Restored session", activityType: "recovery",
+            scheduledDate: start, weekIndex: 0, dayIndex: 0)
+        restored.revisionID = restoredPlan.currentRevisionID; restored.phaseID = "phase"
+        restored.prescriptionData = try JSONEncoder().encode(document("restored").sessionTemplates[0])
+        cloud.insert(restoredPlan); cloud.insert(restored); try cloud.save()
+        func recoveryIssue(_ row: PlannedSession) throws -> CoachExecutionRecoveryIssue? {
+            try CoachRepository.executionRecoveryIssue(for: row, context: fresh())
+        }
+        try require(try recoveryIssue(restored) == .planDetails, "cloud-only occurrence is visibly unavailable before Start")
+        before = try digest()
+        do { try repository().activate(planID: restoredPlan.id); throw Failure("cloud-only plan activated") }
+        catch CoachExecutionRecoveryIssue.planDetails { checks += 1 }
+        try require(try digest() == before, "rejected plan activation does not pause the other plan or mutate history")
+        restoredPlan.status = "active"; try cloud.save()
+        before = try digest()
+        do { _ = try repository().beginExecution(occurrenceID: restored.id); throw Failure("cloud-only occurrence started") }
+        catch CoachExecutionRecoveryIssue.planDetails { checks += 1 }
+        try require(try digest() == before, "missing revision rejection creates no replacement execution")
+        restored.status = "in_progress"; restored.executionID = UUID(); try cloud.save()
+        try require(try recoveryIssue(restored) == .execution, "cloud-restored recording does not advertise Resume")
+        before = try digest()
+        do { _ = try repository().beginExecution(occurrenceID: restored.id); throw Failure("missing recording resumed") }
+        catch CoachExecutionRecoveryIssue.execution { checks += 1 }
+        try require(try digest() == before, "missing execution preserves occurrence identity and status")
+        restored.executionID = nil; try cloud.save()
+        try require(try recoveryIssue(restored) == .execution, "in-progress row without any execution ID is also blocked")
+        before = try digest()
+        do { _ = try repository().beginExecution(occurrenceID: restored.id); throw Failure("orphan recording resumed") }
+        catch CoachExecutionRecoveryIssue.execution { checks += 1 }
+        try require(try digest() == before, "orphan recording is never silently restarted")
+        restored.status = "pending"; try cloud.save()
+        let localRevision = CoachPlanRevision(id: restored.revisionID!)
+        localRevision.planID = restoredPlan.id
+        var reviewedDocument = document("restored")
+        reviewedDocument.phases[0].advanceMode = .reviewRequired
+        localRevision.documentData = try JSONEncoder().encode(reviewedDocument)
+        cloud.insert(localRevision); try cloud.save()
+        try require(try recoveryIssue(restored) == .phaseReview, "restored revision without its required review is explained")
+        before = try digest()
+        do { _ = try repository().beginExecution(occurrenceID: restored.id); throw Failure("missing review bypassed") }
+        catch CoachExecutionRecoveryIssue.phaseReview { checks += 1 }
+        try require(try digest() == before, "missing phase review does not fabricate readiness")
+        let gate = CoachPhaseReview(); gate.planID = restoredPlan.id; gate.phaseID = "phase"; gate.revisionID = localRevision.id
+        cloud.insert(gate); try cloud.save()
+        try require(try recoveryIssue(restored) == nil, "restoring local review returns to the normal readiness flow")
+        before = try digest()
+        do { _ = try repository().beginExecution(occurrenceID: restored.id); throw Failure("unreviewed gate bypassed") }
+        catch CoachRepositoryError.invalidValue { checks += 1 }
+        try require(try digest() == before, "availability never bypasses the readiness acknowledgement")
+        gate.statusRaw = "ready"; try cloud.save()
+        let restoredExecution = try repository().beginExecution(occurrenceID: restored.id)
+        let restoredAgain = try repository().beginExecution(occurrenceID: restored.id)
+        try require(restoredExecution.id == restoredAgain.id, "recovered dependency graph starts once and resumes the same recording")
+        let latest = try fresh().fetch(FetchDescriptor<PlannedSession>()).first { $0.id == restored.id }!
+        try require(try recoveryIssue(latest) == nil, "restored execution removes the recovery warning")
+        // Missing newer plan data must not block an intact already-saved recording.
+        cloud.delete(localRevision); try cloud.save()
+        try require(try recoveryIssue(latest) == nil, "intact execution can resume from its saved prescription without plan revision")
+        try require(try repository().beginExecution(occurrenceID: restored.id).id == restoredExecution.id,
+                    "existing local execution is not replaced when revision is absent")
+        let finished = PlannedSession(title: "Historical completion", activityType: "strength", scheduledDate: start,
+            weekIndex: 0, dayIndex: 0, status: "completed")
+        finished.revisionID = UUID(); finished.executionID = UUID()
+        try require(try recoveryIssue(finished) == nil, "completed history remains viewable without requiring a new execution")
         print("Coach repository: \(checks) checks passed")
     }
     struct Failure: Error { let message: String; init(_ message: String) { self.message = message } }

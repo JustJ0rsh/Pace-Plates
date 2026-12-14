@@ -356,6 +356,10 @@ final class WorkingOutUITests: XCTestCase {
         let save = app.buttons["coach.set.save"]
         revealCoach(save, in: app); save.tap()
         XCTAssertTrue(set.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(set.waitForExistence(timeout: 10))
+        XCTAssertTrue(set.label.contains("2 reps"), "Returning to the active workout must preserve its recorded set")
         app.terminate()
         app.launchEnvironment["UITEST_RESET_STATE"] = "0"
         app.launch()

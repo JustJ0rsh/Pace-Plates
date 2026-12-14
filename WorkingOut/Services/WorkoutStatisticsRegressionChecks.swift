@@ -123,6 +123,58 @@ enum WorkoutStatisticsRegressionChecks {
         performed.actualWeight = nil
         try check(WorkoutStatistics.volume(for: planned, unit: "kg") == 0 && !WorkoutStatistics.hasActivity(planned),
                   "incomplete actuals never invent a performed load")
+        performed.actualDurationSeconds = 45
+        try check(WorkoutStatistics.hasActivity(planned)
+                    && WorkoutStatistics.confirmedLogs(in: planned).map(\.id) == [performed.id],
+                  "completed Coach reps plus time remain activity when optional load is blank")
+        try check(WorkoutStatistics.volume(for: planned, unit: "kg") == 0
+                    && WorkoutStatistics.volume(for: planned, unit: "lbs") == 0,
+                  "timed Coach reps without load never invent lifting volume")
+        try check(performed.actualWeight == nil && performed.actualReps == 6 && performed.actualDurationSeconds == 45,
+                  "timed projection never fills or changes optional actual measurements")
+        performed.isCompleted = false
+        try check(!WorkoutStatistics.hasActivity(planned), "unchecked timed prescriptions remain excluded")
+        performed.isCompleted = true
+        for duration in [0.0, -1, Double.nan, Double.infinity] {
+            performed.actualDurationSeconds = duration
+            try check(!WorkoutStatistics.hasActivity(planned), "blank load plus invalid duration is not activity")
+        }
+        performed.actualDurationSeconds = 45
+        for weight in [-1.0, Double.nan, Double.infinity] {
+            performed.actualWeight = weight
+            try check(!WorkoutStatistics.hasActivity(planned), "invalid entered loads remain rejected even with time")
+        }
+        performed.actualWeight = 20
+        try check(WorkoutStatistics.volume(for: planned, unit: "kg") == 120,
+                  "complete reps and load retain strength volume when duration is present")
+        performed.actualWeight = nil; performed.actualDurationSeconds = nil
+
+        // A separate store prevents other fixture activity from masking streak failures.
+        let streakConfig = ModelConfiguration("TimedStreakFixture", schema: schema,
+            url: directory.appendingPathComponent("timed-streak.store"), cloudKitDatabase: .none)
+        let streakContainer = try ModelContainer(for: schema, configurations: [streakConfig])
+        let streakContext = ModelContext(streakContainer)
+        streakContext.autosaveEnabled = false
+        let timedWorkout = WorkoutSession(date: Date(), title: "Timed Coach fixture", executionStatus: .completed)
+        timedWorkout.coachExecutionID = UUID()
+        let timedSet = ExerciseLog(reps: 6, weight: 0, weightUnit: "kg", isCompleted: true)
+        timedSet.actualReps = 6; timedSet.actualDurationSeconds = 45
+        timedSet.workoutSession = timedWorkout
+        streakContext.insert(timedWorkout); streakContext.insert(timedSet)
+        try streakContext.save()
+        try check(StreakService.dailyStreak(using: streakContext) == 1,
+                  "a timed Coach workout without load contributes to the daily streak")
+        try check(StreakService.weeklyStreak(using: streakContext) == 1,
+                  "a timed Coach workout without load contributes to the weekly streak")
+        let reopenedStreak = try ModelContainer(for: schema, configurations: [streakConfig])
+        let persistedContext = ModelContext(reopenedStreak)
+        try check(StreakService.dailyStreak(using: persistedContext) == 1
+                    && StreakService.weeklyStreak(using: persistedContext) == 1,
+                  "timed Coach streak evidence survives reopening the store")
+        timedSet.isCompleted = false; try streakContext.save()
+        try check(StreakService.dailyStreak(using: streakContext) == 0
+                    && StreakService.weeklyStreak(using: streakContext) == 0,
+                  "unchecking the only timed set removes its streak evidence")
         let repeated = session("Repeat workout targets")
         repeated.completionProvenance = "planned_workout"
         _ = log(repeated, reps: first.reps, weight: first.weight)

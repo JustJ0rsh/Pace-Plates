@@ -80,7 +80,9 @@ enum CloudHistoryMissingRecordRepair {
                 return "The iCloud check failed before recovery could finish. History on this phone was kept."
             }
             switch errorCode {
-            case CKError.permissionFailure.rawValue, CKError.notAuthenticated.rawValue,
+            case CKError.notAuthenticated.rawValue, CKError.accountTemporarilyUnavailable.rawValue:
+                return "iCloud could not verify your Apple Account. Check your account in Settings, then reopen Pace & Plates. Your history on this phone was kept."
+            case CKError.permissionFailure.rawValue,
                  CKError.missingEntitlement.rawValue, CKError.managedAccountRestricted.rawValue:
                 return "iCloud is signed in, but Pace & Plates cannot use it yet. Open Settings, tap your Apple Account, then iCloud, and turn on Pace & Plates."
             case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue,
@@ -94,7 +96,8 @@ enum CloudHistoryMissingRecordRepair {
 
         var accountIsUnavailable: Bool {
             ["accountUnavailable", "accountChanged"].contains(pendingReason ?? "")
-                || (errorDomain == CKErrorDomain && errorCode == CKError.notAuthenticated.rawValue)
+                || (errorDomain == CKErrorDomain &&
+                    (errorCode == CKError.notAuthenticated.rawValue || errorCode == CKError.accountTemporarilyUnavailable.rawValue))
         }
     }
 

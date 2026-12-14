@@ -6,9 +6,13 @@ extension CoachLocalOwnership {
     /// SQLite file in .<store stem>_SUPPORT. SQLite backup cannot copy these.
     /// The destination is unselected and disposable until this copy verifies.
     static func copyAuxiliaryFiles(from source: URL, to destination: URL) throws {
-        let manager = FileManager.default
         let sourceSupport = source.deletingLastPathComponent().appendingPathComponent(".\(source.deletingPathExtension().lastPathComponent)_SUPPORT", isDirectory: true)
         let destinationSupport = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.deletingPathExtension().lastPathComponent)_SUPPORT", isDirectory: true)
+        try copyVerifiedDirectory(from: sourceSupport, to: destinationSupport)
+    }
+
+    static func copyVerifiedDirectory(from sourceSupport: URL, to destinationSupport: URL) throws {
+        let manager = FileManager.default
         guard manager.fileExists(atPath: sourceSupport.path) else { return }
         let sourceValues = try sourceSupport.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard sourceValues.isDirectory == true, sourceValues.isSymbolicLink != true,
@@ -16,9 +20,13 @@ extension CoachLocalOwnership {
             throw OwnershipError.unavailable("The source data assets could not be copied safely. The original store has been retained.")
         }
         try prepareDirectory(destinationSupport)
+        var traversalError: Error?
         guard let enumerator = manager.enumerator(at: sourceSupport,
                                                   includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-                                                  options: []) else {
+                                                  options: [], errorHandler: { _, error in
+                                                      traversalError = error
+                                                      return false
+                                                  }) else {
             throw OwnershipError.unavailable("The original store's external data assets could not be read.")
         }
         let sourcePrefix = sourceSupport.resolvingSymlinksInPath().standardizedFileURL.path + "/"
@@ -44,6 +52,7 @@ extension CoachLocalOwnership {
                 throw OwnershipError.unavailable("An external data asset changed during migration. Retry after current activity has finished.")
             }
         }
+        if let traversalError { throw traversalError }
     }
 
     private static func auxiliaryDigest(_ url: URL) throws -> Data {

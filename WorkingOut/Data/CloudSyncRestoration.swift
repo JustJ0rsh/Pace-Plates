@@ -80,6 +80,9 @@ enum CloudSyncRestoration {
         var journal: Journal
         switch classifyJournal(at: journalURL) {
         case .untrusted(let decoded):
+            if manager.fileExists(atPath: ownershipRoot.appendingPathComponent("selection.json").path) {
+                throw failure("The saved histories need review because the recovery journal is unreadable.")
+            }
             // Reopening retries this same check, so it cannot clear the screen.
             // Open the history file already on this phone and leave the journal as it is.
             guard readableStore(legacyURL) else {
@@ -323,7 +326,7 @@ enum CloudSyncRestoration {
 
     /// Schema creation/reduction must finish with an explicitly detached store
     /// before its metadata is changed or its files are moved into place.
-    private static func prepareClosedLocalStore(at url: URL, modelTypes: [any PersistentModel.Type]) throws {
+    static func prepareClosedLocalStore(at url: URL, modelTypes: [any PersistentModel.Type]) throws {
         guard let model = NSManagedObjectModel.makeManagedObjectModel(for: modelTypes) else {
             throw failure("The local recovery model could not be prepared.")
         }

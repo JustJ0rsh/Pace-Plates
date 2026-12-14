@@ -18,7 +18,8 @@ struct CoachRegressionChecksView: View {
                     let cloudRestoreCount = try await CloudHistoryRestoreWorkflowRegressionChecks.run()
                     let profileCount = try UserProfileUnitRegressionChecks.run()
                     let continuationCount = try await LocalHistoryContinuationRegressionChecks.run()
-                    result = "Coach checks passed: \(storageCount + executionCount + persistenceCount + scheduleCount + calendarCount + cloudStatusCount + cloudRestoreCount + profileCount + continuationCount)"
+                    let retainedCount = try await RetainedHistoryRecoveryRegressionChecks.run()
+                    result = "Coach checks passed: \(storageCount + executionCount + persistenceCount + scheduleCount + calendarCount + cloudStatusCount + cloudRestoreCount + profileCount + continuationCount + retainedCount)"
                 } catch { result = "Coach checks failed: \(error.localizedDescription)" }
             }
     }

@@ -42,7 +42,7 @@ enum CoachHistoryArchive {
         }
     }
 
-    static func export(_ snapshot: BackupFile, includePhotos: Bool) throws -> URL {
+    static func export(_ snapshot: BackupFile, includePhotos: Bool, photoDirectory: URL = CoachPhotoStore.directory) throws -> URL {
         let file = try BackupPhysicalGraph.upgradingLegacy(snapshot)
         try file.validateForRestore()
         let archiveMagic = file.formatVersion == 6 ? physicalMagic : magic
@@ -63,7 +63,7 @@ enum CoachHistoryArchive {
         var entries: [Entry] = []
         var total = Int64(records.count)
         for photo in photos {
-            let url = try CoachPhotoStore.assetURL(for: photo.assetKey)
+            let url = try CoachPhotoStore.assetURL(for: photo.assetKey, in: photoDirectory)
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, let count = values.fileSize,
                   count == photo.byteCount, count <= maxAsset else { throw ArchiveError.missingAsset(photo.assetKey) }
@@ -88,7 +88,7 @@ enum CoachHistoryArchive {
             try output.write(contentsOf: manifestData); try output.write(contentsOf: records)
             for entry in entries {
                 let key = String(entry.path.dropFirst("photos/".count))
-                try stream(from: CoachPhotoStore.assetURL(for: key), to: output, expectedBytes: entry.bytes, expectedDigest: entry.digest)
+                try stream(from: CoachPhotoStore.assetURL(for: key, in: photoDirectory), to: output, expectedBytes: entry.bytes, expectedDigest: entry.digest)
             }
             try output.synchronize(); try output.close(); try CoachPersistence.protect(url)
             return url

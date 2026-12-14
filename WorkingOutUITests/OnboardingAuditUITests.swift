@@ -53,21 +53,12 @@ final class OnboardingAuditUITests: XCTestCase {
         reveal(recorded, in: app)
         XCTAssertTrue(recorded.exists, app.debugDescription)
         let complete = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Set 1 complete")).firstMatch
-        XCTAssertTrue(complete.exists, "Expected a way to mark the manually entered set performed. \(app.debugDescription)")
-        let accessibility = XCTAttachment(string: complete.debugDescription)
-        accessibility.name = "Manual completion accessibility"
-        accessibility.lifetime = .keepAlways
-        self.add(accessibility)
-        XCTAssertEqual(complete.value as? String, "Off")
-        complete.tap()
-        XCTAssertEqual(complete.value as? String, "On")
-        attach("Manual set explicitly completed")
+        XCTAssertFalse(complete.exists, "Manual workout sets count when entered")
         let finish = app.buttons["workout.finish"]
-        XCTAssertTrue(finish.exists, app.debugDescription); finish.tap()
-        XCTAssertTrue(app.staticTexts["Completed"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.buttons["Save Partial"].exists)
-        attach("First manual workout completed")
-        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(finish.isHittable, app.debugDescription)
+        finish.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "Finish must save and return to Home")
+        attach("First manual workout saved")
         app.terminate()
         app.launchEnvironment["UITEST_RESET_STATE"] = "0"
         app.launchEnvironment.removeValue(forKey: "UITEST_SHOW_ONBOARDING")
@@ -78,7 +69,7 @@ final class OnboardingAuditUITests: XCTestCase {
         session.tap()
         reveal(recorded, in: app)
         XCTAssertTrue(recorded.exists, app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Completed"].exists, app.debugDescription)
+        XCTAssertFalse(complete.exists, "Reopening a manual workout must preserve its original type")
         attach("First manual history survives relaunch")
     }
     func testOptionalProfileCanRemainBlankAfterFocusChoice() {

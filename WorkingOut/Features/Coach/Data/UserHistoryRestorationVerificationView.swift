@@ -91,7 +91,7 @@ private enum UserHistoryRestorationVerification {
             receipt.beforeCounts = try autoreleasepool {
                 let schema = PersistenceController.coachSchema
                 let source = try ModelContainer(for: schema, configurations: [
-                    ModelConfiguration(CoachPersistence.configurationName, schema: schema,
+                    ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema,
                                        url: selectedURL, cloudKitDatabase: .none)
                 ])
                 return try counts(in: source.mainContext)

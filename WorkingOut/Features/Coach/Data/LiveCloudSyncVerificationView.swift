@@ -397,7 +397,7 @@ private final class LiveCloudSyncVerificationRunner {
         try autoreleasepool {
             let schema = PersistenceController.coachSchema
             let local = try ModelContainer(for: schema, configurations: [
-                ModelConfiguration(CoachPersistence.configurationName, schema: schema, url: selected, cloudKitDatabase: .none)
+                ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema, url: selected, cloudKitDatabase: .none)
             ])
             let context = local.mainContext
             let definitions = try context.fetch(FetchDescriptor<ExerciseDefinition>()).filter { $0.name.hasPrefix(prefix) }

@@ -135,7 +135,7 @@ enum CloudSyncRestorationRegressionChecks {
             let expectedDigest: String = try autoreleasepool {
                 let schema = PersistenceController.coachSchema
                 let local = try ModelContainer(for: schema, configurations: [
-                    ModelConfiguration(CoachPersistence.configurationName, schema: schema, url: selected, cloudKitDatabase: .none)
+                    ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema, url: selected, cloudKitDatabase: .none)
                 ])
                 let context = local.mainContext
                 let workout = try context.fetch(FetchDescriptor<WorkoutSession>()).first!
@@ -287,7 +287,7 @@ enum CloudSyncRestorationRegressionChecks {
             try autoreleasepool {
                 let schema = PersistenceController.coachSchema
                 let local = try ModelContainer(for: schema, configurations: [
-                    ModelConfiguration(CoachPersistence.configurationName, schema: schema, url: selected, cloudKitDatabase: .none)
+                    ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema, url: selected, cloudKitDatabase: .none)
                 ])
                 let localWeight = try local.mainContext.fetch(FetchDescriptor<WeightEntry>()).first
                 localWeight?.weight = 81
@@ -357,7 +357,7 @@ enum CloudSyncRestorationRegressionChecks {
             try autoreleasepool {
                 let schema = PersistenceController.coachSchema
                 let local = try ModelContainer(for: schema, configurations: [
-                    ModelConfiguration(CoachPersistence.configurationName, schema: schema, url: selected, cloudKitDatabase: .none)
+                    ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema, url: selected, cloudKitDatabase: .none)
                 ])
                 let weight = try local.mainContext.fetch(FetchDescriptor<WeightEntry>()).first
                 weight?.weight = 82
@@ -419,7 +419,7 @@ enum CloudSyncRestorationRegressionChecks {
         try CoachLocalOwnership.copyAuxiliaryFiles(from: replayBaseline, to: replayLocal)
         try autoreleasepool {
             let local = try ModelContainer(for: PersistenceController.coachSchema, configurations: [
-                ModelConfiguration(CoachPersistence.configurationName, schema: PersistenceController.coachSchema,
+                ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: PersistenceController.coachSchema,
                                    url: replayLocal, cloudKitDatabase: .none)
             ])
             for row in try local.mainContext.fetch(FetchDescriptor<ExerciseDefinition>()) {

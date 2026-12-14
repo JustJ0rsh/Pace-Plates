@@ -9,7 +9,10 @@ enum CloudHistoryEventAdapter {
         var inspected = 0
         while let next = pending.popLast(), inspected < 16 {
             inspected += 1
-            if next.domain == CKErrorDomain, next.code == CKError.notAuthenticated.rawValue { return .accountUnavailable }
+            if next.domain == CKErrorDomain,
+               next.code == CKError.notAuthenticated.rawValue || next.code == CKError.accountTemporarilyUnavailable.rawValue {
+                return .accountUnavailable
+            }
             // Core Data can wrap CloudKit errors. Keep only a safe category;
             // descriptions and userInfo may contain private record contents.
             if let underlying = next.userInfo[NSUnderlyingErrorKey] as? NSError { pending.append(underlying) }

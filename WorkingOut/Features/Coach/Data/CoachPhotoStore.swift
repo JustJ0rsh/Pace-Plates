@@ -26,9 +26,9 @@ enum CoachPhotoStore {
     static var directory: URL { CoachPersistence.directory.appendingPathComponent("Photos", isDirectory: true) }
     static var stagingDirectory: URL { CoachPersistence.directory.appendingPathComponent("PhotoStaging", isDirectory: true) }
 
-    static func assetURL(for key: String) throws -> URL {
+    static func assetURL(for key: String, in photoDirectory: URL = directory) throws -> URL {
         guard isSafeAssetKey(key) else { throw CoachRepositoryError.invalidValue("photo asset name") }
-        return directory.appendingPathComponent(key)
+        return photoDirectory.appendingPathComponent(key)
     }
 
     static func isSafeAssetKey(_ key: String) -> Bool {

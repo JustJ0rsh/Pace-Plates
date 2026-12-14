@@ -5,12 +5,18 @@ struct CloudHistoryStatusBanner: View {
     let controller: PersistenceController
     @State private var showingDetails = false
 
+    private var title: String {
+        if controller.isUsingRecoveredHistory { return "Recovered history" }
+        if controller.isUsingContinuedHistory { return "Using new local history" }
+        return controller.cloudHistoryStatus.title
+    }
+
     var body: some View {
         Button { showingDetails = true } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "icloud")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(controller.isUsingContinuedHistory ? "Using new local history" : controller.cloudHistoryStatus.title).font(.subheadline.bold())
+                    Text(title).font(.subheadline.bold())
                     Text("View history status").font(.caption)
                 }
                 Spacer(minLength: 0)
@@ -33,7 +39,7 @@ struct CloudHistoryStatusSettingsSection: View {
 
     var body: some View {
         if controller.cloudHistoryStatus.isEnabled {
-            Section(controller.isUsingContinuedHistory ? "Local History" : "iCloud History") {
+            Section(controller.isUsingContinuedHistory || controller.isUsingRecoveredHistory ? "Local History" : "iCloud History") {
                 NavigationLink {
                     CloudHistoryStatusDetailView(controller: controller)
                 } label: {
@@ -55,6 +61,7 @@ struct CloudHistoryStatusDetailView: View {
     @Environment(\.openURL) private var openURL
     @State private var confirmingRestore = false
     @State private var actionError: String?
+    @State private var showingRetainedCopies = false
 
     var body: some View {
         Form {
@@ -62,7 +69,7 @@ struct CloudHistoryStatusDetailView: View {
                 Text(controller.cloudHistoryStatus.title).font(.headline)
                     .accessibilityIdentifier("cloud.history.title")
                 Text(controller.cloudHistoryStatus.message)
-                if !controller.isUsingContinuedHistory {
+                if !controller.isUsingContinuedHistory && !controller.isUsingRecoveredHistory {
                     switch controller.cloudHistoryStatus.account {
                     case .available: Text("Your iCloud account is available.")
                     case .unavailable: Text("Your iCloud account is currently unavailable.")
@@ -70,12 +77,22 @@ struct CloudHistoryStatusDetailView: View {
                     }
                 }
             }
+            if controller.isUsingRecoveredHistory || controller.isUsingContinuedHistory {
+                Section("Saved copies") {
+                    Button("Review Other Saved History") {
+                        controller.loadRetainedHistoryCandidates()
+                        showingRetainedCopies = true
+                    }
+                    .accessibilityIdentifier("storage.reviewOtherCopies")
+                    Text("You can review retained copies and add missing records to this history. Current entries will be kept. Older copies may include records you previously deleted.")
+                }
+            }
             if controller.isUsingContinuedHistory {
                 Section("Keep both histories") {
                     Text("New workouts, runs, and check-ins are saved in this local history. The earlier history files have not been replaced.")
                     Text("Use Settings → Backup & Data → Export Data to keep a copy of new entries before recovering or combining older records. Reopening the app keeps this same local history.")
                 }
-            } else {
+            } else if !controller.isUsingRecoveredHistory {
                 Section("Check iCloud") {
                     Button(controller.isCheckingCloudAccount ? "Checking Account…" : "Check iCloud Account") {
                         Task { await controller.checkCloudAccountStatus() }
@@ -95,7 +112,10 @@ struct CloudHistoryStatusDetailView: View {
                 }
             }
         }
-        .navigationTitle(controller.isUsingContinuedHistory ? "Local History" : "iCloud History")
+        .sheet(isPresented: $showingRetainedCopies) {
+            RetainedHistoryReviewView(controller: controller)
+        }
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("cloud.history.details")
         .toolbar {
@@ -116,6 +136,12 @@ struct CloudHistoryStatusDetailView: View {
         .alert("Recovery Request Not Saved", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("OK", role: .cancel) { actionError = nil }
         } message: { Text(actionError ?? "") }
+    }
+
+    private var navigationTitle: String {
+        if controller.isUsingRecoveredHistory { return "Recovered History" }
+        if controller.isUsingContinuedHistory { return "Local History" }
+        return "iCloud History"
     }
 
     @ViewBuilder private var restoreSection: some View {

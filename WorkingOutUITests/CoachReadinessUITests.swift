@@ -12,6 +12,32 @@ final class CoachReadinessUITests: XCTestCase {
         super.record(issue)
     }
 
+    func testRestoredPlanAndRecordingShowRecoveryWithoutStartOrResumeActions() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["UITEST_MODE": "1", "UITEST_RESET_STATE": "1",
+                                 "UITEST_START_TAB": "ai", "UITEST_FIXTURE": "coach_missing_local_details"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+
+        let saved = app.buttons["coach.plan.saved"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.label.contains("Review Saved Plan"))
+        tap(saved, in: app)
+        XCTAssertTrue(app.navigationBars["Your Plan"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["coach.plan.start"].exists)
+        for (title, reason) in [("Scheduled mobility", "plan"), ("Saved mobility", "recording")] {
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND identifier BEGINSWITH %@", title, "coach.today.session.")).firstMatch
+            tap(row, in: app)
+            let explanation = app.staticTexts["coach.session.recovery_required"]
+            XCTAssertTrue(explanation.waitForExistence(timeout: 5))
+            XCTAssertTrue(explanation.label.contains(reason))
+            XCTAssertFalse(app.buttons["coach.session.start"].exists)
+            XCTAssertFalse(app.buttons["coach.session.skip"].exists)
+            back(from: "Session", in: app)
+        }
+    }
+
     func testSavedDraftRequiresExplicitStartAndPhaseReviewBeforeCheckOff() {
         let app = XCUIApplication()
         app.launchEnvironment["UITEST_MODE"] = "1"

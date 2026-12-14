@@ -150,13 +150,19 @@ struct CoachTodayView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(savedPlan.status == "draft" ? "Your plan is saved" : "Your plan is paused").font(.title2.bold())
                     Text(savedPlan.title).font(.headline)
-                    Text("Start your plan to see today’s workouts and runs here. You can also find them in the Workouts and Runs tabs.")
+                    let hasLocalRevision = !planFromAnotherDevice
+                    Text(hasLocalRevision
+                         ? "Start your plan to see today’s workouts and runs here. You can also find them in the Workouts and Runs tabs."
+                         : "This plan’s Coach details are not available on this device. Open the plan for recovery options.")
                         .foregroundStyle(.secondary)
                     NavigationLink { CoachProgramDetailView(plan: savedPlan) } label: {
-                        Label(savedPlan.status == "draft" ? "Review and Start Plan" : "Review and Resume Plan", systemImage: "play.fill")
+                        Label(hasLocalRevision ? (savedPlan.status == "draft" ? "Review and Start Plan" : "Review and Resume Plan") : "Review Saved Plan", systemImage: hasLocalRevision ? "play.fill" : "info.circle")
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("coach.plan.saved")
+                    .task(id: "\(savedPlan.currentRevisionID?.uuidString ?? "")-\(appearances)") {
+                        planFromAnotherDevice = (try? CoachRepository(context: modelContext).isFromAnotherDevice(savedPlan)) == true
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
@@ -203,9 +209,55 @@ struct CoachTodayView: View {
     }
 }
 
+enum CoachSessionAvailability: Equatable {
+    case checking, available, unavailable(CoachExecutionRecoveryIssue)
+}
+
+/// Resolve the dependency graph when a visible row changes or a backup restores
+/// local records. Running the fetch outside view construction avoids recursive
+/// SwiftUI updates when a session opens its parent plan.
+struct CoachSessionAvailabilityCheck: ViewModifier {
+    let session: PlannedSession
+    @Binding var availability: CoachSessionAvailability
+    @Environment(\.modelContext) private var context
+
+    private struct Key: Hashable {
+        let sessionID: UUID
+        let planID: UUID?
+        let revisionID: UUID?
+        let executionID: UUID?
+        let phaseID: String?
+        let status: String
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Key(sessionID: session.id, planID: session.plan?.id, revisionID: session.revisionID,
+                          executionID: session.executionID, phaseID: session.phaseID, status: session.status)) {
+                refresh()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in
+                refresh()
+            }
+    }
+
+    private func refresh() {
+        let result: CoachSessionAvailability
+        do {
+            result = try CoachRepository.executionRecoveryIssue(for: session, context: context)
+                .map(CoachSessionAvailability.unavailable) ?? .available
+        } catch {
+            result = .unavailable(.planDetails)
+        }
+        if availability != result { availability = result }
+    }
+}
+
 struct CoachSessionRow: View {
+    @State private var availability = CoachSessionAvailability.checking
     let session: PlannedSession
     var showDate = false
+
     var body: some View {
         NavigationLink { CoachSessionDetailView(session: session) } label: {
             HStack(spacing: 12) {
@@ -231,11 +283,13 @@ struct CoachSessionRow: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("coach.today.session.\(session.id.uuidString)")
+        .modifier(CoachSessionAvailabilityCheck(session: session, availability: $availability))
     }
     private var status: String {
+        if case .unavailable = availability { return "Coach details unavailable" }
         switch session.status {
         case "pending": return "Planned"
-        case "in_progress": return "In progress · Resume"
+        case "in_progress": return availability == .available ? "In progress · Resume" : "In progress"
         case "completed": return "Done"
         case "partial": return "Partly completed"
         default: return session.status.replacingOccurrences(of: "_", with: " ").capitalized
