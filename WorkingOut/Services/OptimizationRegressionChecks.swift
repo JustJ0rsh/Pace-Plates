@@ -84,6 +84,7 @@ struct OptimizationRegressionChecksView: View {
         let after = try context.fetchCount(FetchDescriptor<ExerciseDefinition>())
         try require(!context.hasChanges && after == definitions, "unchanged launch maintenance")
         try checkWeightWindowsAndBackupOrder(context: context)
+        try checkPendingWorkoutCount(context: context)
         try checkCardioSuggestions(context: context)
     }
 
@@ -110,6 +111,35 @@ struct OptimizationRegressionChecksView: View {
         let keys = entries.map { String(describing: $0.persistentModelID) }
         try require(ordered.map { String(describing: $0.persistentModelID) } == keys.sorted(),
                     "backup keeps the physical order of rows sharing an app UUID")
+    }
+
+    private func checkPendingWorkoutCount(context: ModelContext) throws {
+        let start = Date()
+        let restoredID = UUID()
+        func row(syncID: String, version: Int) -> HealthWorkoutInboxItem {
+            let item = HealthWorkoutInboxItem(id: restoredID, healthWorkoutUUID: UUID().uuidString,
+                startDate: start, endDate: start.addingTimeInterval(1800),
+                activityType: "traditionalStrengthTraining", duration: 1800, sourceName: "Oura",
+                sourceBundleIdentifier: "com.ouraring.oura", healthSyncIdentifier: syncID, healthSyncVersion: version)
+            context.insert(item)
+            return item
+        }
+        let earlier = row(syncID: "first", version: 1)
+        let replacement = row(syncID: "first", version: 2)
+        let distinct = row(syncID: "second", version: 1)
+        try context.save()
+        let count = WearableWorkoutInboxService.pendingBadgeCount(for: [earlier, replacement, distinct])
+        try require(count == 2, "badge counts a replacement once and preserves a separate sync ID")
+        replacement.startDate = start.addingTimeInterval(86_400)
+        replacement.endDate = replacement.startDate.addingTimeInterval(1800)
+        try context.save()
+        try require(WearableWorkoutInboxService.pendingBadgeCount(for: [replacement, earlier]) == 1,
+                    "a corrected time keeps its stable Health identity")
+        try require(WearableWorkoutInboxService.pendingBadgeCount(for: [replacement, distinct]) == 2,
+                    "independent workouts retain separate badges")
+        let stored = try context.fetchCount(FetchDescriptor<HealthWorkoutInboxItem>())
+        try require(stored == 3 && !context.hasChanges && earlier.healthSyncVersion == 1 &&
+                    replacement.alternateHealthWorkoutUUIDsRaw.isEmpty, "badge preview leaves physical rows untouched")
     }
 
     private func checkCardioSuggestions(context: ModelContext) throws {

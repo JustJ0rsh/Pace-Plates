@@ -742,6 +742,15 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(weight.staticTexts["Weight Entry"].waitForExistence(timeout: 5))
     }
 
+    func testLateWearableDuplicatesRefreshPendingCount() {
+        // Launch maintenance inserts these rows after Workouts first appears.
+        let app = launchApp(startTab: "workouts", fixture: "wearable_inbox_duplicates")
+        defer { app.terminate() }
+        checkWearableBadgeAndOpenInbox(in: app, expectedPendingCount: 1)
+        XCTAssertEqual(wearableInboxItems(in: app).count, 1)
+        XCTAssertTrue(app.staticTexts["132 bpm"].waitForExistence(timeout: 5))
+    }
+
     func testWearableInboxConsolidatesOuraDuplicatesAndKeepsHeartRate() {
         let app = openRepairedWearableInbox(
             fixture: "wearable_inbox_duplicates",
@@ -1287,6 +1296,11 @@ final class WorkingOutUITests: XCTestCase {
         app.launchEnvironment.removeValue(forKey: "UITEST_FIXTURE")
         app.launchEnvironment["UITEST_START_TAB"] = "workouts"
         app.launch()
+        checkWearableBadgeAndOpenInbox(in: app, expectedPendingCount: expectedPendingCount)
+        return app
+    }
+
+    private func checkWearableBadgeAndOpenInbox(in app: XCUIApplication, expectedPendingCount: Int) {
         waitForAnchor("workouts.ready", in: app)
 
         let inbox = app.buttons["workouts.wearableInbox"]
@@ -1294,7 +1308,7 @@ final class WorkingOutUITests: XCTestCase {
         let pendingCount = XCTNSPredicateExpectation(
             predicate: NSPredicate(
                 format: "label CONTAINS %@",
-                "\(expectedPendingCount) pending"
+                "Workout Inbox, \(expectedPendingCount) pending"
             ),
             object: inbox
         )
@@ -1307,7 +1321,6 @@ final class WorkingOutUITests: XCTestCase {
         inbox.tap()
         XCTAssertTrue(app.navigationBars["Workout Inbox"].waitForExistence(timeout: 5))
         waitForElement(wearableInboxItems(in: app).firstMatch)
-        return app
     }
 
     private func wearableInboxItems(in app: XCUIApplication) -> XCUIElementQuery {
