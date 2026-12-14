@@ -4,6 +4,7 @@ import SwiftData
 /// Coach's additional models stay local while the legacy history uses iCloud.
 enum CoachPersistence {
     static let configurationName = "CoachLocal"
+    static let recoveredConfigurationName = "RecoveredLocalHistory"
 
     static var modelTypes: [any PersistentModel.Type] {
         [CoachPlanRevision.self, CoachSessionExecution.self, CoachProgressionSuggestion.self,
@@ -13,7 +14,11 @@ enum CoachPersistence {
     }
 
     static var directory: URL {
-        if let continued = LocalHistoryContinuation.activeDirectory {
+        directory(for: LocalHistoryContinuation.activeDirectory)
+    }
+
+    static func directory(for continued: URL?) -> URL {
+        if let continued {
             return continued.appendingPathComponent("CoachLocal", isDirectory: true)
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -42,7 +47,7 @@ enum CoachPersistence {
             return coachNames.isSubset(of: Set(context.container.schema.entities.map(\.name)))
         }
         return configurations.contains { configuration in
-            guard configuration.name == configurationName else { return false }
+            guard [configurationName, recoveredConfigurationName].contains(configuration.name) else { return false }
             let names = configuration.schema?.entities.map(\.name) ?? []
             guard coachNames.isSubset(of: Set(names)) else { return false }
             return configuration.cloudKitContainerIdentifier == nil

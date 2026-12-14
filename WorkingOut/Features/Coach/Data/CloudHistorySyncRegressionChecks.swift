@@ -148,6 +148,11 @@ enum CloudHistorySyncRegressionChecks {
         accountProbe.errorCode = CKError.notAuthenticated.rawValue
         try require(!accountProbe.requiresRepair && accountProbe.userAttention?.contains("iCloud") == true,
                     "an account probe failure is not unfinished record recovery")
+        let temporary = NSError(domain: CKErrorDomain, code: CKError.accountTemporarilyUnavailable.rawValue)
+        let wrappedTemporary = NSError(domain: NSCocoaErrorDomain, code: 134400, userInfo: [NSUnderlyingErrorKey: temporary])
+        accountProbe.errorCode = temporary.code
+        try require(CloudHistoryEventAdapter.failure(wrappedTemporary) == .accountUnavailable && accountProbe.accountIsUnavailable,
+                    "pending Apple Account verification clears stale availability in both mirroring and recovery")
         var unfinished = CloudHistoryMissingRecordRepair.Report()
         unfinished.unmappedPending = 2
         unfinished.failureStage = "repair"

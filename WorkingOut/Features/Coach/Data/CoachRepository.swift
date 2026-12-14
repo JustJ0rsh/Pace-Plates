@@ -33,6 +33,22 @@ struct CoachActivationReview: Equatable, Sendable {
     let activePlanID: UUID?
 }
 
+/// Cloud history can contain a plan/occurrence without its local-only Coach graph.
+/// Keep those records visible, but never recreate missing execution or review state.
+enum CoachExecutionRecoveryIssue: String, LocalizedError {
+    case planDetails, execution, phaseReview
+
+    var errorDescription: String? {
+        let detail: String
+        switch self {
+        case .planDetails: detail = "This plan’s Coach details are not available on this device."
+        case .execution: detail = "This session’s saved Coach recording is not available on this device."
+        case .phaseReview: detail = "This phase’s Coach review is not available on this device."
+        }
+        return detail + " Coach details are stored locally and do not return with iCloud history. If you have a Pace & Plates history backup from the original device, import it in Settings. Your saved history has not been changed."
+    }
+}
+
 enum CoachRepositoryError: LocalizedError {
     case localOwnershipRequired, missingRecord, ambiguousRecord, invalidValue(String), ambiguousExercise(String), futureOnly, revisionConflict, dateCollision, activationReviewChanged, planFromAnotherDevice
     var errorDescription: String? {
@@ -68,6 +84,46 @@ final class CoachRepository {
     static func requireUniqueOccurrences(_ ids: Set<UUID>, among rows: [PlannedSession]) throws {
         let groups = Dictionary(grouping: rows.filter { ids.contains($0.id) }, by: \.id)
         guard groups.values.allSatisfy({ $0.count == 1 }) else { throw CoachRepositoryError.ambiguousRecord }
+    }
+
+    static func executionRecoveryIssue(for row: PlannedSession, revisions: [CoachPlanRevision],
+                                       executions: [CoachSessionExecution], reviews: [CoachPhaseReview]) -> CoachExecutionRecoveryIssue? {
+        guard row.activityType != "rest", ["pending", "in_progress"].contains(row.status) else { return nil }
+        if let id = row.executionID {
+            let matches = executions.filter { $0.id == id && $0.plannedSessionID == row.id }
+            return matches.count == 1 ? nil : .execution
+        }
+        if row.status == "in_progress" { return .execution }
+        // Legacy plans have no Coach revision/phase and retain their original path.
+        guard row.revisionID != nil || row.phaseID != nil || row.plan?.currentRevisionID != nil else { return nil }
+        let matches = revisions.filter { $0.id == row.revisionID && $0.planID == row.plan?.id }
+        guard matches.count == 1,
+              let document = try? JSONDecoder().decode(CoachPlanDocument.self, from: matches[0].documentData) else {
+            return .planDetails
+        }
+        if let phaseID = row.phaseID {
+            guard let phase = document.phases.first(where: { $0.id == phaseID }) else { return .planDetails }
+            if phase.advanceMode == .reviewRequired,
+               !reviews.contains(where: { $0.planID == row.plan?.id && $0.phaseID == phaseID && $0.revisionID == row.revisionID }) {
+                return .phaseReview
+            }
+        }
+        return nil
+    }
+
+    static func executionRecoveryIssue(for row: PlannedSession, context: ModelContext) throws -> CoachExecutionRecoveryIssue? {
+        guard row.activityType != "rest", ["pending", "in_progress"].contains(row.status) else { return nil }
+        if let executionID = row.executionID {
+            let executions = try context.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == executionID }))
+            return executionRecoveryIssue(for: row, revisions: [], executions: executions, reviews: [])
+        }
+        guard let revisionID = row.revisionID else {
+            return executionRecoveryIssue(for: row, revisions: [], executions: [], reviews: [])
+        }
+        let revisions = try context.fetch(FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == revisionID }))
+        let phaseID = row.phaseID ?? ""
+        let reviews = try context.fetch(FetchDescriptor<CoachPhaseReview>(predicate: #Predicate { $0.phaseID == phaseID && $0.revisionID == revisionID }))
+        return executionRecoveryIssue(for: row, revisions: revisions, executions: [], reviews: reviews)
     }
 
     func requireLocal() throws {
@@ -137,7 +193,7 @@ final class CoachRepository {
 
     func document(for plan: TrainingPlan) throws -> CoachPlanDocument? {
         guard let revisionID = plan.currentRevisionID,
-              let revision = try Self.revision(revisionID, context: context) else { return nil }
+              let revision = try Self.revision(revisionID, context: context), revision.planID == plan.id else { return nil }
         return try JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData)
     }
 
@@ -158,9 +214,7 @@ final class CoachRepository {
 
     static func isFromAnotherDevice(_ plan: TrainingPlan, context: ModelContext) throws -> Bool {
         guard let revisionID = plan.currentRevisionID else { return false }
-        var descriptor = FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == revisionID })
-        descriptor.fetchLimit = 1
-        return try context.fetchCount(descriptor) == 0
+        return try revision(revisionID, context: context)?.planID != plan.id
     }
 
     static let otherDeviceTitle = "Plan details aren’t on this iPhone"
@@ -284,6 +338,9 @@ final class CoachRepository {
         try transaction { isolated in
             let plans = try isolated.fetch(FetchDescriptor<TrainingPlan>())
             guard let plan = plans.first(where: { $0.id == planID }) else { throw CoachRepositoryError.missingRecord }
+            if try Self.isFromAnotherDevice(plan, context: isolated) {
+                throw CoachExecutionRecoveryIssue.planDetails
+            }
             let switchesPlan = plans.contains { $0.id != planID && $0.status == "active" }
             for current in plans where current.id != planID && current.status == "active" { current.status = "paused"; current.pausedAt = Date(); current.updatedAt = Date() }
             let isFirstActivation = plan.activatedAt == nil
@@ -391,17 +448,24 @@ final class CoachRepository {
             let row = try Self.uniqueOccurrence(id: occurrenceID, context: isolated)
             guard row.activityType != "rest" else { throw CoachRepositoryError.missingRecord }
             guard row.completionProvenance != "removed_by_reviewed_revision" else { throw CoachRepositoryError.invalidValue("session still included in this program") }
-            if let id = row.executionID, let current = try isolated.fetch(FetchDescriptor<CoachSessionExecution>()).first(where: { $0.id == id }) { return current.id }
+            let executionID = row.executionID ?? row.id
+            let revisionID = row.revisionID ?? row.id
+            let phaseID = row.phaseID ?? ""
+            let executions = try isolated.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == executionID }))
+            let revisions = try isolated.fetch(FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == revisionID }))
+            let reviews = try isolated.fetch(FetchDescriptor<CoachPhaseReview>(predicate: #Predicate { $0.phaseID == phaseID && $0.revisionID == revisionID }))
+            if let issue = Self.executionRecoveryIssue(for: row, revisions: revisions, executions: executions, reviews: reviews) {
+                throw issue
+            }
+            if let id = row.executionID, let current = executions.first(where: { $0.id == id && $0.plannedSessionID == row.id }) { return current.id }
             guard row.status == "pending" else { throw CoachRepositoryError.invalidValue("unstarted session") }
             guard row.plan?.status == CoachPlanStatus.active.rawValue else { throw CoachRepositoryError.invalidValue("active program before starting a new session") }
             if let planID = row.plan?.id, let phaseID = row.phaseID {
-                let revisions = try isolated.fetch(FetchDescriptor<CoachPlanRevision>())
                 guard let revision = revisions.first(where: { $0.id == row.revisionID }) else { throw CoachRepositoryError.missingRecord }
                 let document = try JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData)
                 guard let phase = document.phases.first(where: { $0.id == phaseID }) else { throw CoachRepositoryError.missingRecord }
                 if phase.advanceMode == .reviewRequired {
-                    let gates = try isolated.fetch(FetchDescriptor<CoachPhaseReview>())
-                    guard gates.contains(where: { $0.planID == planID && $0.phaseID == phaseID && $0.statusRaw == "ready" && $0.revisionID == row.revisionID }) else {
+                    guard reviews.contains(where: { $0.planID == planID && $0.phaseID == phaseID && $0.statusRaw == "ready" && $0.revisionID == row.revisionID }) else {
                         throw CoachRepositoryError.invalidValue("readiness review for this phase and prescription revision")
                     }
                 }

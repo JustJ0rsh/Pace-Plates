@@ -1,0 +1,5 @@
+• Weight entries can now be saved to Apple Health. If Health is unavailable, your entry stays in Pace & Plates and you can retry.
+• Coach now reminds you to back up your plans and progress, and explains how to restore missing plan details after moving to another phone or reinstalling.
+• Completed timed strength sets count toward your streak even when you leave weight blank.
+• If your history can’t open, you can review saved copies on your device and recover missing entries.
+• The app does less work when you open it or return to a workout.

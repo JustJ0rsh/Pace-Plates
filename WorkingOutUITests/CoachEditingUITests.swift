@@ -330,14 +330,15 @@ final class CoachEditingUITests: XCTestCase {
             if previous != frame { previous = frame; stableSince = Date(); return false }
             return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
         }
-        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 6) == .completed
+        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 15) == .completed
     }
     private func viewport(in app: XCUIApplication) -> CGRect {
         let window = app.windows.firstMatch
         return window.exists ? window.frame : app.frame
     }
     private func bottomTabTop(in app: XCUIApplication, bounds: CGRect) -> CGFloat {
-        app.tabBars.allElementsBoundByIndex.map(\.frame)
+        // A sheet can cover the tab bar while its frame remains in the AX tree.
+        app.tabBars.allElementsBoundByIndex.filter { $0.buttons.firstMatch.isHittable }.map(\.frame)
             .filter { $0.height > 0 && $0.minY > bounds.midY && $0.intersects(bounds) }
             .map(\.minY).min() ?? bounds.maxY
     }

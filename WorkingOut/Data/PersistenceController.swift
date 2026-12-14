@@ -16,8 +16,13 @@ class PersistenceController {
         let launchConfiguration = AppLaunchConfiguration.current
         if launchConfiguration.usesIsolatedStore {
             #if DEBUG
-            if launchConfiguration.fixtureName == "unavailable_history" {
-                return PersistenceController(unavailableHistoryFixtureReset: launchConfiguration.shouldResetState)
+            if ["unavailable_history", "unavailable_recovered_history"].contains(launchConfiguration.fixtureName ?? "") {
+                return PersistenceController(unavailableHistoryFixtureReset: launchConfiguration.shouldResetState,
+                    damagedRecoverySelection: launchConfiguration.fixtureName == "unavailable_recovered_history")
+            }
+            if ["recoverable_history", "reviewable_history"].contains(launchConfiguration.fixtureName ?? "") {
+                return PersistenceController(retainedHistoryFixtureReset: launchConfiguration.shouldResetState,
+                    reviewRequired: launchConfiguration.fixtureName == "reviewable_history")
             }
             let controller: PersistenceController
             if ProcessInfo.processInfo.environment["UITEST_COACH_DISK"] == "1" {
@@ -76,6 +81,9 @@ class PersistenceController {
     private(set) var isPreparingStorage = false
     private(set) var isContinuingLocally = false
     private(set) var isUsingContinuedHistory = false
+    private(set) var isUsingRecoveredHistory = false
+    private(set) var isRecoveringRetainedHistory = false
+    private(set) var retainedHistoryCandidates: [RetainedHistoryRecovery.Candidate] = []
     private(set) var cloudHistoryStatus = CloudHistorySyncState()
     private(set) var isCheckingCloudAccount = false
     private(set) var cloudRestoreReview: CloudHistoryRestoreReview?
@@ -85,6 +93,7 @@ class PersistenceController {
     private(set) var isMigratingHistory = false
     private var storageRoot = CoachLocalOwnership.root
     private var retainedLegacyStore: URL?
+    private var recoveryCloudMode: CloudKitMode = .none
     private var deferredLegacyStore: URL?
     private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var cloudPreflight: (URL) async throws -> CloudHistoryMissingRecordRepair.Report = {
@@ -137,12 +146,14 @@ class PersistenceController {
 
     private static func makeLocalContainer(url: URL? = nil, inMemory: Bool = false) throws -> ModelContainer {
         let schema = coachSchema
+        // The split Coach store uses a narrower named configuration. Sharing its name
+        // can route full-history inserts to a store without the corresponding entity.
         let configuration: ModelConfiguration
         if let url {
-            configuration = ModelConfiguration(CoachPersistence.configurationName, schema: schema, url: url,
+            configuration = ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema, url: url,
                                                cloudKitDatabase: .none)
         } else {
-            configuration = ModelConfiguration(CoachPersistence.configurationName, schema: schema,
+            configuration = ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: schema,
                                                isStoredInMemoryOnly: inMemory, cloudKitDatabase: .none)
         }
         return try ModelContainer(for: schema, configurations: [configuration])
@@ -169,10 +180,17 @@ class PersistenceController {
     init(restoringCloudKit mode: CloudKitMode, inMemory: Bool, legacyStore: URL,
          ownershipRoot: URL = CoachLocalOwnership.root) {
         storageRoot = ownershipRoot
+        retainedLegacyStore = legacyStore
+        recoveryCloudMode = mode
         do {
             if inMemory {
                 container = try Self.makeLocalContainer(inMemory: true)
                 isCoachLocal = true
+                return
+            }
+            if let recovered = try RetainedHistoryRecovery.openSelected(root: ownershipRoot) {
+                container = recovered.container
+                useRecoveredHistory(recovered.notice, assetStoreURL: recovered.assetStoreURL)
                 return
             }
             if let continued = try LocalHistoryContinuation.selectedStoreURL(root: ownershipRoot) {
@@ -223,7 +241,147 @@ class PersistenceController {
             do { container = try Self.makeLocalContainer(inMemory: true) }
             catch { fatalError("Could not initialize storage recovery screen: \(error)") }
             storageError = error.localizedDescription
+            isPreparingStorage = true
+            isRecoveringRetainedHistory = true
         }
+    }
+
+    /// Recovery retries read surviving active stores, leaving their originals
+    /// untouched. Older or ambiguous copies require the user's explicit choice.
+    @discardableResult
+    private func recoverRetainedHistory() async -> Bool {
+        guard let legacy = retainedLegacyStore else { return false }
+        do {
+            let recovered: RetainedHistoryRecovery.Opened?
+            if let selected = try RetainedHistoryRecovery.openSelected(root: storageRoot) {
+                recovered = selected
+            } else if let continued = try LocalHistoryContinuation.selectedStoreURL(root: storageRoot) {
+                replaceWithContinuedHistory(try Self.openSelectedLocalContainer(continued), at: continued)
+                return true
+            } else {
+                recovered = try await RetainedHistoryRecovery.recoverAutomatically(legacy: legacy, root: storageRoot)
+            }
+            if let recovered {
+                replaceWithRecoveredHistory(recovered)
+                return true
+            }
+        } catch {
+            storageError = "Saved history could not finish opening. Unlock your device, check available storage, and retry recovery. " + error.localizedDescription
+        }
+        retainedHistoryCandidates = RetainedHistoryRecovery.candidates(legacy: legacy, root: storageRoot)
+        return false
+    }
+
+    func retryHistoryRecovery() async {
+        guard storageError != nil, !isPreparingStorage, let legacy = retainedLegacyStore else { return }
+        isPreparingStorage = true
+        isRecoveringRetainedHistory = true
+        defer { isPreparingStorage = false; isRecoveringRetainedHistory = false }
+        let manager = FileManager.default
+        let hasLocalSelection = ["RecoveredHistory/selection.json", "ContinuedHistory/selection.json"]
+            .contains { manager.fileExists(atPath: storageRoot.appendingPathComponent($0).path) }
+        if !hasLocalSelection {
+            let preflightRequested = recoveryCloudMode == .automatic
+                && ((try? CloudHistoryRestorePlanStore(directory: storageRoot.appendingPathComponent("CloudHistoryRepair")).preflightIsRequested()) ?? false)
+            let gate = Self.cloudHistoryStartupGate(automatic: recoveryCloudMode == .automatic,
+                repairEnabled: CloudHistoryMissingRecordRepair.isEnabledForLaunch,
+                legacyURL: legacy, ownershipRoot: storageRoot, preflightRequested: preflightRequested)
+            if gate.defersPreparation {
+                deferredLegacyStore = legacy
+                isRecoveringRetainedHistory = false
+                startupTask = nil
+                await prepareStorageIfNeeded()
+                return
+            }
+            do {
+                let coach = try CloudSyncRestoration.prepare(legacyURL: legacy, ownershipRoot: storageRoot)
+                let opened = try Self.openCloudHistory(mode: recoveryCloudMode) { mode in
+                    try CloudSyncRestoration.makeContainer(legacyURL: legacy, coachURL: coach, cloudKitMode: mode)
+                }
+                let placeholder = container
+                container = opened.container
+                WearableWorkoutInboxService.retireLocalStore(placeholder)
+                isCloudBacked = opened.isCloudBacked
+                isCoachLocal = true
+                storageError = nil
+                retainedHistoryCandidates = []
+                if recoveryCloudMode == .automatic {
+                    beginCloudMonitoring()
+                    finishCloudMonitoring(legacyURL: legacy, report: nil, startupNotice: gate.notice)
+                }
+                storageGeneration = UUID()
+                return
+            } catch { storageError = error.localizedDescription }
+        }
+        _ = await recoverRetainedHistory()
+    }
+
+    func recoverRetainedCopy(_ candidate: RetainedHistoryRecovery.Candidate) async {
+        guard storageError != nil, !isPreparingStorage,
+              retainedHistoryCandidates.contains(where: { $0.id == candidate.id }) else { return }
+        isPreparingStorage = true
+        isRecoveringRetainedHistory = true
+        defer { isPreparingStorage = false; isRecoveringRetainedHistory = false }
+        do { replaceWithRecoveredHistory(try await RetainedHistoryRecovery.recover(candidate, root: storageRoot)) }
+        catch { storageError = "This saved copy could not finish opening. All original files were kept. " + error.localizedDescription }
+    }
+
+    func loadRetainedHistoryCandidates() {
+        guard let legacy = retainedLegacyStore else { return }
+        let active = Set(container.configurations.map { $0.url.standardizedFileURL })
+        retainedHistoryCandidates = RetainedHistoryRecovery.candidates(legacy: legacy, root: storageRoot)
+            .filter { !active.contains($0.url.standardizedFileURL) }
+    }
+
+    func importReviewedRetainedCopy(_ candidate: RetainedHistoryRecovery.Candidate, includePhotos: Bool) async throws {
+        guard isUsingRecoveredHistory || isUsingContinuedHistory,
+              retainedHistoryCandidates.contains(where: { $0.id == candidate.id }) else {
+            throw CoachLocalOwnership.migrationError("This retained copy is no longer available for review.")
+        }
+        let destination = container.mainContext
+        let generation = WearableWorkoutInboxService.localDataPurgeGeneration
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ReviewedHistory-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let saved = try await RetainedHistoryRecovery.recover(candidate, root: storageRoot, reviewDirectory: scratch)
+        var snapshot = try DataBackupService.capture(context: saved.container.mainContext)
+        if !includePhotos {
+            snapshot.coach?.photos = []
+            snapshot.physicalRecords?.rows.removeAll { $0.collection == "coach.photos" }
+        }
+        let photoDirectory = CoachPersistence.directory(for: saved.assetStoreURL?.deletingLastPathComponent())
+            .appendingPathComponent("Photos", isDirectory: true)
+        let file = snapshot
+        let archive = try await Task.detached(priority: .userInitiated) {
+            try CoachHistoryArchive.export(file, includePhotos: includePhotos, photoDirectory: photoDirectory)
+        }.value
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try Task.checkCancellation()
+        guard container === destination.container,
+              WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: destination) else {
+            throw CancellationError()
+        }
+        try await DataBackupService.import(from: archive, context: destination)
+    }
+
+    private func replaceWithRecoveredHistory(_ recovered: RetainedHistoryRecovery.Opened) {
+        let placeholder = container
+        container = recovered.container
+        WearableWorkoutInboxService.retireLocalStore(placeholder)
+        cloudEventObserver?.stop()
+        storageError = nil
+        needsLegacyMigration = false
+        retainedHistoryCandidates = []
+        useRecoveredHistory(recovered.notice, assetStoreURL: recovered.assetStoreURL)
+        storageGeneration = UUID()
+    }
+
+    private func useRecoveredHistory(_ notice: String, assetStoreURL: URL? = nil) {
+        LocalHistoryContinuation.activate(storeURL: assetStoreURL)
+        isCloudBacked = false
+        isCoachLocal = true
+        isUsingRecoveredHistory = true
+        isUsingContinuedHistory = false
+        cloudHistoryStatus.openStore(identifier: nil, cloudBacked: false, repairPending: false, attention: notice)
     }
 
     struct CloudHistoryStartupGate: Equatable {
@@ -250,14 +408,20 @@ class PersistenceController {
         if let startupTask { await startupTask.value; return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.finishDeferredStartup()
+            if self.isRecoveringRetainedHistory {
+                _ = await self.recoverRetainedHistory()
+                self.isRecoveringRetainedHistory = false
+                self.isPreparingStorage = false
+            } else {
+                await self.finishDeferredStartup()
+            }
         }
         startupTask = task
         await task.value
     }
 
     func continueWithoutCloudCheck() {
-        guard isPreparingStorage else { return }
+        guard isPreparingStorage, !isRecoveringRetainedHistory else { return }
         isContinuingLocally = true
         startupTask?.cancel()
         // Canceling before a cloud save starts also revokes its pending approval.
@@ -266,30 +430,41 @@ class PersistenceController {
         try? request.finishInspection()
     }
 
-    func continueWithNewLocalHistory() {
+    func continueWithNewLocalHistory() async {
         guard storageError != nil, !isPreparingStorage else { return }
+        isPreparingStorage = true
+        isRecoveringRetainedHistory = true
+        defer { isPreparingStorage = false; isRecoveringRetainedHistory = false }
+        if await recoverRetainedHistory() { return }
         do {
             let (local, url) = try LocalHistoryContinuation.create(root: storageRoot) {
                 try Self.makeLocalContainer(url: $0)
             }
-            let placeholder = container
-            container = local
-            WearableWorkoutInboxService.retireLocalStore(placeholder)
-            cloudEventObserver?.stop()
-            isCloudBacked = false
-            isCoachLocal = true
-            storageError = nil
-            needsLegacyMigration = false
-            useContinuedHistory(at: url)
-            storageGeneration = UUID()
+            try RetainedHistoryRecovery.retainSelectionForContinuation(root: storageRoot)
+            replaceWithContinuedHistory(local, at: url)
         } catch {
             storageError = "New local history could not be saved. Check available storage and unlock your device, then try again. Your existing files were kept. " + error.localizedDescription
         }
     }
 
+    private func replaceWithContinuedHistory(_ local: ModelContainer, at url: URL) {
+        let placeholder = container
+        container = local
+        WearableWorkoutInboxService.retireLocalStore(placeholder)
+        cloudEventObserver?.stop()
+        isCloudBacked = false
+        isCoachLocal = true
+        storageError = nil
+        needsLegacyMigration = false
+        retainedHistoryCandidates = []
+        useContinuedHistory(at: url)
+        storageGeneration = UUID()
+    }
+
     private func useContinuedHistory(at url: URL) {
         LocalHistoryContinuation.activate(storeURL: url)
         isUsingContinuedHistory = true
+        isUsingRecoveredHistory = false
         cloudHistoryStatus.openStore(identifier: nil, cloudBacked: false, repairPending: false,
                                      attention: LocalHistoryContinuation.notice)
     }
@@ -322,6 +497,11 @@ class PersistenceController {
         } catch {
             cloudEventObserver?.stop()
             storageError = error.localizedDescription
+            // The preflight owner has finished and released its temporary stores.
+            retainedLegacyStore = legacyStore
+            isRecoveringRetainedHistory = true
+            _ = await recoverRetainedHistory()
+            isRecoveringRetainedHistory = false
         }
     }
 
@@ -449,7 +629,7 @@ class PersistenceController {
         cloudHistoryStatus.prepare()
     }
 
-    private convenience init(unavailableHistoryFixtureReset reset: Bool) {
+    private convenience init(unavailableHistoryFixtureReset reset: Bool, damagedRecoverySelection: Bool = false) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("UITestUnavailableHistory", isDirectory: true)
         let ownership = folder.appendingPathComponent("ownership", isDirectory: true)
         let legacy = folder.appendingPathComponent("default.store")
@@ -460,8 +640,37 @@ class PersistenceController {
             if reset || !FileManager.default.fileExists(atPath: legacy.path) {
                 try Data("synthetic-unreadable-history".utf8).write(to: legacy)
                 try Data("synthetic-unreadable-journal".utf8).write(to: restoration.appendingPathComponent("restoration.json"))
+                if damagedRecoverySelection {
+                    let recovered = ownership.appendingPathComponent("RecoveredHistory")
+                    try CoachLocalOwnership.prepareDirectory(recovered)
+                    try Data("synthetic unreadable recovered selection".utf8).write(to: recovered.appendingPathComponent("selection.json"))
+                }
             }
         } catch { preconditionFailure("Could not create isolated unavailable-history fixture: \(error)") }
+        self.init(restoringCloudKit: .none, inMemory: false, legacyStore: legacy, ownershipRoot: ownership)
+    }
+
+    private convenience init(retainedHistoryFixtureReset reset: Bool, reviewRequired: Bool) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("UITestRetainedHistory-\(reviewRequired)")
+        let ownership = folder.appendingPathComponent("ownership")
+        let legacy = folder.appendingPathComponent("default.store")
+        do {
+            if reset, FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+            if !FileManager.default.fileExists(atPath: legacy.path) {
+                _ = try RetainedHistoryRecoveryRegressionChecks.seedLegacy(at: legacy)
+                if reviewRequired {
+                    let copy = try CoachLocalOwnership.newStagingStore(root: ownership)
+                    try CoachLocalOwnership.copyStore(from: legacy, to: copy)
+                    try CoachLocalOwnership.copyAuxiliaryFiles(from: legacy, to: copy)
+                    try CloudSyncRestoration.prepareClosedLocalStore(at: copy, modelTypes: Self.legacyModelTypes + CoachPersistence.modelTypes)
+                    try Data("synthetic damaged selection".utf8).write(to: ownership.appendingPathComponent("selection.json"))
+                } else {
+                    let restoration = ownership.appendingPathComponent("iCloudRestoration")
+                    try CoachLocalOwnership.prepareDirectory(restoration)
+                    try Data("synthetic damaged Coach store".utf8).write(to: restoration.appendingPathComponent("coach.store"))
+                }
+            }
+        } catch { preconditionFailure("Could not create isolated retained-history fixture: \(error)") }
         self.init(restoringCloudKit: .none, inMemory: false, legacyStore: legacy, ownershipRoot: ownership)
     }
 

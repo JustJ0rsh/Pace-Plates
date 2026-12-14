@@ -32,7 +32,11 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     private var lastCheckpointAt: Date?
     private var attemptedRecovery = false
     private var recoveryIdentityKey: String {
-        if let directory = LocalHistoryContinuation.activeDirectory {
+        Self.recoveryIdentityKey(for: LocalHistoryContinuation.activeDirectory)
+    }
+
+    static func recoveryIdentityKey(for directory: URL?) -> String {
+        if let directory {
             return "runRecovery.continuedHistory." + directory.lastPathComponent
         }
         return AppLaunchConfiguration.current.isUITest ? "runRecovery.uiTestIdentity" : "runRecovery.activeIdentity"
@@ -155,7 +159,9 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     }
     
     private let manager = CLLocationManager()
-    var authorizationStatus: CLAuthorizationStatus
+    // Core Location delivers the initial status to the delegate. Reading it
+    // synchronously here can block Home while the location service starts.
+    var authorizationStatus: CLAuthorizationStatus = .notDetermined
     
     var location: CLLocation? // Last known location
     var route: [CLLocation] = [] // Array to store route points
@@ -226,7 +232,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored @AppStorage("enableBackgroundRunTracking") var enableBackgroundRunTracking = true
     
     override init() {
-        authorizationStatus = manager.authorizationStatus
         super.init()
         #if DEBUG
         if AppLaunchConfiguration.current.isUITest,
@@ -253,7 +258,7 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     func requestAuthorization(startAfterAuth: Bool = false) {
         guard !AppLaunchConfiguration.current.isUITest else { return }
 
-        switch manager.authorizationStatus {
+        switch authorizationStatus {
         case .notDetermined:
             pendingStartAfterAuth = startAfterAuth
             manager.requestWhenInUseAuthorization()
@@ -577,13 +582,13 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
 
     private func maybeRequestAlwaysAuthorizationUpgradeIfNeeded() {
         guard enableBackgroundRunTracking else { return }
-        if manager.authorizationStatus == .authorizedWhenInUse {
+        if authorizationStatus == .authorizedWhenInUse {
             manager.requestAlwaysAuthorization()
         }
     }
 
     private func updateBackgroundLocationMode(isActiveRun: Bool) {
-        let hasAlways = manager.authorizationStatus == .authorizedAlways
+        let hasAlways = authorizationStatus == .authorizedAlways
         manager.allowsBackgroundLocationUpdates = isActiveRun && enableBackgroundRunTracking && hasAlways
     }
     

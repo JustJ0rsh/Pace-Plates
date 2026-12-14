@@ -27,9 +27,10 @@ enum LocalHistoryContinuationRegressionChecks {
         }
         let controller = PersistenceController(restoringCloudKit: .none, inMemory: false,
             legacyStore: legacy, ownershipRoot: root)
+        await controller.prepareStorageIfNeeded()
         try require(controller.storageError != nil && !controller.isCoachLocal,
                     "unreadable history never exposes writable temporary storage")
-        controller.continueWithNewLocalHistory()
+        await controller.continueWithNewLocalHistory()
         try require(controller.storageError == nil && controller.isCoachLocal && controller.isUsingContinuedHistory,
                     "explicit continuation opens usable local history")
         try require(!controller.isCloudBacked && controller.container.configurations.allSatisfy { !$0.isStoredInMemoryOnly },

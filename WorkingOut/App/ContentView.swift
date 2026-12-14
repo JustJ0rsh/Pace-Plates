@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var presentedWorkoutRecoveryID: UUID?
     @State private var showWorkoutRecoveries = false
     @State private var restoreError: String?
+    @State private var showingRetainedCopies = false
     
     // Error handling moved to App level
     // @State private var showImportError: Bool = false
@@ -33,12 +34,18 @@ struct ContentView: View {
             if persistenceController.isPreparingStorage {
                 VStack(spacing: 16) {
                     ProgressView()
-                    Text(persistenceController.isContinuingLocally ? "Opening local history…" : "Checking requested iCloud recovery…")
-                    Text("Your saved history stays on this device. You can skip the cloud check and continue locally.")
-                        .font(.subheadline).multilineTextAlignment(.center)
-                    Button("Continue Without iCloud Check") { persistenceController.continueWithoutCloudCheck() }
-                        .disabled(persistenceController.isContinuingLocally)
-                        .accessibilityIdentifier("storage.skipCloudCheck")
+                    if persistenceController.isRecoveringRetainedHistory {
+                        Text("Recovering saved history…")
+                        Text("Your retained files are being checked and copied before history opens.")
+                            .font(.subheadline).multilineTextAlignment(.center)
+                    } else {
+                        Text(persistenceController.isContinuingLocally ? "Opening local history…" : "Checking requested iCloud recovery…")
+                        Text("Your saved history stays on this device. You can skip the cloud check and continue locally.")
+                            .font(.subheadline).multilineTextAlignment(.center)
+                        Button("Continue Without iCloud Check") { persistenceController.continueWithoutCloudCheck() }
+                            .disabled(persistenceController.isContinuingLocally)
+                            .accessibilityIdentifier("storage.skipCloudCheck")
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.backgroundColor)
@@ -92,9 +99,17 @@ struct ContentView: View {
             Image(systemName: "externaldrive.badge.exclamationmark")
                 .font(.largeTitle)
             Text("Some history is unavailable").font(.title.bold())
-            Text("You can keep using Pace & Plates with new local history. Older entries will not appear in that history, but their original files will be kept. New entries will be saved on this device.")
-            Button("Continue with New Local History") { persistenceController.continueWithNewLocalHistory() }
+            Text("Your saved files have been kept. Retry recovery after unlocking your device, or review a retained copy before choosing separate history for new entries.")
+            Button("Retry History Recovery") { Task { await persistenceController.retryHistoryRecovery() } }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("storage.retryRecovery")
+            if !persistenceController.retainedHistoryCandidates.isEmpty {
+                Button("Review Saved History") { showingRetainedCopies = true }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("storage.reviewCopies")
+            }
+            Button("Continue with New Local History") { Task { await persistenceController.continueWithNewLocalHistory() } }
+                .buttonStyle(.bordered)
                 .accessibilityIdentifier("storage.continueLocal")
             DisclosureGroup("Recovery details") { Text(error).font(.caption) }
             Text("Keep the app installed to retain both histories. Export a backup before recovering or combining older records.")
@@ -107,6 +122,9 @@ struct ContentView: View {
         .preferredColorScheme(appTheme.preferredColorScheme)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("storage.recovery")
+        .sheet(isPresented: $showingRetainedCopies) {
+            RetainedHistoryReviewView(controller: persistenceController)
+        }
     }
 
     // Do not construct normal views or start their import/recovery tasks while
@@ -236,10 +254,17 @@ struct ContentView: View {
         } message: {
             Text((workoutSaveRecoveries.recovery(id: presentedWorkoutRecoveryID)?.message ?? "") + " Your draft remains available under Retry unsaved workouts. Retry before closing the app.")
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in
+        // Saves and iCloud imports post this in bursts, especially on resume.
+        // One check after the burst settles does the same upkeep.
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
+            .debounce(for: .seconds(2), scheduler: RunLoop.main)) { _ in
             persistenceController.reconcileExerciseLibraryIfNeeded()
         }
         .task {
+            // Let the first frame draw before library and plan maintenance.
+            // These used to run in onAppear and held the launch screen up.
+            await Task.yield()
+            runLaunchMaintenance()
             if persistenceController.isCoachLocal {
                 do {
                     try CoachRepository(context: persistenceController.container.mainContext).recoverPhotoImports()
@@ -268,35 +293,6 @@ struct ContentView: View {
                 AIProviderManager.cleanUpLegacyOpenRouterArtifacts()
                 DataBackupService.removeStaleExportFiles()
             }
-            persistenceController.reconcileExerciseLibraryIfNeeded()
-            TrainingPlanService.shared.syncRunningPlans(
-                context: persistenceController.container.mainContext
-            )
-            // Ensure legacy arm exercises are reclassified to Biceps/Triceps
-            // (idempotent)
-
-            #if DEBUG
-            DebugDataGenerator.hideLegacySampleMarkers(context: persistenceController.container.mainContext)
-            if let fixtureName = launchConfiguration.fixtureName {
-                DebugDataGenerator.generateUITestFixture(
-                    named: fixtureName,
-                    context: persistenceController.container.mainContext
-                )
-            }
-            #endif
-            
-            
-            // Seed built-in workout templates (idempotent)
-            Task { @MainActor in
-                do {
-                    try await TemplateSeeder.shared.seedBuiltInTemplates(
-                        context: persistenceController.container.mainContext
-                    )
-                } catch {
-                    print("❌ Failed to seed built-in templates: \(error)")
-                }
-            }
-
             let userProfile = UserProfileStore.shared
             userProfile.retryLoadingIfUnavailable()
             userProfile.restoreUnitPreferences()
@@ -390,6 +386,28 @@ extension ContentView {
     private var hasRecoverableRun: Bool {
         let tracker = RunTracker.shared
         return tracker.isRunning || (tracker.duration > 0 && tracker.startDate != nil)
+    }
+
+    /// Idempotent library, plan and fixture upkeep, run once per storage
+    /// generation after the first frame.
+    @MainActor
+    private func runLaunchMaintenance() {
+        let context = persistenceController.container.mainContext
+        persistenceController.reconcileExerciseLibraryIfNeeded()
+        TrainingPlanService.shared.syncRunningPlans(context: context)
+        #if DEBUG
+        DebugDataGenerator.hideLegacySampleMarkers(context: context)
+        if let fixtureName = launchConfiguration.fixtureName {
+            DebugDataGenerator.generateUITestFixture(named: fixtureName, context: context)
+        }
+        #endif
+        Task { @MainActor in
+            do {
+                try await TemplateSeeder.shared.seedBuiltInTemplates(context: context)
+            } catch {
+                print("❌ Failed to seed built-in templates: \(error)")
+            }
+        }
     }
 
     private func reconcileLiveActivities() {

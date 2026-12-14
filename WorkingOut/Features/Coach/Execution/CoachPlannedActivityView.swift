@@ -108,12 +108,13 @@ private struct CoachPlannedActivityList: View {
 }
 
 private struct CoachPlannedActivityRow: View {
+    @State private var availability = CoachSessionAvailability.checking
     let session: PlannedSession
     let kind: CoachPlannedActivityKind
 
     var body: some View {
         NavigationLink {
-            if CoachPlannedActivities.needsPlanReview(session), let plan = session.plan {
+            if availability == .available, CoachPlannedActivities.needsPlanReview(session), let plan = session.plan {
                 CoachProgramDetailView(plan: plan)
             } else {
                 CoachSessionDetailView(session: session)
@@ -139,9 +140,11 @@ private struct CoachPlannedActivityRow: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("\(kind.rawValue).planned.session.\(session.id.uuidString)")
+        .modifier(CoachSessionAvailabilityCheck(session: session, availability: $availability))
     }
 
     private var statusText: String {
+        if case .unavailable = availability { return "Coach details unavailable" }
         if CoachPlannedActivities.needsPlanReview(session) {
             return "\((session.plan?.status ?? "draft").capitalized) · Review program"
         }

@@ -21,6 +21,22 @@ enum DebugDataGenerator {
 
         didSeedUITestFixture = true
         switch fixtureName {
+        case "coach_missing_local_details":
+            let plan = TrainingPlan(title: "Restored Coach plan", goal: "Synthetic recovery check",
+                source: "coach_import", status: "paused", startDate: Date())
+            plan.currentRevisionID = UUID()
+            context.insert(plan)
+            for status in ["pending", "in_progress"] {
+                let row = PlannedSession(plan: plan, title: status == "pending" ? "Scheduled mobility" : "Saved mobility",
+                    activityType: "recovery", scheduledDate: Date(), weekIndex: 0, dayIndex: 0, status: status)
+                row.revisionID = plan.currentRevisionID
+                row.phaseID = "mobility"
+                row.executionID = status == "in_progress" ? UUID() : nil
+                row.prescriptionData = try? JSONEncoder().encode(CoachSessionTemplate.recovery(
+                    CoachRecoverySession(title: row.title, instructions: "Stretch gently.")))
+                context.insert(row)
+            }
+            _ = PersistenceSave.commit(context, action: "seed restored Coach sessions for UI verification")
         case "restored_duplicate_runs":
             let sharedID = UUID()
             for index in 0..<2 {

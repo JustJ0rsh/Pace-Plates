@@ -36,6 +36,7 @@ struct CoachProgramDetailView: View {
     @Query private var allSessions: [PlannedSession]
     @Query private var allPlans: [TrainingPlan]
     @Query private var gates: [CoachPhaseReview]
+    @State private var missingLocalRevision = false
     @State private var document: CoachPlanDocument?
     @State private var selectedWeek = 0
     @State private var error: String?
@@ -46,7 +47,6 @@ struct CoachProgramDetailView: View {
     @State private var startDate = Date()
     @State private var confirmingDelete = false
     @State private var deleting = false
-    @State private var fromAnotherDevice = false
     @Query private var calendarMappings: [CoachCalendarMapping]
     private var rows: [PlannedSession] { allSessions.filter { $0.plan?.id == plan.id }.sorted { ($0.scheduledDate, $0.intraDayOrder) < ($1.scheduledDate, $1.intraDayOrder) } }
     private var weeks: [Int] { Array(Set(rows.map(\.weekIndex)).union(0..<max(0, plan.durationWeeks))).sorted() }
@@ -63,7 +63,7 @@ struct CoachProgramDetailView: View {
                     Text("This program keeps its dates in \(plan.timeZoneIdentifier). Your device is now in \(TimeZone.current.identifier). Review future dates and reminders before changing the schedule.").font(.caption)
                 }
             }
-            if fromAnotherDevice {
+            if missingLocalRevision {
                 Section {
                     Label(CoachRepository.otherDeviceTitle, systemImage: "iphone.and.arrow.forward")
                         .font(.headline)
@@ -71,8 +71,7 @@ struct CoachProgramDetailView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("coach.plan.other_device")
-            }
-            if plan.status != "active" {
+            } else if plan.status != "active" {
                 Section {
                     Text(plan.status == "draft" ? "This plan is saved. Start it to add its sessions to your daily schedule." : "Resume this plan to follow its remaining sessions.")
                         .foregroundStyle(.secondary)
@@ -138,7 +137,7 @@ struct CoachProgramDetailView: View {
         }
         .navigationTitle("Your Plan")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: plan.currentRevisionID) { do { let repository = CoachRepository(context: context); fromAnotherDevice = try repository.isFromAnotherDevice(plan); document = try repository.document(for: plan); startDate = plan.startDate; selectedWeek = currentWeek } catch { self.error = error.localizedDescription } }
+        .task(id: plan.currentRevisionID) { loadProgram() }
         .confirmationDialog("Delete this program?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if calendarMappings.contains(where: { mapping in rows.contains { $0.id == mapping.plannedSessionID } }) {
                 Button("Remove App Calendar Events and Delete", role: .destructive) { deleteProgram(keepCalendarEvents: false) }
@@ -172,6 +171,16 @@ struct CoachProgramDetailView: View {
             if case .failure(let failure) = result { error = failure.localizedDescription }
         }
     }
+    private func loadProgram() {
+        do {
+            let repository = CoachRepository(context: context)
+            missingLocalRevision = try repository.isFromAnotherDevice(plan)
+            document = try repository.document(for: plan)
+            startDate = plan.startDate
+            selectedWeek = currentWeek
+        } catch { self.error = error.localizedDescription }
+    }
+
     private var currentWeek: Int {
         let zone = CoachRepository.timeZone(plan)
         let today = CoachDate.civil(Date(), timeZone: zone)

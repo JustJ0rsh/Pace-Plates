@@ -22,6 +22,7 @@ sources += [ROOT / path for path in [
     'WorkingOut/Features/Coach/Domain/CoachProgramDocument.swift',
     'WorkingOut/Services/UnitConverter.swift', 'WorkingOut/Services/WorkoutStatistics.swift',
     'WorkingOut/Services/WorkoutStatisticsRegressionChecks.swift',
+    'WorkingOut/Services/StreakService.swift',
     'scripts/workout_statistics_checks.swift']]
 # This isolated statistics fixture never activates a continued-history store.
 stub = out / 'LocalHistoryContinuationFixture.swift'
@@ -38,7 +39,7 @@ result.check_returncode()
 count = re.search(r'Workout statistics: (\d+) checks passed', result.stdout)
 assert count, result.stdout
 report = {'result': 'passed', 'checks': int(count.group(1)),
-          'scope': 'Actual WorkoutStatistics, UnitConverter and persistent models; disposable macOS SwiftData stores',
+          'scope': 'Actual WorkoutStatistics, StreakService, UnitConverter and persistent models; disposable macOS SwiftData stores',
           'source_sha256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
           'device_access': False, 'simulators': 0, 'real_records': False}
 (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')

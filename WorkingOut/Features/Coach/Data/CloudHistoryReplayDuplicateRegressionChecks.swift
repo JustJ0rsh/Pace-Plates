@@ -63,7 +63,7 @@ enum CloudHistoryReplayDuplicateRegressionChecks {
             try autoreleasepool {
                 let full = PersistenceController.coachSchema
                 let container = try ModelContainer(for: full, configurations: [
-                    ModelConfiguration(CoachPersistence.configurationName, schema: full, url: localURL, cloudKitDatabase: .none)
+                    ModelConfiguration(CoachPersistence.recoveredConfigurationName, schema: full, url: localURL, cloudKitDatabase: .none)
                 ])
                 let context = container.mainContext
                 let definitions = try context.fetch(FetchDescriptor<ExerciseDefinition>())

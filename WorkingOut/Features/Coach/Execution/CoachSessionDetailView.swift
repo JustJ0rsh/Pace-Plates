@@ -13,10 +13,11 @@ struct CoachSessionDetailView: View {
     @State private var showingAttestation = false
     @State private var phase: CoachPhase?
     @Query private var phaseReviews: [CoachPhaseReview]
+    @State private var availability = CoachSessionAvailability.checking
 
     var body: some View {
         Group {
-            if let execution, case let .strength(strength) = template {
+            if availability == .available, let execution, case let .strength(strength) = template {
                 CoachStrengthExecutionView(execution: execution, prescription: strength, guidanceNotes: session.notes)
             } else {
                 List {
@@ -25,9 +26,15 @@ struct CoachSessionDetailView: View {
                         Text(session.currentCivilDate ?? session.scheduledDate.formatted(date: .abbreviated, time: .omitted))
                         Text(session.status.replacingOccurrences(of: "_", with: " ").capitalized).foregroundStyle(.secondary)
                     }
+                    if case let .unavailable(recoveryIssue) = availability {
+                        Section("Coach details unavailable") {
+                            Text(recoveryIssue.localizedDescription)
+                                .accessibilityIdentifier("coach.session.recovery_required")
+                        }
+                    }
                     if let template {
-                        sessionActions(template)
-                        if template.kind != "rest", session.executionID == nil, ["pending", "skipped"].contains(session.status) {
+                        if availability == .available { sessionActions(template) }
+                        if availability == .available, template.kind != "rest", session.executionID == nil, ["pending", "skipped"].contains(session.status) {
                             Section {
                                 Button(session.status == "skipped" ? "Undo Skip" : "Skip Session") { toggleSkip() }
                                     .accessibilityIdentifier("coach.session.skip")
@@ -62,6 +69,8 @@ struct CoachSessionDetailView: View {
         .navigationTitle("Session")
         .navigationBarTitleDisplayMode(.inline)
         .task { load() }
+        .modifier(CoachSessionAvailabilityCheck(session: session, availability: $availability))
+        .onChange(of: availability) { _, _ in load() }
         .sheet(isPresented: $showingRun, onDismiss: load) {
             if let runTarget {
                 NavigationStack { RunTrackingProView(activityType: trackerActivityType, plannedTarget: runTarget) }
@@ -188,14 +197,22 @@ struct CoachSessionDetailView: View {
     private func load() {
         do {
             phase = nil
-            if let revisionID = session.revisionID,
-               let revision = try context.fetch(FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == revisionID })).first {
-                phase = try JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData).phases.first { $0.id == session.phaseID }
-            }
-            if let data = session.prescriptionData { template = try JSONDecoder().decode(CoachSessionTemplate.self, from: data) }
+            execution = nil
+            template = nil
             if let executionID = session.executionID {
-                execution = try context.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == executionID })).first
-                if let data = execution?.prescriptionData { template = try JSONDecoder().decode(CoachSessionTemplate.self, from: data) }
+                let sessionID = session.id
+                let descriptor = FetchDescriptor<CoachSessionExecution>(predicate: #Predicate {
+                    $0.id == executionID && $0.plannedSessionID == sessionID
+                })
+                let matches = try context.fetch(descriptor)
+                if matches.count == 1 { execution = matches[0] }
+            }
+            if let data = execution?.prescriptionData ?? session.prescriptionData {
+                template = try JSONDecoder().decode(CoachSessionTemplate.self, from: data)
+            }
+            if let revisionID = session.revisionID,
+               let revision = try CoachRepository.revision(revisionID, context: context), revision.planID == session.plan?.id {
+                phase = (try? JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData))?.phases.first { $0.id == session.phaseID }
             }
         } catch { self.error = error.localizedDescription }
     }

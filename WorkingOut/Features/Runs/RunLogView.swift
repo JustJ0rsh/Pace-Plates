@@ -1074,6 +1074,9 @@ struct RunLogView: View {
             guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
                 expectedPurgeGeneration, context: modelContext
             ) else { return }
+            // Opening Runs before the first Health prompt is a normal state.
+            // Leave the refresh due so it can run once the user grants access.
+            if !force && result.needsHealthPermission { return }
             if let errorMessage = result.errorMessage {
                 saveErrorMessage = "Cardio inbox refresh failed: \(errorMessage)"
             } else {

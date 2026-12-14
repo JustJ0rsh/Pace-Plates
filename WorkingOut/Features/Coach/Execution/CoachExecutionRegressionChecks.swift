@@ -25,15 +25,28 @@ enum CoachExecutionRegressionChecks {
             do { try operation() } catch { count += 1; return }
             throw CoachExecutionCoordinator.ExecutionError.invalid("Execution regression accepted: " + message)
         }
+        func insertRevision(for plan: TrainingPlan, template: CoachSessionTemplate, in context: ModelContext) throws {
+            let document = CoachPlanDocument(programId: plan.id.uuidString, title: plan.title, goal: plan.goal,
+                phases: [.init(id: "phase", title: "Training", advanceMode: .scheduled)],
+                sessionTemplates: [template],
+                weekPatterns: [.init(id: "pattern", title: "Training week", slots: [.init(id: "session", dayOffset: 0, sessionTemplateId: template.id)])],
+                weeks: [.init(id: "week", phaseId: "phase", weekPatternId: "pattern")])
+            let revision = CoachPlanRevision()
+            revision.planID = plan.id
+            revision.sourceProgramID = document.programId
+            revision.documentData = try JSONEncoder().encode(document)
+            plan.currentRevisionID = revision.id
+            context.insert(revision)
+        }
         let source = try container("source.store")
         let context = source.mainContext
         let plan = TrainingPlan(title: "Synthetic program", goal: "General fitness", source: "coach_import", startDate: Date())
-        plan.currentRevisionID = UUID()
         let exercise = CoachStrengthExercise(id: "exercise", exercise: .init(key: "press", name: "Synthetic Press", equipment: ["dumbbell"]),
             prescriptionBasis: .perSide, loadBasis: .perImplement,
             sets: [.init(id: "set1", role: .working, target: .reps(min: 6, max: 10)), .init(id: "set2", role: .working, target: .reps(min: 6, max: 10))])
         let template = CoachSessionTemplate.strength(.init(id: "lift", title: "Lift", exercises: [exercise]))
         context.insert(plan)
+        try insertRevision(for: plan, template: template, in: context)
         let first = PlannedSession(plan: plan, title: "Lift", activityType: "strength", scheduledDate: Date(), weekIndex: 0, dayIndex: 0)
         let second = PlannedSession(plan: plan, title: "Lift", activityType: "strength", scheduledDate: Date().addingTimeInterval(7 * 86_400), weekIndex: 1, dayIndex: 7)
         for occurrence in [first, second] {
@@ -106,10 +119,11 @@ enum CoachExecutionRegressionChecks {
         let runStore = try container("run.store")
         let runContext = runStore.mainContext
         let runPlan = TrainingPlan(title: "Synthetic intervals", goal: "General fitness", source: "coach_import", startDate: Date())
-        runPlan.currentRevisionID = UUID(); runContext.insert(runPlan)
+        runContext.insert(runPlan)
         let runPrescription = CoachSessionTemplate.running(.init(kind: "running", id: "run", title: "Intervals", main: [
             .segment(.init(id: "time", activity: .run, target: .duration(seconds: 60))),
             .segment(.init(id: "distance", activity: .walk, target: .distance(.init(value: 100, unit: .m))))]))
+        try insertRevision(for: runPlan, template: runPrescription, in: runContext)
         let runOccurrence = PlannedSession(plan: runPlan, title: "Intervals", activityType: "run", scheduledDate: Date(), weekIndex: 0, dayIndex: 1)
         runOccurrence.prescriptionData = try JSONEncoder().encode(runPrescription); runOccurrence.revisionID = runPlan.currentRevisionID
         runContext.insert(runOccurrence); try runContext.save()
