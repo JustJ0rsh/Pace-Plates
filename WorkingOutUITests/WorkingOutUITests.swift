@@ -653,7 +653,8 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("runs.ready", in: app)
         let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "runs.history.row.")).firstMatch
         reveal(first, in: app)
-        first.tap()
+        // Tap the run summary. On iPad the center of the row is empty space.
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         XCTAssertTrue(app.navigationBars["Run Details"].waitForExistence(timeout: 5))
         app.segmentedControls.buttons["Stats"].tap()
         XCTAssertTrue(app.staticTexts["Splits"].waitForExistence(timeout: 5))
