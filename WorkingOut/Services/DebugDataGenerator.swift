@@ -34,6 +34,11 @@ enum DebugDataGenerator {
                 context.insert(log)
             }
             _ = PersistenceSave.commit(context, action: "seed exercise picker history")
+        case "stair_history":
+            for (type, miles) in [("stairStepper", 2.0), ("stairClimbing", 1.0), ("running", 3.0)] {
+                context.insert(RunningSession(distance: miles, distanceUnit: "mi", duration: 1200, activityType: type))
+            }
+            _ = PersistenceSave.commit(context, action: "seed stair climbing history")
         case "coach_missing_local_details":
             let plan = TrainingPlan(title: "Restored Coach plan", goal: "Synthetic recovery check",
                 source: "coach_import", status: "paused", startDate: Date())

@@ -647,6 +647,15 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["900 lbs"].exists)
     }
 
+    func testStairClimbingChartIncludesOlderStepperRecords() {
+        let app = launchApp(startTab: "runs", fixture: "stair_history")
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Longest activity: 3.0 mi."].waitForExistence(timeout: 15))
+        app.buttons["runs.chart.activity"].tap()
+        app.buttons["runs.chart.activity.stairClimbing"].tap()
+        XCTAssertTrue(app.staticTexts["Longest activity: 2.0 mi."].waitForExistence(timeout: 5))
+    }
+
     func testRunStatsPreserveFallbackSplitRows() {
         let app = launchApp(startTab: "runs", fixture: "restored_duplicate_runs")
         defer { app.terminate() }

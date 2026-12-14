@@ -160,7 +160,7 @@ struct RunLogView: View {
                 let domain = last7DaysDomain
                 // Apply activity and date range filters before grouping
                 let filteredSessions: [RunningSession] = chartSessions.filter { s in
-                    if runActivityFilter != "All", s.activityType != keyForActivity(runActivityFilter) {
+                    if runActivityFilter != "All", !matchesHistoryActivity(s.activityType, selectedType: keyForActivity(runActivityFilter)) {
                         return false
                     }
                     return s.date >= domain.lowerBound && s.date < domain.upperBound
@@ -191,6 +191,7 @@ struct RunLogView: View {
                                 Button("All") { runActivityFilter = "All" }
                                 ForEach(activityFilterOptions(), id: \.self) { label in
                                     Button(label) { runActivityFilter = label }
+                                        .accessibilityIdentifier("runs.chart.activity.\(keyForActivity(label))")
                                 }
                             } label: {
                                 HStack(spacing: 6) {
@@ -201,6 +202,7 @@ struct RunLogView: View {
                                 .background(AppTheme.secondaryBackgroundColor)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                             }
+                            .accessibilityIdentifier("runs.chart.activity")
 
                             Menu {
                                 ForEach(TimeRange.allCases) { r in
