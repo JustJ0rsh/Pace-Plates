@@ -30,6 +30,19 @@ enum WorkoutStatistics {
     /// Canonical exercise name normalizer shared across catalog lookup, 1RM attribution, and preferences.
     nonisolated static func normalizeExerciseName(_ raw: String) -> String {
         let alphanumerics = CharacterSet.alphanumerics
+        // Legacy imports and picker preferences use grapheme-aware space collapsing.
+        // Combining marks can attach to a separator, making it part of a distinct key.
+        if !raw.utf8.allSatisfy({ $0 < 128 }) {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var mapped = String(String.UnicodeScalarView(lower.unicodeScalars.map {
+                alphanumerics.contains($0) ? $0 : " "
+            }))
+            while mapped.contains("  ") {
+                mapped = mapped.replacingOccurrences(of: "  ", with: " ")
+            }
+            return mapped.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         var key = ""
         key.reserveCapacity(raw.utf8.count)
         var pendingSpace = false
