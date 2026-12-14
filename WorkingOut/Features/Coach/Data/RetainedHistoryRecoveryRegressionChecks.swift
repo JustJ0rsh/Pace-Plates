@@ -5,12 +5,26 @@ import UIKit
 
 @MainActor
 enum RetainedHistoryRecoveryRegressionChecks {
+    // SwiftData can checkpoint a WAL after its autorelease pool drains. Keep the
+    // seed writer alive during backup and give recovery only the closed copy.
+    private static func snapshotFixture(_ source: URL, to destination: URL, writer: ModelContainer) throws {
+        try withExtendedLifetime(writer) {
+            try CoachLocalOwnership.copyStore(from: source, to: destination)
+            try CoachLocalOwnership.copyAuxiliaryFiles(from: source, to: destination)
+            let expected = try CoachLocalOwnership.rawCheckpoint(source).identity
+            guard try CoachLocalOwnership.rawCheckpoint(destination).identity == expected else {
+                throw CoachRepositoryError.invalidValue("retained history fixture lost records or external assets during backup")
+            }
+        }
+    }
+
     static func seedLegacy(at url: URL) throws -> UUID {
         let id = UUID()
         try CoachLocalOwnership.prepareDirectory(url.deletingLastPathComponent())
         try autoreleasepool {
+            let seed = url.deletingLastPathComponent().appendingPathComponent("fixture-history.store")
             let coach = url.deletingLastPathComponent().appendingPathComponent("fixture-coach.store")
-            let container = try CloudSyncRestoration.makeContainer(legacyURL: url, coachURL: coach, cloudKitMode: .none)
+            let container = try CloudSyncRestoration.makeContainer(legacyURL: seed, coachURL: coach, cloudKitMode: .none)
             container.mainContext.insert(WeightEntry(id: id, weight: 88, weightUnit: "kg"))
             let workout = WorkoutSession(title: "Recovered original workout")
             let log = ExerciseLog(reps: 8, weight: 60, weightUnit: "kg", setNumber: 1, exerciseName: "Recovered bench")
@@ -21,6 +35,7 @@ enum RetainedHistoryRecoveryRegressionChecks {
                                      locations: Data(repeating: 17, count: 2_500_000))
             container.mainContext.insert(run)
             try container.mainContext.save()
+            try snapshotFixture(seed, to: url, writer: container)
         }
         return id
     }
@@ -113,18 +128,20 @@ enum RetainedHistoryRecoveryRegressionChecks {
         let (selectedLegacy, selectedRoot) = try paths("selected-with-missing-journal")
         let selectedID = try seedLegacy(at: selectedLegacy)
         let selected = try CoachLocalOwnership.newStagingStore(root: selectedRoot)
-        try CoachLocalOwnership.copyStore(from: selectedLegacy, to: selected)
-        try CoachLocalOwnership.copyAuxiliaryFiles(from: selectedLegacy, to: selected)
-        try CloudSyncRestoration.prepareClosedLocalStore(at: selected, modelTypes: PersistenceController.legacyModelTypes + CoachPersistence.modelTypes)
+        let selectedSeed = selectedLegacy.deletingLastPathComponent().appendingPathComponent("fixture-selected.store")
+        try CoachLocalOwnership.copyStore(from: selectedLegacy, to: selectedSeed)
+        try CoachLocalOwnership.copyAuxiliaryFiles(from: selectedLegacy, to: selectedSeed)
+        try CloudSyncRestoration.prepareClosedLocalStore(at: selectedSeed, modelTypes: PersistenceController.legacyModelTypes + CoachPersistence.modelTypes)
         var duplicateID = UUID()
         try autoreleasepool {
             let schema = PersistenceController.coachSchema
             let local = try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.recoveredConfigurationName,
-                schema: schema, url: selected, cloudKitDatabase: .none)])
+                schema: schema, url: selectedSeed, cloudKitDatabase: .none)])
             duplicateID = try local.mainContext.fetch(FetchDescriptor<RunningSession>()).first!.id
             local.mainContext.insert(RunningSession(id: duplicateID, distance: 6, distanceUnit: "km", duration: 1900,
                 notes: "Distinct retained duplicate", locations: Data(repeating: 23, count: 4096)))
             try local.mainContext.save()
+            try snapshotFixture(selectedSeed, to: selected, writer: local)
         }
         let missingJournal = CoachLocalOwnership.MigrationJournal(id: UUID(), source: selectedLegacy.path,
             directory: selected.deletingLastPathComponent().lastPathComponent, phase: "active", checkpoint: "retained")
@@ -165,12 +182,8 @@ enum RetainedHistoryRecoveryRegressionChecks {
             meal.protein = 147
             split.mainContext.insert(meal)
             try split.mainContext.save()
-            try withExtendedLifetime(split) {
-                for (source, copy) in [(stagedLegacy, history), (seedCoach, coach)] {
-                    try CoachLocalOwnership.copyStore(from: source, to: copy)
-                    try CoachLocalOwnership.copyAuxiliaryFiles(from: source, to: copy)
-                }
-            }
+            try snapshotFixture(stagedLegacy, to: history, writer: split)
+            try snapshotFixture(seedCoach, to: coach, writer: split)
         }
         let stagedBefore = try CoachLocalOwnership.rawCheckpoint(coach).identity
         guard let prepared = RetainedHistoryRecovery.candidates(legacy: stagedLegacy, root: stagedRoot)
@@ -197,14 +210,15 @@ enum RetainedHistoryRecoveryRegressionChecks {
         try CoachLocalOwnership.select(full, legacy: completedLegacy, root: completedRoot)
         let currentCoach = try CloudSyncRestoration.prepare(legacyURL: completedLegacy, ownershipRoot: completedRoot)
         let currentID = UUID()
-        try autoreleasepool {
-            let live = try CloudSyncRestoration.makeContainer(legacyURL: completedLegacy, coachURL: currentCoach, cloudKitMode: .none)
-            for row in try live.mainContext.fetch(FetchDescriptor<WeightEntry>()) { live.mainContext.delete(row) }
-            live.mainContext.insert(WeightEntry(id: currentID, weight: 91, weightUnit: "kg"))
-            let nutrition = CoachNutritionLog(); nutrition.protein = 190
-            live.mainContext.insert(nutrition)
-            try live.mainContext.save()
-        }
+        // This case tests the live pair named by the journal. Keep its writer
+        // open until recovery has verified both originals.
+        let live = try CloudSyncRestoration.makeContainer(legacyURL: completedLegacy, coachURL: currentCoach, cloudKitMode: .none)
+        for row in try live.mainContext.fetch(FetchDescriptor<WeightEntry>()) { live.mainContext.delete(row) }
+        live.mainContext.insert(WeightEntry(id: currentID, weight: 91, weightUnit: "kg"))
+        let nutrition = CoachNutritionLog()
+        nutrition.protein = 190
+        live.mainContext.insert(nutrition)
+        try live.mainContext.save()
         let journalURL = completedRoot.appendingPathComponent("iCloudRestoration/restoration.json")
         guard var journal = try JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as? [String: Any] else {
             throw CoachRepositoryError.invalidValue("completed recovery journal fixture is missing")
@@ -228,6 +242,7 @@ enum RetainedHistoryRecoveryRegressionChecks {
                     && CoachLocalOwnership.rawCheckpoint(currentCoach).identity == coachBefore
                     && Data(contentsOf: journalURL) == changedJournal,
                     "both active originals and their journal stay unchanged")
+        withExtendedLifetime(live) {}
         completed.loadRetainedHistoryCandidates()
         guard let older = completed.retainedHistoryCandidates.first(where: { $0.url == full }) else {
             throw CoachRepositoryError.invalidValue("older history was not available for explicit review")
@@ -357,8 +372,9 @@ enum RetainedHistoryRecoveryRegressionChecks {
         let activeDirectory = LocalHistoryContinuation.activeDirectory
         do {
             let schema = PersistenceController.coachSchema
+            let olderSeed = olderDirectory.appendingPathComponent("fixture-older.store")
             let older = try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.recoveredConfigurationName,
-                schema: schema, url: olderStore, cloudKitDatabase: .none)])
+                schema: schema, url: olderSeed, cloudKitDatabase: .none)])
             older.mainContext.insert(WeightEntry(id: olderWeightID, weight: 90, weightUnit: "kg"))
             try older.mainContext.save()
             LocalHistoryContinuation.activate(storeURL: olderStore)
@@ -370,6 +386,7 @@ enum RetainedHistoryRecoveryRegressionChecks {
             guard let jpeg = image.jpegData(compressionQuality: 0.9) else { throw CoachRepositoryError.invalidValue("synthetic JPEG") }
             photoID = try await CoachRepository(context: older.mainContext).importPhoto(data: jpeg, observedAt: Date(), pose: "synthetic")
             photoBytes = try Data(contentsOf: CoachPhotoStore.assetURL(for: "\(photoID.uuidString).jpg"))
+            try snapshotFixture(olderSeed, to: olderStore, writer: older)
         }
         newReopened.loadRetainedHistoryCandidates()
         let candidatesBeforeReview = newReopened.retainedHistoryCandidates.map(\.id).sorted()
