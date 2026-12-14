@@ -38,23 +38,30 @@ struct EditExerciseLogView: View {
         self.log = log
         self.isNew = isNew
         
-        // Initialize strength fields
-        _repsText = State(initialValue: String(log.reps))
-        _weightText = State(initialValue: String(format: "%.1f", log.weight))
+        // Initialize strength fields (leave empty when zero so placeholders show without select-all chrome)
+        _repsText = State(initialValue: log.reps > 0 ? String(log.reps) : "")
+        _weightText = State(initialValue: log.weight > 0 ? Self.formatEditableWeight(log.weight) : "")
         _weightUnit = State(initialValue: log.weightUnit)
         
         // Initialize cardio fields
         let totalSeconds = log.durationSeconds ?? 0
         _durationMinutes = State(initialValue: totalSeconds / 60)
         _durationSeconds = State(initialValue: totalSeconds % 60)
-        _distanceText = State(initialValue: log.distance != nil ? String(format: "%.2f", log.distance!) : "")
+        _distanceText = State(initialValue: (log.distance ?? 0) > 0 ? String(format: "%.2f", log.distance!) : "")
         _distanceUnit = State(initialValue: log.distanceUnit ?? "mi")
-        _caloriesText = State(initialValue: log.caloriesBurned != nil ? String(log.caloriesBurned!) : "")
-        _heartRateText = State(initialValue: log.avgHeartRate != nil ? String(log.avgHeartRate!) : "")
+        _caloriesText = State(initialValue: (log.caloriesBurned ?? 0) > 0 ? String(log.caloriesBurned!) : "")
+        _heartRateText = State(initialValue: (log.avgHeartRate ?? 0) > 0 ? String(log.avgHeartRate!) : "")
         
         // Initialize notes field
         _notesText = State(initialValue: log.notes ?? "")
         _isIsolated = State(initialValue: log.isIsolated)
+    }
+
+    private static func formatEditableWeight(_ value: Double) -> String {
+        if value.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f", value)
+        }
+        return String(format: "%.1f", value)
     }
     
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
@@ -69,12 +76,16 @@ struct EditExerciseLogView: View {
         return nil
     }
     
-    private func isCalisthenics(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        let keywords = ["push-up", "push ups", "push-ups", "pull-up", "pull ups", "pull-ups", "chin-up", "chin ups", "dips", "plank", "bodyweight", "sit-up", "crunch", "burpee", "mountain climber", "pushups", "pullups"]
-        if keywords.contains(where: { lower.contains($0) }) { return true }
-        let direct = Set(["Push-Ups", "Knee Push-Ups", "Wall Push-Ups", "Assisted Pull-Ups", "Pull-Ups", "Plank", "Bodyweight Squats"]) 
-        return direct.contains(name)
+    /// Same catalog-backed rule as the picker: bodyweight-equipment movements (honoring this
+    /// device's equipment tag), never assistance or cardio entries.
+    private var usesBodyweightPrefill: Bool {
+        let name = log.exerciseName ?? log.exerciseDefinition?.name ?? ""
+        let group = ExerciseCatalogMetadata.displayMuscleGroup(
+            name: name,
+            storedGroup: log.exerciseDefinition?.muscleGroup ?? ""
+        )
+        let override = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: ExerciseCatalogMetadata.normalize(name))
+        return ExerciseCatalogMetadata.usesBodyweightPrefill(name: name, muscleGroup: group, equipmentOverride: override)
     }
     
     // Helper to detect if this is a cardio exercise
@@ -198,27 +209,32 @@ struct EditExerciseLogView: View {
                         HStack {
                             Text("Reps")
                             Spacer()
-                            TextField("Reps", text: $repsText)
+                            TextField("0", text: $repsText)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($repsFocused)
-                                .onChange(of: repsFocused) { oldValue, newValue in
-                                    if newValue { selectAllText() }
+                                .accessibilityLabel("Reps")
+                                .onChange(of: repsFocused) { _, isFocused in
+                                    if isFocused && repsText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                                        repsText = ""
+                                    }
                                 }
-                                .onTapGesture { selectAllText() }
                         }
 
                         HStack {
                             Text("Weight")
                             Spacer()
-                            TextField("Weight", text: $weightText)
+                            TextField("0.0", text: $weightText)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($weightFocused)
-                                .onChange(of: weightFocused) { oldValue, newValue in
-                                    if newValue { selectAllText() }
+                                .accessibilityLabel("Weight")
+                                .onChange(of: weightFocused) { _, isFocused in
+                                    let trimmed = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if isFocused && (trimmed == "0" || trimmed == "0.0") {
+                                        weightText = ""
+                                    }
                                 }
-                                .onTapGesture { selectAllText() }
                         }
 
                         Picker("Unit", selection: $weightUnit) {
@@ -311,9 +327,9 @@ struct EditExerciseLogView: View {
                     repsFocused = true
                 }
                 // Auto-fill bodyweight for calisthenics sets with empty weight
-                if !isCardioExercise, (Double(weightText) ?? 0) <= 0, let name = log.exerciseName, isCalisthenics(name) {
+                if !isCardioExercise, (Double(weightText) ?? 0) <= 0, usesBodyweightPrefill {
                     if let bw = latestBodyWeight(preferredUnit: preferredWeightUnit) {
-                        weightText = String(format: "%.1f", bw)
+                        weightText = Self.formatEditableWeight(bw)
                         weightUnit = preferredWeightUnit
                     }
                 }
@@ -369,6 +385,14 @@ struct EditExerciseLogView: View {
                     .presentationDragIndicator(.visible)
                 }
             }
+            .alert("Unable to Save", isPresented: Binding(
+                get: { saveErrorMessage != nil },
+                set: { if !$0 { saveErrorMessage = nil } }
+            )) {
+                Button("OK") { saveErrorMessage = nil }
+            } message: {
+                Text(saveErrorMessage ?? "")
+            }
             .onDisappear {
                 // Clear focus and dismiss keyboard before saving edits
                 repsFocused = false
@@ -380,114 +404,162 @@ struct EditExerciseLogView: View {
                 if didCancelExplicitly {
                     // Draft fields are local state. Explicit cancellation of an
                     // existing set must leave the persisted model untouched.
-                    // A newly inserted set still needs to be removed.
-                    if isNew {
-                        modelContext.delete(log)
-                        _ = PersistenceSave.commit(modelContext, action: "cancel new set")
+                    // A newly inserted set is removed via deleteDraftLogIfNeeded().
+                    if isNew && !didDeleteNewDraft {
+                        _ = removeLogFromSessionAndDelete(action: "cancel new set")
                     }
                 } else if isNew && !didSaveExplicitly {
-                    // User canceled; remove the newly created set
-                    modelContext.delete(log)
-                    _ = PersistenceSave.commit(modelContext, action: "save changes")
-                } else if !didSaveExplicitly {
-                    // Persist current edits when dismissed without tapping Done
-                    if isCardioExercise {
-                        log.exerciseType = "cardio"
-                        log.durationSeconds = (durationMinutes * 60) + durationSeconds
-                        log.distance = Double(distanceText)
-                        log.distanceUnit = distanceUnit
-                        log.caloriesBurned = Int(caloriesText)
-                        log.avgHeartRate = Int(heartRateText)
-                        log.reps = 1
-                        log.weight = 0
-                        
-                        // Delete empty cardio sets
-                        if log.durationSeconds ?? 0 == 0 {
-                            modelContext.delete(log)
-                        }
-                    } else {
-                        log.exerciseType = "strength"
-                        let reps = Int(repsText) ?? log.reps
-                        let weight = Double(weightText) ?? log.weight
-                        log.reps = reps
-                        log.weight = weight
-                        log.weightUnit = weightUnit
-                        
-                        // Delete empty strength sets
-                        if reps == 0 {
-                            modelContext.delete(log)
-                        }
+                    // User dismissed without tapping Done; remove the newly created set.
+                    if !didDeleteNewDraft {
+                        _ = removeLogFromSessionAndDelete(action: "cancel new set")
                     }
-                    
-                    // Persist isolation choice only for strength work
-                    log.isIsolated = isCardioExercise ? false : isIsolated
-                    
-                    // Save notes
-                    log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
-                    
-                    _ = PersistenceSave.commit(modelContext, action: "save changes")
+                } else if !didSaveExplicitly {
+                    // Persist current edits when dismissed without tapping Done. Only a brand-new
+                    // empty draft is ever removed automatically; existing sets are always kept.
+                    if shouldRemoveEmptyDraft {
+                        _ = removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set")
+                        return
+                    }
+                    let snapshot = LogFieldSnapshot(log)
+                    applyDraftFields()
+                    if !PersistenceSave.commit(modelContext, action: "save changes") {
+                        // Never leave unsaved field edits queued on the shared context.
+                        snapshot.restore(to: log)
+                    }
                 }
             }
         }
     }
 
-    private func saveAndDismiss() {
-        didSaveExplicitly = true
-        
+    @discardableResult
+    private func removeLogFromSessionAndDelete(action: String) -> Bool {
+        let removed = ExerciseLogRemoval.remove(log, in: modelContext) { context in
+            PersistenceSave.commit(context, action: action) { message in
+                saveErrorMessage = message
+            }
+        }
+        if removed { didDeleteNewDraft = true }
+        return removed
+    }
+
+    /// True only for a brand-new draft that holds no data, decided from local state before any
+    /// field is written. Existing sets (zero-rep timed holds, notes, cardio with distance or
+    /// calories) are never removed except by an explicit delete.
+    private var shouldRemoveEmptyDraft: Bool {
+        guard isNew else { return false }
         if isCardioExercise {
-            // Save cardio data
+            return (durationMinutes * 60) + durationSeconds == 0
+        }
+        let (reps, _) = resolvedStrengthValues()
+        return reps == 0 && (log.durationSeconds ?? 0) == 0
+    }
+
+    /// Writes the editor's local fields onto `log`. Callers snapshot first and restore on a failed save.
+    private func applyDraftFields() {
+        if isCardioExercise {
             log.exerciseType = "cardio"
             log.durationSeconds = (durationMinutes * 60) + durationSeconds
             log.distance = Double(distanceText)
             log.distanceUnit = distanceUnit
             log.caloriesBurned = Int(caloriesText)
             log.avgHeartRate = Int(heartRateText)
-            // Set default values for strength fields
+            // Default values for strength fields
             log.reps = 1
             log.weight = 0
-            
-            // Delete empty cardio sets (no duration = meaningless)
-            if log.durationSeconds ?? 0 == 0 {
-                modelContext.delete(log)
-                _ = PersistenceSave.commit(modelContext, action: "save changes")
-                repsFocused = false
-                weightFocused = false
-                durationFocused = false
-                distanceFocused = false
-                notesFocused = false
-                dismissKeyboard()
-                dismiss()
-                return
-            }
         } else {
-            // Save strength data
             log.exerciseType = "strength"
-            let reps = Int(repsText) ?? log.reps
-            let weight = Double(weightText) ?? log.weight
+            let (reps, weight) = resolvedStrengthValues()
             log.reps = reps
             log.weight = weight
             log.weightUnit = weightUnit
-            
-            // Delete empty strength sets (no reps = meaningless)
-            if reps == 0 {
-                modelContext.delete(log)
-                _ = PersistenceSave.commit(modelContext, action: "save changes")
-                repsFocused = false
-                weightFocused = false
-                durationFocused = false
-                distanceFocused = false
-                notesFocused = false
-                dismissKeyboard()
-                dismiss()
+        }
+        // Isolation applies only to strength work; store nil notes when empty.
+        log.isIsolated = isCardioExercise ? false : isIsolated
+        log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
+    }
+
+    /// Strength values to persist from the text fields.
+    /// - Existing (synced) sets: an empty field keeps the stored value, so clearing a field
+    ///   never saves `0` and never silently deletes a set that already has data.
+    /// - Brand-new drafts: an empty reps field resolves to `0`, so the unused draft is removed.
+    private func resolvedStrengthValues() -> (reps: Int, weight: Double) {
+        let trimmedReps = repsText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedWeight = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let emptyReps = isNew ? 0 : log.reps
+        let emptyWeight = isNew ? 0 : log.weight
+        let reps = trimmedReps.isEmpty ? emptyReps : (Int(trimmedReps) ?? log.reps)
+        let weight = trimmedWeight.isEmpty ? emptyWeight : (Double(trimmedWeight) ?? log.weight)
+        return (reps, weight)
+    }
+
+    /// Value snapshot of every field this editor can change, used to revert in-memory
+    /// edits when a save fails so nothing half-applied stays queued on the shared context.
+    private struct LogFieldSnapshot {
+        let exerciseType: String?
+        let durationSeconds: Int?
+        let distance: Double?
+        let distanceUnit: String?
+        let caloriesBurned: Int?
+        let avgHeartRate: Int?
+        let reps: Int
+        let weight: Double
+        let weightUnit: String
+        let notes: String?
+        let isIsolated: Bool
+
+        init(_ log: ExerciseLog) {
+            exerciseType = log.exerciseType
+            durationSeconds = log.durationSeconds
+            distance = log.distance
+            distanceUnit = log.distanceUnit
+            caloriesBurned = log.caloriesBurned
+            avgHeartRate = log.avgHeartRate
+            reps = log.reps
+            weight = log.weight
+            weightUnit = log.weightUnit
+            notes = log.notes
+            isIsolated = log.isIsolated
+        }
+
+        func restore(to log: ExerciseLog) {
+            log.exerciseType = exerciseType
+            log.durationSeconds = durationSeconds
+            log.distance = distance
+            log.distanceUnit = distanceUnit
+            log.caloriesBurned = caloriesBurned
+            log.avgHeartRate = avgHeartRate
+            log.reps = reps
+            log.weight = weight
+            log.weightUnit = weightUnit
+            log.notes = notes
+            log.isIsolated = isIsolated
+        }
+    }
+
+    private func saveAndDismiss() {
+        if shouldRemoveEmptyDraft {
+            // Nothing was written to `log`; a failed removal leaves it exactly as saved.
+            guard removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set") else {
                 return
             }
+            finishAndDismiss()
+            return
         }
-        
-        // Save notes (store nil if empty to save space)
-        log.notes = notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notesText
-        log.isIsolated = isCardioExercise ? false : isIsolated
-        
-        _ = PersistenceSave.commit(modelContext, action: "save changes")
+
+        let snapshot = LogFieldSnapshot(log)
+        applyDraftFields()
+        let saved = PersistenceSave.commit(modelContext, action: "save changes") { message in
+            saveErrorMessage = message
+        }
+        guard saved else {
+            snapshot.restore(to: log)
+            return
+        }
+        finishAndDismiss()
+    }
+
+    private func finishAndDismiss() {
+        didSaveExplicitly = true
         repsFocused = false
         weightFocused = false
         durationFocused = false
@@ -499,9 +571,17 @@ struct EditExerciseLogView: View {
 
     @State private var didSaveExplicitly: Bool = false
     @State private var didCancelExplicitly: Bool = false
+    @State private var didDeleteNewDraft: Bool = false
+    @State private var saveErrorMessage: String? = nil
 
     private func cancelAndDismiss() {
         didCancelExplicitly = true
+        if isNew && !didDeleteNewDraft {
+            guard removeLogFromSessionAndDelete(action: "cancel new set") else {
+                didCancelExplicitly = false
+                return
+            }
+        }
         repsFocused = false
         weightFocused = false
         durationFocused = false
@@ -509,14 +589,6 @@ struct EditExerciseLogView: View {
         notesFocused = false
         dismissKeyboard()
         dismiss()
-    }
-
-    private func selectAllText() {
-        #if os(iOS)
-        DispatchQueue.main.async {
-            UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
-        }
-        #endif
     }
 
     private func showHistoryForExercise(name: String) { historyExerciseName = name }

@@ -1281,6 +1281,10 @@ struct SettingsView: View {
         LiveActivityManager.shared.end()
         // The reverse-geocode cache is derived from run start points; drop it too.
         Task { await MapSearchService.shared.clearAll() }
+        // Clear device-local picker preferences last, after the SwiftData purge has committed.
+        // A preference-file error must never abort Coach asset removal, notification
+        // cancellation, or RunTracker teardown above.
+        try? ExerciseCatalogPreferencesStore.shared.clearAll()
     }
 }
 
