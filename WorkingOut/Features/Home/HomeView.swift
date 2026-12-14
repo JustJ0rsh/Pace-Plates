@@ -692,6 +692,7 @@ struct HomeView: View {
             VStack(spacing: 16) {
                 HomeTodayCard(
                     workoutSessions: workoutSessions,
+                    runningSessions: runningSessions,
                     weightEntries: weightEntries,
                     preferredWeightUnit: preferredWeightUnit,
                     distanceUnit: distanceUnit,

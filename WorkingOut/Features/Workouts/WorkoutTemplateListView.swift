@@ -784,7 +784,11 @@ struct ExerciseTemplateRow: View {
                 .foregroundColor(.white)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(AppTheme.accentColor))
-            
+
+            let art = ExerciseCatalogArtwork.resolve(name: exercise.name, storedMuscleGroup: "")
+            ExerciseThumbnailView(illustration: art.illustration, equipment: art.equipment, size: 34)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
             VStack(alignment: .leading, spacing: 4) {
                 Text(exercise.name)
                     .font(.subheadline)

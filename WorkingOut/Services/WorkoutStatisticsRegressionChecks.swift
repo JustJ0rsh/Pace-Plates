@@ -267,7 +267,394 @@ enum WorkoutStatisticsRegressionChecks {
         try check(!WorkoutStatistics.hasActivity(health), "nonfinite Health duration is excluded")
         health.executionStatusRaw = "unknown"; health.healthDuration = 600
         try check(!WorkoutStatistics.hasActivity(health), "unknown status is not silently promoted")
+
+        // MARK: - Est. 1RM projection checks
+        let e1rmManual = session("Manual 1RM")
+        let benchDef = ExerciseDefinition(name: "Bench Press", muscleGroup: "Chest")
+        context.insert(benchDef)
+        let manualBench = log(e1rmManual, reps: 5, weight: 100, completed: false)
+        manualBench.exerciseName = "Bench Press"
+        manualBench.exerciseDefinition = benchDef
+        let manualSets = WorkoutStatistics.confirmedStrengthSets(in: e1rmManual)
+        let manual1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(from: manualSets, targetUnit: "kg")
+        // 100 * (1 + 5/30) = 116.666...
+        try check(abs((manual1RM["bench press"] ?? 0) - (100.0 * (1.0 + 5.0 / 30.0))) < 0.01,
+                  "unchecked manual strength set contributes to Est. 1RM")
+
+        // Checked planned set prescribing 100 kg but recording 60 kg x 5 -> 70 kg Est. 1RM
+        let e1rmPlanned = session("Planned 1RM")
+        e1rmPlanned.plannedSessionID = UUID()
+        let plannedSquat = log(e1rmPlanned, reps: 5, weight: 100, completed: true)
+        plannedSquat.exerciseName = "Barbell Back Squat"
+        plannedSquat.actualReps = 5
+        plannedSquat.actualWeight = 60
+        let uncheckedPlanned = log(e1rmPlanned, reps: 5, weight: 200, completed: false)
+        uncheckedPlanned.exerciseName = "Barbell Back Squat"
+        let zeroActualPlanned = log(e1rmPlanned, reps: 5, weight: 250, completed: true)
+        zeroActualPlanned.exerciseName = "Barbell Back Squat"
+        zeroActualPlanned.actualReps = 0
+        zeroActualPlanned.actualWeight = 0
+        let planned1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmPlanned),
+            targetUnit: "kg"
+        )
+        try check(abs((planned1RM["barbell back squat"] ?? 0) - 70.0) < 0.01,
+                  "checked planned set uses explicit actuals and never falls back to target or unchecked sets")
+
+        // Unilateral set uses per-side reps (60 kg x 5 per side -> 70 kg, NOT 80 kg)
+        let e1rmUnilateral = session("Unilateral 1RM")
+        let unilateralRow = log(e1rmUnilateral, reps: 5, weight: 60, completed: false)
+        unilateralRow.weightUnit = "kgs"
+        unilateralRow.exerciseName = "Dumbbell Rows"
+        unilateralRow.isIsolated = true
+        let unilateral1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmUnilateral),
+            targetUnit: "kg"
+        )
+        try check(abs((unilateral1RM["dumbbell rows"] ?? 0) - 70.0) < 0.01,
+                  "unilateral Est. 1RM uses per-limb reps and unit aliases")
+
+        // Assistance load basis excluded; high reps capped at 12 (100 kg x 30 -> 140 kg, not 200 kg)
+        let e1rmEdge = session("Edge 1RM")
+        let assisted = log(e1rmEdge, reps: 8, weight: 30, completed: false)
+        assisted.exerciseName = "Assisted Pull-Ups"
+        assisted.loadBasis = "assistance"
+        let highRep = log(e1rmEdge, reps: 30, weight: 100, completed: false)
+        highRep.exerciseName = "Leg Press"
+        let edge1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmEdge),
+            targetUnit: "kg"
+        )
+        try check(edge1RM["assisted pull ups"] == nil,
+                  "assistance load basis is excluded from Est. 1RM")
+        try check(abs((edge1RM["leg press"] ?? 0) - 140.0) < 0.01,
+                  "high-rep Epley estimate is capped at 12 reps to avoid inflation")
+
+        // Mixed explicit load bases suppressed as ambiguous
+        let e1rmMixed = session("Mixed Basis 1RM")
+        let basisA = log(e1rmMixed, reps: 5, weight: 40, completed: false)
+        basisA.exerciseName = "Dumbbell Press"
+        basisA.loadBasis = "perImplement"
+        let basisB = log(e1rmMixed, reps: 5, weight: 80, completed: false)
+        basisB.exerciseName = "Dumbbell Press"
+        basisB.loadBasis = "totalExternal"
+        let mixed1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: e1rmMixed),
+            targetUnit: "kg"
+        )
+        try check(mixed1RM["dumbbell press"] == nil,
+                  "conflicting explicit load bases suppress ambiguous Est. 1RM")
+
+        // Coach-style log with nil exerciseDefinition attributes via exerciseName
+        let coachStyle = session("Coach Log 1RM")
+        let coachLog = log(coachStyle, reps: 1, weight: 225, completed: false)
+        coachLog.weightUnit = "lbs"
+        coachLog.exerciseName = "Deadlifts"
+        coachLog.exerciseDefinition = nil
+        let coach1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: coachStyle),
+            targetUnit: "lbs"
+        )
+        try check(abs((coach1RM["deadlifts"] ?? 0) - 225.0) < 0.01,
+                  "1-rep Coach log without ExerciseDefinition link attributes by normalized name")
+
+        // Mixed unspecified (nil) + explicit loadBasis is suppressed as ambiguous
+        let mixedNil = session("Mixed Nil Basis 1RM")
+        let nilBasisLog = log(mixedNil, reps: 5, weight: 100, completed: false)
+        nilBasisLog.exerciseName = "Bicep Curls"
+        nilBasisLog.loadBasis = nil
+        let explicitBasisLog = log(mixedNil, reps: 5, weight: 40, completed: false)
+        explicitBasisLog.exerciseName = "Bicep Curls"
+        explicitBasisLog.loadBasis = "perImplement"
+        let mixedNil1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: mixedNil),
+            targetUnit: "kg"
+        )
+        try check(mixedNil1RM["bicep curls"] == nil,
+                  "unspecified load basis mixed with explicit load basis suppresses ambiguous Est. 1RM")
+
+        // Manual Assisted Pull-Ups without explicit loadBasis is still excluded from Est. 1RM
+        let assistedNameSession = session("Assisted Name 1RM")
+        let assistedByName = log(assistedNameSession, reps: 8, weight: 80, completed: false)
+        assistedByName.exerciseName = "Assisted Pull-Ups"
+        assistedByName.loadBasis = nil
+        let assistedName1RM = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: assistedNameSession),
+            targetUnit: "kg"
+        )
+        try check(assistedName1RM["assisted pull ups"] == nil,
+                  "manual assisted exercise is excluded from Est. 1RM even when loadBasis is nil")
+
+        // Unrealistic finite huge values (e.g. 1e20) are rejected before display formatting
+        let hugeE1RM = session("Huge 1RM")
+        let huge1RMLog = log(hugeE1RM, reps: 5, weight: 1e20, completed: false)
+        huge1RMLog.exerciseName = "Squats"
+        let hugeResult = WorkoutStatistics.estimatedOneRepMaxByExercise(
+            from: WorkoutStatistics.confirmedStrengthSets(in: hugeE1RM),
+            targetUnit: "kg"
+        )
+        try check(hugeResult["squats"] == nil,
+                  "out-of-range finite weights cannot produce overflow-trapping Est. 1RM values")
+
+        // Confirmed history sets agree with WorkoutStatistics (planned unchecked excluded, explicit actuals used)
+        let historyRows = WorkoutStatistics.confirmedHistorySets(
+            in: e1rmPlanned,
+            normalizedExerciseName: "barbell back squat"
+        )
+        try check(historyRows.count == 1 && historyRows.first?.summaryText == "5 reps @ 60.0 kg",
+                  "confirmed history sets use explicit planned actuals and omit unchecked or zero-actual targets")
+
+        // MARK: - @MainActor vs nonisolated background parity across every fixture above
+        try context.save()
+        let liveSessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+        try check(liveSessions.count >= 20, "parity covers every persisted statistics fixture")
+        for fixture in liveSessions {
+            let mainPrints = WorkoutStatistics.mainActorMeasurementFingerprints(in: fixture)
+            let backgroundPrints = WorkoutStatistics.backgroundMeasurementFingerprints(in: fixture)
+            try check(mainPrints == backgroundPrints,
+                      "MainActor and nonisolated measurements agree for \(fixture.title)")
+            try check(Self.strengthProjection(mainPrints, logs: fixture.exerciseLogs ?? [])
+                        == Self.strengthProjection(WorkoutStatistics.confirmedStrengthSets(in: fixture)),
+                      "nonisolated confirmed strength sets match MainActor measurements for \(fixture.title)")
+        }
+
+        // Same store read on the MainActor and on a detached background context (as the picker does).
+        let mainReader = ModelContext(container)
+        mainReader.autosaveEnabled = false
+        let mainSnapshot = Self.paritySnapshot(sessions: try mainReader.fetch(FetchDescriptor<WorkoutSession>()))
+        let mainActorFingerprints = Dictionary(uniqueKeysWithValues: try mainReader.fetch(FetchDescriptor<WorkoutSession>()).map {
+            ($0.id, WorkoutStatistics.mainActorMeasurementFingerprints(in: $0))
+        })
+        let backgroundBox = ParityResultBox()
+        let finished = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            let backgroundContext = ModelContext(container)
+            backgroundContext.autosaveEnabled = false
+            let sessions = (try? backgroundContext.fetch(FetchDescriptor<WorkoutSession>())) ?? []
+            backgroundBox.store(Self.paritySnapshot(sessions: sessions))
+            finished.signal()
+        }
+        finished.wait()
+        let backgroundSnapshot = backgroundBox.value
+        try check(backgroundSnapshot != nil && backgroundSnapshot?.fingerprints.count == mainSnapshot.fingerprints.count,
+                  "background context reads every fixture session")
+        try check(backgroundSnapshot?.fingerprints == mainSnapshot.fingerprints,
+                  "background-context measurements equal MainActor-context measurements")
+        try check(backgroundSnapshot?.fingerprints == mainActorFingerprints,
+                  "background measurements equal the @MainActor confirmedLogs projection")
+        try check(backgroundSnapshot?.strengthSets == mainSnapshot.strengthSets,
+                  "background confirmed strength sets equal MainActor-context strength sets")
+        for unit in ["kg", "lbs"] {
+            try check(backgroundSnapshot?.oneRepMax[unit] == mainSnapshot.oneRepMax[unit],
+                      "background Est. 1RM equals MainActor Est. 1RM in \(unit)")
+        }
+
+        // ExerciseLogRemoval: a failed delete never leaves a pending delete or half-applied edit
+        // queued on the shared context, and never discards unrelated pending edits.
+        let removalSession = session("Removal Fixture")
+        let removalTarget = log(removalSession, reps: 6, weight: 20)
+        let removalNeighbor = log(removalSession, reps: 3, weight: 15)
+        try context.save()
+        removalNeighbor.notes = "Unrelated pending edit"
+        var removalSaveCalls = 0
+        let failedRemoval = ExerciseLogRemoval.remove(removalTarget, in: context) { ctx in
+            removalSaveCalls += 1
+            return removalSaveCalls == 1 ? (try? ctx.save()) != nil : false
+        }
+        try check(!failedRemoval && removalSaveCalls == 2,
+                  "failed delete save reports failure after flushing unrelated edits first")
+        try check(!context.hasChanges, "failed delete leaves nothing queued on the shared context")
+        try check(!removalTarget.isDeleted && removalTarget.workoutSession?.id == removalSession.id
+                    && (removalSession.exerciseLogs ?? []).contains { $0.id == removalTarget.id },
+                  "failed delete restores the log and its session membership")
+        try context.save()
+        let removalTargetID = removalTarget.id, removalNeighborID = removalNeighbor.id
+        let removalFresh = ModelContext(container)
+        let freshLogs = try removalFresh.fetch(FetchDescriptor<ExerciseLog>())
+        try check(freshLogs.contains { $0.id == removalTargetID && $0.workoutSession?.id == removalSession.id },
+                  "failed delete followed by a real save keeps the log persisted")
+        try check(freshLogs.first { $0.id == removalNeighborID }?.notes == "Unrelated pending edit",
+                  "failed delete never discards an unrelated pending edit")
+        removalNeighbor.notes = "Second pending edit"
+        let failedFlush = ExerciseLogRemoval.remove(removalTarget, in: context) { _ in false }
+        try check(!failedFlush && !removalTarget.isDeleted && removalTarget.workoutSession?.id == removalSession.id,
+                  "a failed flush stops before the log is detached or deleted")
+        try context.save()
+        let removed = ExerciseLogRemoval.remove(removalTarget, in: context) { (try? $0.save()) != nil }
+        let afterRemoval = try ModelContext(container).fetch(FetchDescriptor<ExerciseLog>())
+        try check(removed && !afterRemoval.contains { $0.id == removalTargetID }
+                    && afterRemoval.first { $0.id == removalNeighborID }?.notes == "Second pending edit",
+                  "a successful removal deletes only the target log")
+
+        // Recognized external load bases (picker Est. 1RM gate for bodyweight movements).
+        for basis in ["totalExternal", "perImplement", "addedToBodyweight", " TotalExternal "] {
+            try check(WorkoutStatistics.isRecognizedExternalLoadBasis(basis), "\(basis) is a recognized external load basis")
+        }
+        for basis in [nil, "", "assistance", "bodyweight", "bogus"] as [String?] {
+            try check(!WorkoutStatistics.isRecognizedExternalLoadBasis(basis),
+                      "\(basis ?? "nil") is not a recognized external load basis")
+        }
+
+        #if os(iOS) || PACE_CATALOG_HOST_CHECKS
+        // Catalog metadata and Coach catalog choices. Compiled into the app's Debug build; on the
+        // host these need ExerciseCatalogMetadata/Resolver and CoachPlanValidator in the compile set.
+        try check(!ExerciseCatalogMetadata.usesBodyweightPrefill(name: "Cable Crunch", muscleGroup: "Core"),
+                  "Cable Crunch (cable) never prefills body weight")
+        for name in ["Push Up", "Push-Ups", "Pull-Ups", "Wall Sits", "Plank"] {
+            try check(ExerciseCatalogMetadata.usesBodyweightPrefill(name: name), "\(name) prefills body weight")
+        }
+        for name in ["Assisted Pull-Ups", "Assisted Dips"] {
+            try check(!ExerciseCatalogMetadata.usesBodyweightPrefill(name: name, equipmentOverride: .bodyweight),
+                      "\(name) never prefills body weight")
+        }
+        try check(!ExerciseCatalogMetadata.usesBodyweightPrefill(name: "Burpees", muscleGroup: "Cardio")
+                    && !ExerciseCatalogMetadata.usesBodyweightPrefill(name: "Burpees"),
+                  "cardio bodyweight entries never prefill body weight")
+        try check(!ExerciseCatalogMetadata.isUsableExerciseName("---") && !ExerciseCatalogMetadata.isUsableExerciseName("!!!")
+                    && !ExerciseCatalogMetadata.isUsableExerciseName("   ") && ExerciseCatalogMetadata.isUsableExerciseName("Row 2"),
+                  "punctuation-only exercise names are rejected")
+        try check(ExerciseCatalogMetadata.launchSynonymMerge(forName: "rows", muscleGroup: "Back") == nil
+                    && ExerciseCatalogMetadata.launchSynonymMerge(forName: "Rows", muscleGroup: "Back") != nil
+                    && ExerciseCatalogMetadata.launchSynonymMerge(forName: " Rows ", muscleGroup: "Back") != nil
+                    && ExerciseCatalogMetadata.launchSynonymMerge(forName: "Rows", muscleGroup: "Chest") == nil,
+                  "launch synonym merge matches exact trimmed name and exact group only")
+
+        for name in ["Abductor", "Seated Abductor", "Outer Thigh", "Leg Abductor"] {
+            let art = ExerciseCatalogMetadata.resolve(name: name, muscleGroup: "Other")
+            try check(art.equipment == .machine && art.illustration == .hipAbduction, "\(name) maps to Legs hip abduction machine")
+            try check(ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Other") == "Legs"
+                        && ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Shoulders") == "Legs",
+                      "\(name) displays under Legs even if stored under Other or Shoulders")
+        }
+        for name in ["Adductor", "Seated Adductor", "Inner Thigh", "Leg Adductor"] {
+            let art = ExerciseCatalogMetadata.resolve(name: name, muscleGroup: "Other")
+            try check(art.equipment == .machine && art.illustration == .hipAdduction, "\(name) maps to Legs hip adduction machine")
+            try check(ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Other") == "Legs"
+                        && ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: "Delts") == "Legs",
+                      "\(name) displays under Legs even if stored under Other or Delts")
+        }
+        try check(ExerciseCatalogMetadata.resolve(name: "Dumbbell Shoulder Abduction", muscleGroup: "Shoulders").illustration == .lateralRaise,
+                  "shoulder abduction never maps to seated hip abduction")
+        try check(ExerciseCatalogMetadata.resolve(name: "Glute Ham Raise", muscleGroup: "").illustration == .backExtension
+                    && ExerciseCatalogMetadata.displayMuscleGroup(name: "Glute Ham Raise", storedGroup: "") == "Legs",
+                  "Glute Ham Raise maps to Legs posterior-chain artwork, never lateral raise")
+        try check(ExerciseCatalogMetadata.resolve(name: "Nordic Curl", muscleGroup: "").illustration == .legCurl
+                    && ExerciseCatalogMetadata.displayMuscleGroup(name: "Nordic Curl", storedGroup: "") == "Legs",
+                  "Nordic Curl maps to Legs leg curl, never bicep curl")
+        try check(ExerciseCatalogMetadata.resolve(name: "Bench Dips", muscleGroup: "").illustration == .dip,
+                  "Bench Dips maps to dips, never bench press")
+        try check(ExerciseCatalogMetadata.resolve(name: "DB Step Up", muscleGroup: "") == (.dumbbell, .stepUp),
+                  "DB Step Up resolves dumbbell step-up")
+        try check(ExerciseCatalogMetadata.displayMuscleGroup(name: "Back Squat - Set 1", storedGroup: "") == "Legs"
+                    && ExerciseCatalogMetadata.resolve(name: "Back Squat - Set 1", muscleGroup: "") == (.barbell, .backSquat),
+                  "template set suffixes resolve to the base exercise")
+
+        let benchID = UUID()
+        let inlineChoice = CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press", existing: [])
+        try check(inlineChoice.key == benchID.uuidString && inlineChoice.catalogExerciseId == benchID.uuidString
+                    && inlineChoice.equipment.isEmpty, "new Coach catalog choice never carries local equipment tags")
+        var authoredBench = inlineChoice
+        authoredBench.equipment = ["Barbell"]
+        let phase = CoachPhase(title: "Phase 1", advanceMode: .scheduled)
+        let pattern = CoachWeekPattern(title: "Week pattern 1")
+        var coachDocument = CoachPlanDocument(title: "Fixture", goal: "Strength", phases: [phase],
+                                              weekPatterns: [pattern], weeks: [.init(phaseId: phase.id, weekPatternId: pattern.id)])
+        let strengthSet = CoachStrengthSet(role: .working, target: .reps(min: 8, max: 12))
+        coachDocument.sessionTemplates.append(.strength(.init(title: "A", exercises: [
+            .init(exercise: authoredBench, prescriptionBasis: .total, loadBasis: .totalExternal, sets: [strengthSet])
+        ])))
+        let catalogChoice = CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press",
+                                                      existing: CoachCatalogChoice.authoredChoices(in: coachDocument))
+        try check(catalogChoice == authoredBench, "catalog pick reuses the program's authored choice verbatim")
+        coachDocument.sessionTemplates.append(.strength(.init(title: "B", exercises: [
+            .init(exercise: catalogChoice, prescriptionBasis: .total, loadBasis: .totalExternal, sets: [strengthSet],
+                  substitutions: [CoachCatalogChoice.choice(definitionID: benchID, name: "Bench Press",
+                                                            existing: CoachCatalogChoice.authoredChoices(in: coachDocument))])
+        ])))
+        // The app bundle carries the schema; the host run reads it from the source tree.
+        let schemaURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/Coach/coach-plan-v1.schema.json")
+        let validator = CoachPlanValidator(schemaData: try? Data(contentsOf: schemaURL))
+        var validationIssues: [CoachValidationIssue] = []
+        do { _ = try validator.validate(coachDocument) } catch let error as CoachValidationError { validationIssues = error.issues }
+        try check(validationIssues.isEmpty,
+                  "mixing inline and catalog choices for one definition validates with no key conflicts: \(validationIssues.map(\.message))")
+        // Control: the old behavior (a fresh choice ignoring the authored equipment) is flagged.
+        var leakingDocument = coachDocument
+        leakingDocument.sessionTemplates.append(.strength(.init(title: "C", exercises: [
+            .init(exercise: inlineChoice, prescriptionBasis: .total, loadBasis: .totalExternal, sets: [strengthSet])
+        ])))
+        var leakingIssues: [CoachValidationIssue] = []
+        do { _ = try validator.validate(leakingDocument) } catch let error as CoachValidationError { leakingIssues = error.issues }
+        try check(leakingIssues.contains { $0.path.hasSuffix(".key") }, "conflicting choices under one key are still rejected")
+        #endif
+
         return count
+    }
+
+    // MARK: - Parity helpers
+
+    private struct StrengthKey: Hashable, Sendable {
+        let name: String
+        let reps: Int
+        let weightBits: UInt64
+        let unit: String
+    }
+
+    private struct ParitySnapshot: Equatable, Sendable {
+        var fingerprints: [UUID: [String]]
+        var strengthSets: [UUID: [StrengthKey: Int]]
+        var oneRepMax: [String: [String: Double]]
+    }
+
+    private final class ParityResultBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: ParitySnapshot?
+        func store(_ snapshot: ParitySnapshot) { lock.lock(); stored = snapshot; lock.unlock() }
+        var value: ParitySnapshot? { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    nonisolated private static func paritySnapshot(sessions: [WorkoutSession]) -> ParitySnapshot {
+        var fingerprints: [UUID: [String]] = [:]
+        var strengthSets: [UUID: [StrengthKey: Int]] = [:]
+        var allSets: [WorkoutStatistics.ConfirmedStrengthSet] = []
+        for session in sessions {
+            fingerprints[session.id] = WorkoutStatistics.backgroundMeasurementFingerprints(in: session)
+            let sets = WorkoutStatistics.confirmedStrengthSets(in: session)
+            strengthSets[session.id] = strengthProjection(sets)
+            allSets.append(contentsOf: sets)
+        }
+        var oneRepMax: [String: [String: Double]] = [:]
+        for unit in ["kg", "lbs"] {
+            oneRepMax[unit] = WorkoutStatistics.estimatedOneRepMaxByExercise(from: allSets, targetUnit: unit)
+        }
+        return ParitySnapshot(fingerprints: fingerprints, strengthSets: strengthSets, oneRepMax: oneRepMax)
+    }
+
+    nonisolated private static func strengthProjection(_ sets: [WorkoutStatistics.ConfirmedStrengthSet]) -> [StrengthKey: Int] {
+        var result: [StrengthKey: Int] = [:]
+        for set in sets {
+            result[StrengthKey(name: set.normalizedExerciseName, reps: set.reps,
+                               weightBits: set.weight.bitPattern, unit: set.weightUnit), default: 0] += 1
+        }
+        return result
+    }
+
+    /// The strength sets the MainActor measurement implies: positive reps, finite positive weight, a name.
+    private static func strengthProjection(_ fingerprints: [String], logs: [ExerciseLog]) -> [StrengthKey: Int] {
+        let logsByID = Dictionary(logs.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
+        var result: [StrengthKey: Int] = [:]
+        for print in fingerprints {
+            let parts = print.split(separator: "|").map(String.init)
+            guard parts.count == 4, parts[1] == "strength", let reps = Int(parts[2]),
+                  let bits = UInt64(parts[3]), let log = logsByID[parts[0]] else { continue }
+            let weight = Double(bitPattern: bits)
+            guard reps > 0, weight.isFinite, weight > 0 else { continue }
+            let name = WorkoutStatistics.normalizeExerciseName(log.exerciseDefinition?.name ?? log.exerciseName ?? "")
+            guard !name.isEmpty else { continue }
+            result[StrengthKey(name: name, reps: reps, weightBits: bits, unit: log.weightUnit), default: 0] += 1
+        }
+        return result
     }
 }
 #endif

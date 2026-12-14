@@ -66,8 +66,18 @@ struct CoachTodayView: View {
     @State private var backupActivity = CoachBackupStatusSection.Activity()
     @AppStorage(CoachBackupReminder.lastExportKey) private var lastExportStored: Double = 0
     @State private var planFromAnotherDevice = false
-    @State private var appearances = 0
+    /// Plain reference box: mutating it never invalidates `body`, so re-appearance and scene
+    /// activation re-checks never force an extra synchronous `today()` render.
+    @State private var appearanceTracker = AppearanceTracker()
+    @Environment(\.scenePhase) private var scenePhase
     var compact = false
+
+    private final class AppearanceTracker {
+        var hasAppeared = false
+        /// Plan last shown with the other-device notice; re-resolved through `plans` before use.
+        var currentPlanID: PersistentIdentifier?
+        var refreshTask: Task<Void, Never>?
+    }
 
     /// Changes whenever Coach records may have been added here: a session's
     /// status changes, a check-in sheet closes, or a backup is exported.
@@ -87,14 +97,58 @@ struct CoachTodayView: View {
             }
         }
         .sheet(item: $checkIn) { destination in CoachCheckInView(destination: destination) }
-        .task(id: BackupRefreshKey(statuses: occurrences.map(\.status), checkInOpen: checkIn != nil, lastExport: lastExportStored)) {
-            refreshBackupActivity()
+        .task(id: BackupRefreshKey(statuses: occurrences.map(\.status), checkInOpen: checkIn != nil,
+                                   lastExport: lastExportStored)) {
+            await refreshBackupActivityAsync()
         }
-        .onAppear { appearances += 1; refreshBackupActivity() }
+        .onAppear {
+            // First appearance is covered by the `.task`s; re-appearances (tab switch back,
+            // Settings restore) re-check directly without invalidating `body`.
+            if appearanceTracker.hasAppeared {
+                scheduleRecheck()
+            } else {
+                appearanceTracker.hasAppeared = true
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { scheduleRecheck() }
+        }
+        .onDisappear {
+            appearanceTracker.refreshTask?.cancel()
+            appearanceTracker.refreshTask = nil
+        }
     }
 
-    private func refreshBackupActivity() {
-        backupActivity = CoachBackupStatusSection.activity(modelContext, since: CoachBackupReminder.date(fromStored: lastExportStored))
+    /// Re-checks backup counts and the other-device notice; state is assigned only on change.
+    private func scheduleRecheck() {
+        appearanceTracker.refreshTask?.cancel()
+        appearanceTracker.refreshTask = Task { @MainActor in
+            await refreshBackupActivityAsync()
+            guard !Task.isCancelled else { return }
+            if let id = appearanceTracker.currentPlanID, let plan = plans.first(where: { $0.persistentModelID == id }) {
+                refreshOtherDeviceNotice(for: plan)
+            }
+        }
+    }
+
+    private func refreshOtherDeviceNotice(for plan: TrainingPlan) {
+        let fromOther = (try? CoachRepository(context: modelContext).isFromAnotherDevice(plan)) == true
+        if planFromAnotherDevice != fromOther { planFromAnotherDevice = fromOther }
+    }
+
+    private func refreshBackupActivityAsync() async {
+        guard !compact, CoachPersistence.isLocal(modelContext) else { return }
+        let container = modelContext.container
+        let since = CoachBackupReminder.date(fromStored: lastExportStored)
+        let computed = await Task.detached(priority: .utility) {
+            let backgroundContext = ModelContext(container)
+            backgroundContext.autosaveEnabled = false
+            return CoachBackupStatusSection.countActivity(in: backgroundContext, since: since)
+        }.value
+        guard !Task.isCancelled else { return }
+        if backupActivity != computed {
+            backupActivity = computed
+        }
     }
 
     @ViewBuilder private var backupReminder: some View {
@@ -128,9 +182,11 @@ struct CoachTodayView: View {
                         }
                         Text(Date(), format: .dateTime.weekday(.wide).month().day()).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    // Rechecked on each appearance so a restored backup clears the notice.
-                    .task(id: "\(plan.currentRevisionID?.uuidString ?? "")-\(appearances)") {
-                        planFromAnotherDevice = (try? CoachRepository(context: modelContext).isFromAnotherDevice(plan)) == true
+                    // Rechecked when the revision or backup export changes; re-appearance and scene
+                    // activation re-check via `scheduleRecheck()`, so a restored backup clears the notice.
+                    .task(id: "\(plan.currentRevisionID?.uuidString ?? "")-\(lastExportStored)") {
+                        appearanceTracker.currentPlanID = plan.persistentModelID
+                        refreshOtherDeviceNotice(for: plan)
                     }
                 }
                 .accessibilityIdentifier("coach.plan.current")
@@ -160,8 +216,9 @@ struct CoachTodayView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("coach.plan.saved")
-                    .task(id: "\(savedPlan.currentRevisionID?.uuidString ?? "")-\(appearances)") {
-                        planFromAnotherDevice = (try? CoachRepository(context: modelContext).isFromAnotherDevice(savedPlan)) == true
+                    .task(id: "\(savedPlan.currentRevisionID?.uuidString ?? "")-\(lastExportStored)") {
+                        appearanceTracker.currentPlanID = savedPlan.persistentModelID
+                        refreshOtherDeviceNotice(for: savedPlan)
                     }
                 }
             } else {

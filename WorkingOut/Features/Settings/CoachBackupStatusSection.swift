@@ -37,12 +37,17 @@ struct CoachBackupStatusSection: View {
         return ((try? context.fetchCount(FetchDescriptor<CoachProgressPhoto>())) ?? 0) > 0
     }
 
-    struct Activity: Equatable { var hasRecords = false; var newSinceExport = 0 }
+    struct Activity: Equatable, Sendable { var hasRecords = false; var newSinceExport = 0 }
 
     /// Counts Coach records by their creation dates. Calendar mappings and
     /// suggestions are derived, so they don't count as data to back up.
     static func activity(_ context: ModelContext, since lastExport: Date?) -> Activity {
         guard CoachPersistence.isLocal(context) else { return Activity() }
+        return countActivity(in: context, since: lastExport)
+    }
+
+    /// Background-safe variant after the caller has verified `CoachPersistence.isLocal` on MainActor.
+    nonisolated static func countActivity(in context: ModelContext, since lastExport: Date?) -> Activity {
         let since = lastExport ?? .distantPast
         func count<T: PersistentModel>(_ predicate: Predicate<T>?) -> Int {
             (try? context.fetchCount(FetchDescriptor<T>(predicate: predicate))) ?? 0
