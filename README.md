@@ -1,100 +1,50 @@
-# WorkingOut
+<p align="center">
+  <img src="WorkingOut/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="80" alt="">
+</p>
 
-A comprehensive iOS app for tracking workouts, runs, and body weight, built with SwiftUI and SwiftData.
+<h1 align="center">Pace &amp; Plates</h1>
 
-## Features
+<p align="center">
+  Plan your training, log each set and run, and follow your progress on iPhone and iPad.
+</p>
 
-- **Workout Tracking**
-  - Log exercises with sets, reps, and weights
-  - Predefined exercise library with muscle group categorization
-  - Custom exercise creation
-  - Workout history and details
+<p align="center">
+  <a href="#run-the-app">Run the app</a> ·
+  <a href="Docs/README.md">Documentation</a> ·
+  <a href="Docs/Testing.md">Testing</a> ·
+  <a href="PRIVACY.md">Privacy</a>
+</p>
 
-- **Run Tracking**
-  - Track runs with distance and duration
-  - Route mapping with MapKit
-  - Run history and statistics
+<p align="center">
+  <img src="AppStoreScreenshots/2.5/final/01-your-fitness.png" width="23%" alt="Home with today's run and quick logging">
+  <img src="AppStoreScreenshots/2.5/final/02-every-rep.png" width="23%" alt="Workout history and daily lifting volume">
+  <img src="AppStoreScreenshots/2.5/final/03-every-workout.png" width="23%" alt="Run history and distance by day">
+  <img src="AppStoreScreenshots/2.5/final/05-plan-smarter.png" width="23%" alt="Coach with a weekly training plan">
+</p>
 
-- **Weight Tracking**
-  - Log body weight with timestamps
-  - Weight trend visualization with charts
-  - Weight history
+<p align="center"><sub>Version 2.5 · <a href="AppStoreScreenshots/2.5/README.md">iPhone and iPad screenshots</a></sub></p>
 
-- **Dashboard**
-  - Overview of recent activity
-  - Weight trend chart
-  - Quick access to all features
+## Run the app
 
-- **AI Coaching**
-  - On-device Apple Intelligence (Apple Foundation Models) on compatible devices
-  - Workout-plan generation, AI chat, and running-plan assistance
-  - No cloud AI service — AI prompts never leave the device; devices without Apple Intelligence gracefully hide AI features
+Use Xcode with the iOS SDK and an iPhone or iPad simulator running **iOS or iPadOS 26.0 or later**. The app uses SwiftUI and SwiftData.
 
-## Technical Details
+```sh
+open "Pace & Plates.xcodeproj"
+```
 
-- Built with SwiftUI for modern iOS UI
-- Uses SwiftData for persistence (iOS 17+)
-- Integrates MapKit for run route visualization
-- Uses Swift Charts for data visualization
-- Supports both metric and imperial units
+Select the **WorkingOut** scheme, choose the simulator, and press **⌘R**. Use a disposable simulator for [UI tests](Docs/Testing.md) that reset app history.
 
-## Requirements
+Built-in plan generation uses Apple Intelligence on supported devices. [AIProviderManager](WorkingOut/Services/AIProviderManager.swift) checks model availability at runtime. You can also [import a Coach plan](WorkingOut/Resources/Coach/example-coach-plan.json).
 
-- iOS 17.0+
-- Xcode 15.0+
-- Swift 5.9+
+## Find your way around
 
-## Installation
+| Area | Start here |
+| --- | --- |
+| App launch and tabs | [App](WorkingOut/App) and [Home](WorkingOut/Features/Home) |
+| Exercise picker, sets and templates | [Workouts](WorkingOut/Features/Workouts) and [workout statistics](WorkingOut/Services/WorkoutStatistics.swift) |
+| Routes, splits and Live Activities | [Runs](WorkingOut/Features/Runs) and [RunningWidget](RunningWidget) |
+| Programs, sessions and check-ins | [Coach](WorkingOut/Features/Coach) and the [program format](WorkingOut/Resources/Coach/coach-json-contract.md) |
+| Weigh-ins and trends | [Weight](WorkingOut/Features/Weight) |
+| Storage and recovery | [Models](WorkingOut/Models), [persistence](WorkingOut/Data) and [upgrade QA](Docs/Release/runtime-upgrade-qa-2026-12-14.md) |
 
-1. Clone the repository
-2. Open `WorkingOut.xcodeproj` in Xcode
-3. Build and run the project
-
-## AI
-
-- All AI in Pace & Plates runs **on-device** via Apple Intelligence (Apple
-  Foundation Models). There is no cloud AI provider.
-- AI features — workout-plan generation, AI chat/ask, and the run assistant's
-  plan drafting — are available only on Apple Intelligence-capable devices
-  running iOS 26+. AI prompts never leave the device.
-- On devices without Apple Intelligence (unsupported hardware, or the feature
-  not yet enabled/downloaded), the app degrades gracefully: AI entry points
-  show an unavailable state instead of failing.
-- The Foundation Models code path is compiled behind the
-  `-DAI_FOUNDATION_AVAILABLE` Swift flag and gated again at runtime through
-  `AIProviderManager` / `SystemLanguageModel.default.availability`.
-- No API keys or environment variables are required. (A prior OpenRouter cloud
-  provider has been removed.)
-
-## Development
-
-The project uses a clear, feature-first folder structure to make files easy to find and maintain:
-
-- `WorkingOut/App` — App entry and global composition
-  - `WorkingOutApp.swift`, `ContentView.swift`
-- `WorkingOut/Features` — User-facing features grouped by domain
-  - `Home/` — `HomeView.swift`
-  - `Workouts/` — `WorkoutLogView.swift`, `WorkoutSessionDetailView.swift`, `AddExerciseView.swift`, `EditExerciseLogView.swift`
-  - `Runs/` — `RunLogView.swift`, `RunTrackingView.swift`
-  - `Weight/` — `WeightLogView.swift`, `LogWeightView.swift`
-  - `Settings/` — `SettingsView.swift`
-- `WorkingOut/Components` — Reusable UI components and modifiers
-  - `FloatingTile.swift`, `GlassBackground.swift`
-- `WorkingOut/Services` — External integrations and system services
-  - `HealthKitManager.swift`
-- `WorkingOut/Data` — Persistence and data seeding
-  - `PersistenceController.swift`, `ExerciseLibrary.swift`
-- `WorkingOut/Models` — SwiftData models
-  - `ExerciseDefinition.swift`, `ExerciseLog.swift`, `WorkoutSession.swift`, `RunningSession.swift`, `WeightEntry.swift`
-- `WorkingOut/Theme` — App theming
-  - `AppTheme.swift`
-- `WorkingOut/Assets.xcassets` — Colors, app icon, images
-- `WorkingOut/Preview Content` — Preview assets
-
-Notes:
-- The Xcode project is configured to mirror the filesystem, so adding/moving files under `WorkingOut/` automatically updates the project.
-- No public APIs or UI were changed during refactor; only file organization and minor comment cleanup.
-
-## License
-
-This project is licensed under the MIT License - see the LICENSE file for details. 
+Core history can sync through private iCloud. Additional Coach details and app-owned progress photos stay on the device. To move those records, export a history backup and include photos if needed. See [privacy and storage](PRIVACY.md) for details.

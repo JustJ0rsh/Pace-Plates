@@ -1,6 +1,6 @@
 # Oura Wearable Vitals Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> Archived proposal from June 27, 2026. See the [current Home vitals code](../../../WorkingOut/Features/Home/Vitals) for implemented behavior.
 
 **Goal:** Add a Settings preference for `No Extra Device`, `Apple Watch`, or `Oura Ring`, then make the Home vitals snapshot render the metric set that best matches that wearable.
 
