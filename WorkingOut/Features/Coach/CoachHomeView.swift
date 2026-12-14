@@ -85,8 +85,15 @@ struct CoachTodayView: View {
         var statuses: [String]; var checkInOpen: Bool; var lastExport: Double
     }
     var body: some View {
-        let _ = (plans.map(\.updatedAt), occurrences.map(\.status))
-        let result = Result { try CoachRepository(context: modelContext).today() }
+        let statuses = _occurrences.fetchError == nil ? occurrences.map(\.status) : []
+        let result = Result {
+            if let error = _plans.fetchError { throw error }
+            _ = plans.map(\.updatedAt)
+            return try CoachRepository.today(plans: plans) {
+                if let error = _occurrences.fetchError { throw error }
+                return occurrences
+            }
+        }
         Group {
             switch result {
             case .success(let projection):
@@ -97,7 +104,7 @@ struct CoachTodayView: View {
             }
         }
         .sheet(item: $checkIn) { destination in CoachCheckInView(destination: destination) }
-        .task(id: BackupRefreshKey(statuses: occurrences.map(\.status), checkInOpen: checkIn != nil,
+        .task(id: BackupRefreshKey(statuses: statuses, checkInOpen: checkIn != nil,
                                    lastExport: lastExportStored)) {
             await refreshBackupActivityAsync()
         }

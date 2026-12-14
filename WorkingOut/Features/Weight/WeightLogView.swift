@@ -54,14 +54,10 @@ struct WeightLogView: View {
 
     private var filteredWeightEntries: [WeightEntry] {
         let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.isEmpty && historyRange == .all {
-            return weightEntries
-        }
-
-        return weightEntries.filter { entry in
-            guard historyRange.contains(entry.date) else { return false }
-            guard !query.isEmpty else { return true }
-
+        if query.isEmpty && historyRange == .all { return weightEntries }
+        let entries = historyRange.newestFirst(weightEntries, by: \.date)
+        if query.isEmpty { return Array(entries) }
+        return entries.filter { entry in
             let convertedWeight = UnitConverter.weight(
                 entry.weight,
                 from: entry.weightUnit,

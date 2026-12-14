@@ -234,6 +234,8 @@ struct CoachScheduleEditorView: View {
     @State private var success: String?
     private var rows: [PlannedSession] { allSessions.filter { $0.plan?.id == plan.id }.sorted { ($0.scheduledDate, $0.intraDayOrder) < ($1.scheduledDate, $1.intraDayOrder) } }
     var body: some View {
+        let rows = self.rows
+        let sourceWeeks = CoachRepository.sourceWeeks(in: rows)
         List {
             Section("Choose unstarted sessions") {
                 ForEach(rows.filter { $0.status == "pending" && $0.executionID == nil }, id: \.persistentModelID) { row in
@@ -249,7 +251,8 @@ struct CoachScheduleEditorView: View {
                     catch { self.error = error.localizedDescription }
                 }.disabled(selected.isEmpty)
                 Button("Preview Swap Two Sessions") {
-                    let pair = rows.filter { selected.contains($0.id) }
+                    // Re-read the live schedule at the time of the action.
+                    let pair = self.rows.filter { selected.contains($0.id) }
                     guard pair.count == 2 else { return }
                     preview = [.init(id: pair[0].id, title: pair[0].title, from: pair[0].currentCivilDate ?? "", to: pair[1].currentCivilDate ?? "", order: pair[1].intraDayOrder),
                                .init(id: pair[1].id, title: pair[1].title, from: pair[1].currentCivilDate ?? "", to: pair[0].currentCivilDate ?? "", order: pair[0].intraDayOrder)]
@@ -268,8 +271,8 @@ struct CoachScheduleEditorView: View {
             Section("Repeat a week") {
                 Picker("Source week", selection: $repeatWeekID) {
                     Text("Select a week").tag("")
-                    ForEach(Array(Set(rows.compactMap(\.sourceWeekID))).sorted(), id: \.self) { id in
-                        Text("Week \((rows.first(where: { $0.sourceWeekID == id })?.weekIndex ?? 0) + 1)").tag(id)
+                    ForEach(sourceWeeks, id: \.id) { week in
+                        Text("Week \(week.number)").tag(week.id)
                     }
                 }
                 DatePicker("New week begins", selection: $repeatDate, displayedComponents: .date)

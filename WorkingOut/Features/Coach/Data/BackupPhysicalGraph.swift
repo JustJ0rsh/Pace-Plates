@@ -16,7 +16,11 @@ struct BackupPhysicalGraph: Codable, Sendable {
     var rows: [Row]
 
     static func sorted<T: PersistentModel>(_ rows: [T]) -> [T] {
-        rows.sorted { String(describing: $0.persistentModelID) < String(describing: $1.persistentModelID) }
+        // Snapshot and physical graph indices must use the same physical ID ordering.
+        guard rows.count > 1 else { return rows }
+        return rows.map { (key: String(describing: $0.persistentModelID), row: $0) }
+            .sorted { $0.key < $1.key }
+            .map(\.row)
     }
 
     static func needsPhysicalIdentities(_ file: BackupFile) -> Bool {

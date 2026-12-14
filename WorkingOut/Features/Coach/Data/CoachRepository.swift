@@ -151,20 +151,55 @@ final class CoachRepository {
     }
 
     func occurrences(planID: UUID) throws -> [PlannedSession] {
-        try context.fetch(FetchDescriptor<PlannedSession>()).filter { $0.plan?.id == planID }
-            .sorted { ($0.scheduledDate, $0.intraDayOrder, $0.id.uuidString) < ($1.scheduledDate, $1.intraDayOrder, $1.id.uuidString) }
+        let rows = try context.fetch(FetchDescriptor<PlannedSession>()).filter { $0.plan?.id == planID }
+        return Self.chronological(rows)
+    }
+
+    private static func chronological(_ rows: [PlannedSession]) -> [PlannedSession] {
+        // Read each SwiftData sort key once, preserving the UUID tie-breaker.
+        rows.map { (key: ($0.scheduledDate, $0.intraDayOrder, $0.id.uuidString), row: $0) }
+            .sorted { $0.key < $1.key }
+            .map(\.row)
+    }
+
+    static func sourceWeeks(in orderedRows: [PlannedSession]) -> [(id: String, number: Int)] {
+        var numbers: [String: Int] = [:]
+        for row in orderedRows {
+            guard let id = row.sourceWeekID, numbers[id] == nil else { continue }
+            numbers[id] = row.weekIndex + 1
+        }
+        return numbers.map { (id: $0.key, number: $0.value) }.sorted { $0.id < $1.id }
     }
 
     func today(on date: Date = Date()) throws -> CoachTodayProjection {
-        let plan = try plans().first { $0.status == CoachPlanStatus.active.rawValue }
-        guard let plan else { return .init(plan: nil, today: [], overdue: [], next: []) }
-        let key = Self.civilDate(date, timeZone: Self.timeZone(plan))
-        let sessions = try occurrences(planID: plan.id).filter { $0.completionProvenance != "removed_by_reviewed_revision" }
-        let unresolved = sessions.filter { ["pending", "in_progress"].contains($0.status) && $0.activityType != "rest" }
-        return .init(plan: plan,
-                     today: sessions.filter { Self.day($0, plan: plan) == key },
-                     overdue: unresolved.filter { Self.day($0, plan: plan) < key },
-                     next: Array(unresolved.filter { Self.day($0, plan: plan) > key }.prefix(8)))
+        try Self.today(on: date, plans: plans()) {
+            try context.fetch(FetchDescriptor<PlannedSession>())
+        }
+    }
+
+    /// Both callers supply plans newest first. Only an active plan needs a session query.
+    static func today(on date: Date = Date(), plans: [TrainingPlan],
+                      occurrences: () throws -> [PlannedSession]) rethrows -> CoachTodayProjection {
+        guard let plan = plans.first(where: { $0.status == CoachPlanStatus.active.rawValue }) else {
+            return .init(plan: nil, today: [], overdue: [], next: [])
+        }
+        let planID = plan.id
+        let zone = timeZone(plan)
+        let key = civilDate(date, timeZone: zone)
+        let visible = try occurrences().filter {
+            $0.plan?.id == planID && $0.completionProvenance != "removed_by_reviewed_revision"
+        }
+        var result = CoachTodayProjection(plan: plan, today: [], overdue: [], next: [])
+        for row in chronological(visible) {
+            let day = row.currentCivilDate ?? civilDate(row.scheduledDate, timeZone: zone)
+            if day == key {
+                result.today.append(row)
+            } else if ["pending", "in_progress"].contains(row.status), row.activityType != "rest" {
+                if day < key { result.overdue.append(row) }
+                else if result.next.count < 8 { result.next.append(row) }
+            }
+        }
+        return result
     }
 
     func progress(planID: UUID, from start: Date? = nil, through end: Date? = nil) throws -> CoachProgressSummary {
@@ -522,7 +557,6 @@ final class CoachRepository {
     }
 
     static func timeZone(_ plan: TrainingPlan) -> TimeZone { TimeZone(identifier: plan.timeZoneIdentifier) ?? .current }
-    private static func day(_ row: PlannedSession, plan: TrainingPlan) -> String { row.currentCivilDate ?? civilDate(row.scheduledDate, timeZone: timeZone(plan)) }
     private static func normalized(_ name: String) -> String { name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")).split(whereSeparator: \.isWhitespace).joined(separator: " ") }
     private static func activityType(_ template: CoachSessionTemplate) -> String { template.kind == "running" ? "run" : template.kind }
 
