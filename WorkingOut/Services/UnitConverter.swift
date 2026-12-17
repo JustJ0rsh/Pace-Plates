@@ -25,6 +25,16 @@ enum UnitConverter {
         lengthUnit(for: unit) == .kilometers ? "km" : "mi"
     }
 
+    // Run stats and split markers use whole miles or kilometers, even for restored meter rows.
+    static func runDistance(_ value: Double, unit: String) -> (value: Double, unit: String) {
+        switch lengthUnit(for: unit) {
+        case .meters: return (value / 1000, "km")
+        case .kilometers: return (value, "km")
+        case .miles: return (value, "mi")
+        default: return (value, unit)
+        }
+    }
+
     private static func massUnit(for unit: String) -> UnitMass? {
         switch unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "kg", "kgs", "kilogram", "kilograms":
@@ -38,6 +48,8 @@ enum UnitConverter {
 
     private static func lengthUnit(for unit: String) -> UnitLength? {
         switch unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "m", "meter", "meters", "metre", "metres":
+            return .meters
         case "km", "kilometer", "kilometers":
             return .kilometers
         case "mi", "mile", "miles":

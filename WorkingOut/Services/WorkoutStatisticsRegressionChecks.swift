@@ -24,6 +24,24 @@ enum WorkoutStatisticsRegressionChecks {
             guard value else { throw Failure.failed(message) }
             count += 1
         }
+        for (value, unit) in [(300.0, "m"), (0.3, "km"), (300, " Meters ")] {
+            let miles = UnitConverter.distance(value, from: unit, to: "mi")
+            let km = UnitConverter.distance(value, from: unit, to: "km")
+            try check(abs(miles - 0.18641136) < 0.000001 && abs(km - 0.3) < 0.000001,
+                      "300 m and 0.3 km must show the same run distance")
+            try check(Int(100 / miles) == 536 && Int(100 / km) == 333,
+                      "100 seconds over 300 m must display 8:56/mi or 5:33/km")
+            try check(UnitConverter.runDistance(value, unit: unit) == (0.3, "km"),
+                      "meter records must not generate hundreds of whole-kilometer splits")
+        }
+        for unit in ["mi", "MI", "miles"] {
+            try check(UnitConverter.runDistance(3.1, unit: unit) == (3.1, "mi"),
+                      "mile aliases must retain the original number of miles")
+        }
+        try check(UnitConverter.runDistance(3.1, unit: " Kilometers ") == (3.1, "km"),
+                  "kilometer aliases must retain the original number of kilometers")
+        try check(UnitConverter.runDistance(3.1, unit: "unknown") == (3.1, "unknown"),
+                  "do not relabel unknown distances")
         do {
             let memory = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             let library = try ModelContainer(for: schema, configurations: [memory])

@@ -2463,17 +2463,21 @@ struct RunStatsView: View {
     
     private var usesImperial: Bool { measurementSystem == "imperial" }
     
+    private var runDistance: (value: Double, unit: String) {
+        UnitConverter.runDistance(session.distance, unit: session.distanceUnit)
+    }
+
     // Calculate splits per mile/km based on actual GPS data
     // Returns: (distance in units, display text, elevation in meters above sea level)
     private var splits: [(distance: Double, pace: String, elevation: Double?)] {
         // Validate basic session data first
-        guard session.distance > 0,
+        guard runDistance.value > 0,
               session.duration > 0,
-              !session.distance.isNaN,
+              !runDistance.value.isNaN,
               !session.duration.isNaN,
-              session.distance.isFinite,
+              runDistance.value.isFinite,
               session.duration.isFinite else {
-            print("⚠️ Invalid session data - distance: \(session.distance), duration: \(session.duration)")
+            print("⚠️ Invalid session data - distance: \(runDistance.value), duration: \(session.duration)")
             return []
         }
         
@@ -2488,7 +2492,7 @@ struct RunStatsView: View {
             print("📍 No location data, using fallback splits")
             return fallbackSplits()
         }
-        print("✅ Decoded \(fullCoordinates.count) coordinates for \(session.distance) \(session.distanceUnit)")
+        print("✅ Decoded \(fullCoordinates.count) coordinates for \(runDistance.value) \(runDistance.unit)")
         
         // Calculate splits from actual route with timestamps
         return calculateSplitsFromRoute(fullCoordinates)
@@ -2496,10 +2500,10 @@ struct RunStatsView: View {
     
     // Fallback to average pace if no GPS data available
     private func fallbackSplits() -> [(distance: Double, pace: String, elevation: Double?)] {
-        let totalUnits = Int(session.distance)
-        guard totalUnits > 0, session.distance > 0, session.duration > 0 else { return [] }
+        let totalUnits = Int(runDistance.value)
+        guard totalUnits > 0, runDistance.value > 0, session.duration > 0 else { return [] }
         
-        let pace = formatPaceTime(session.duration / session.distance)
+        let pace = formatPaceTime(session.duration / runDistance.value)
         var result: [(Double, String, Double?)] = []
         
         for i in 1...totalUnits {
@@ -2512,14 +2516,14 @@ struct RunStatsView: View {
     // Calculate splits from route coordinates with timestamps
     private func calculateSplitsFromRoute(_ coords: [RunCoordinate]) -> [(distance: Double, pace: String, elevation: Double?)] {
         guard coords.count >= 2,
-              session.distance > 0,
+              runDistance.value > 0,
               session.duration > 0 else {
             print("⚠️ Not enough coords or invalid session data")
             return fallbackSplits() 
         }
         
-        let metersPerUnit = session.distanceUnit == "mi" ? 1609.34 : 1000.0
-        let completeUnits = Int(session.distance) // Number of complete miles/km
+        let metersPerUnit = runDistance.unit == "mi" ? 1609.34 : 1000.0
+        let completeUnits = Int(runDistance.value) // Number of complete miles/km
         
         // Validate we have at least one complete unit to display
         guard completeUnits > 0 else {
@@ -2527,7 +2531,7 @@ struct RunStatsView: View {
             return fallbackSplits()
         }
         
-        let hasPartial = session.distance - Double(completeUnits) >= 0.05 // Show if at least 0.05 units remain
+        let hasPartial = runDistance.value - Double(completeUnits) >= 0.05 // Show if at least 0.05 units remain
         
         var result: [(Double, String, Double?)] = []
         
@@ -2593,7 +2597,7 @@ struct RunStatsView: View {
             }
             guard splitIndex < cumulativeDistances.endIndex else {
                 // If we can't find this split point, use average pace
-                let timePerUnit = session.duration / session.distance
+                let timePerUnit = session.duration / runDistance.value
                 result.append((Double(splitNum), formatPaceTime(timePerUnit), nil))
                 continue
             }
@@ -2616,7 +2620,7 @@ struct RunStatsView: View {
                       splitDistanceUnits.isFinite else {
                     print("⚠️ Invalid split \(splitNum): duration=\(splitDuration)s, distance=\(splitDistanceUnits)u")
                     // Use average for this split
-                    let timePerUnit = session.duration / session.distance
+                    let timePerUnit = session.duration / runDistance.value
                     result.append((Double(splitNum), formatPaceTime(timePerUnit), splitCoord.altitude))
                     continue
                 }
@@ -2629,7 +2633,7 @@ struct RunStatsView: View {
                 lastSplitDistance = splitDistance
             } else {
                 // No timestamp data for this point, use average
-                let timePerUnit = session.duration / session.distance
+                let timePerUnit = session.duration / runDistance.value
                 result.append((Double(splitNum), formatPaceTime(timePerUnit), nil))
             }
         }
@@ -2644,7 +2648,7 @@ struct RunStatsView: View {
             let partialTimeStr = formatSplitDuration(partialDuration) // Show actual time, not pace
             
             // Distance marker for partial (e.g., 11.13 for the partial after mile 11)
-            result.append((session.distance, partialTimeStr, coords.last?.altitude))
+            result.append((runDistance.value, partialTimeStr, coords.last?.altitude))
         }
         
         // If we didn't get any valid splits, fall back to average
@@ -2696,24 +2700,24 @@ struct RunStatsView: View {
     
     // Average pace
     private var averagePace: String {
-        guard session.hasMeasuredDistance, session.distance > 0 else { return "N/A" }
-        let timePerUnit = session.duration / session.distance
+        guard session.hasMeasuredDistance, runDistance.value > 0 else { return "N/A" }
+        let timePerUnit = session.duration / runDistance.value
         return formatPaceTime(timePerUnit)
     }
     
     // Average speed
     private var averageSpeed: String {
         guard session.duration > 0 else { return "N/A" }
-        let speedMPS = (session.distance * (session.distanceUnit == "mi" ? 1609.34 : 1000)) / session.duration
+        let speedMPS = (runDistance.value * (runDistance.unit == "mi" ? 1609.34 : 1000)) / session.duration
         let speedMPH = speedMPS * 2.23694 // Convert m/s to mph
         return String(format: "%.1f mph", speedMPH)
     }
     
     // Calories per mile/km
     private var caloriesPerUnit: String {
-        guard session.hasMeasuredDistance, session.distance > 0 else { return "N/A" }
-        let perUnit = calories / session.distance
-        return String(format: "%.0f kcal/%@", perUnit, session.distanceUnit)
+        guard session.hasMeasuredDistance, runDistance.value > 0 else { return "N/A" }
+        let perUnit = calories / runDistance.value
+        return String(format: "%.0f kcal/%@", perUnit, runDistance.unit)
     }
     
     // Estimated elevation (placeholder - can be enhanced with actual altitude data)
@@ -2739,7 +2743,7 @@ struct RunStatsView: View {
                         GridItem(.flexible(minimum: 150))
                     ], spacing: 12) {
                         StatCard(title: "Duration", value: formatDuration(session.duration), subtitle: "")
-                        StatCard(title: "Distance", value: String(format: "%.2f", session.distance), subtitle: session.distanceUnit)
+                        StatCard(title: "Distance", value: String(format: "%.2f", runDistance.value), subtitle: runDistance.unit)
                         StatCard(title: "Activity", value: session.activityType.capitalized, subtitle: "")
                         StatCard(title: "Date", value: session.date.formatted(date: .abbreviated, time: .omitted), subtitle: "")
                     }
@@ -2760,7 +2764,7 @@ struct RunStatsView: View {
                         GridItem(.flexible(minimum: 150)),
                         GridItem(.flexible(minimum: 150))
                     ], spacing: 12) {
-                        StatCard(title: "Avg Pace", value: averagePace, subtitle: "per \(session.distanceUnit)")
+                        StatCard(title: "Avg Pace", value: averagePace, subtitle: "per \(runDistance.unit)")
                         StatCard(title: "Avg Speed", value: averageSpeed, subtitle: "")
                         StatCard(title: "Calories/Unit", value: caloriesPerUnit, subtitle: "")
                         StatCard(title: "Total Calories", value: String(format: "%.0f kcal", calories), subtitle: "")
@@ -3044,9 +3048,9 @@ struct RunStatsView: View {
                                 distance: split.distance,
                                 timeOrPace: split.pace,
                                 elevation: split.elevation,
-                                distanceUnit: session.distanceUnit,
+                                distanceUnit: runDistance.unit,
                                 isSlower: isSplitSlowerThanAverage(split.pace),
-                                totalDistance: session.distance
+                                totalDistance: runDistance.value
                             )
                             
                             if index < splitRows.count - 1 {
@@ -3082,8 +3086,8 @@ struct RunStatsView: View {
         let splitSeconds = Double(mins * 60 + secs)
         
         // Get average pace in seconds
-        guard session.distance > 0 else { return nil }
-        let avgPaceSeconds = session.duration / session.distance
+        guard runDistance.value > 0 else { return nil }
+        let avgPaceSeconds = session.duration / runDistance.value
         
         // Return true if split is slower (more seconds per unit)
         return splitSeconds > avgPaceSeconds
