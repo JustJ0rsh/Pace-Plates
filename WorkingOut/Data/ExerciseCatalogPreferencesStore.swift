@@ -27,6 +27,12 @@ final class ExerciseCatalogPreferencesStore {
     }
 
     static func defaultFileURL() -> URL {
+        #if DEBUG
+        if AppLaunchConfiguration.current.isUITest {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("UITestExerciseCatalog/preferences.json")
+        }
+        #endif
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base

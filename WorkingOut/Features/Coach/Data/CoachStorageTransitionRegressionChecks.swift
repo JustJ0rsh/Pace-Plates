@@ -51,13 +51,15 @@ enum CoachStorageTransitionRegressionChecks {
         func digest(_ container: ModelContainer) throws -> String {
             try CoachLocalOwnership.snapshotDigest(ModelContext(container))
         }
-        func workout(_ type: HKWorkoutActivityType) -> HKWorkout {
-            let start = Date(timeIntervalSince1970: 1_900_000_000)
-            return HKWorkout(activityType: type, start: start, end: start.addingTimeInterval(60), duration: 60,
-                totalEnergyBurned: nil, totalDistance: HKQuantity(unit: .meter(), doubleValue: 100), metadata: nil)
-        }
-        func changes(_ workout: HKWorkout? = nil) -> HealthKitManager.CardioWorkoutChanges {
-            .init(added: workout.map { [$0] } ?? [], deleted: [], newAnchor: HKQueryAnchor(fromValue: 7))
+        // These development-only fixtures exercise the real import pipeline without
+        // asking HKWorkoutBuilder to save a workout to the user's Health store.
+        func changes(_ name: String, type: HKWorkoutActivityType) throws -> HealthKitManager.CardioWorkoutChanges {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "hkworkout"),
+                  let workout = try NSKeyedUnarchiver.unarchivedObject(ofClass: HKWorkout.self, from: Data(contentsOf: url)),
+                  workout.workoutActivityType == type, workout.duration == 60 else {
+                throw CoachRepositoryError.invalidValue("synthetic workout fixture \(name)")
+            }
+            return .init(added: [workout], deleted: [], newAnchor: HKQueryAnchor(fromValue: 7))
         }
 
         // Suspend the actual strength import pipeline before its synthetic query returns.
@@ -66,7 +68,7 @@ enum CoachStorageTransitionRegressionChecks {
             let before = try digest(source)
             let generation = WearableWorkoutInboxService.localDataPurgeGeneration
             let gate = Gate(); var anchors = 0; var reads = 0
-            let batch = changes(workout(.traditionalStrengthTraining))
+            let batch = try changes("SyntheticStrength", type: .traditionalStrengthTraining)
             let pending = Task { @MainActor in
                 await WearableWorkoutInboxService.syncForStorageRegression(context: source.mainContext,
                     fetchChanges: { reads += 1; await gate.pause(); return batch }, persistAnchor: { _ in anchors += 1 })
@@ -91,6 +93,45 @@ enum CoachStorageTransitionRegressionChecks {
         }
 
         do {
+            func row(_ uuid: String, _ offset: TimeInterval, duration: TimeInterval = 3600) -> HealthWorkoutInboxItem {
+                let start = Date(timeIntervalSince1970: offset)
+                return HealthWorkoutInboxItem(healthWorkoutUUID: uuid, startDate: start,
+                    endDate: start.addingTimeInterval(duration), activityType: "traditionalStrengthTraining",
+                    duration: duration, sourceName: "Oura")
+            }
+            let first = row("one", -86_400), second = row("two", 0), third = row("three", 86_400)
+            check(WearableWorkoutInboxService.pendingBadgeCount(for: [third, first, second]) == 3,
+                  "strength: separated workouts stay distinct in any order")
+            check(WearableWorkoutInboxService.pendingBadgeCount(for: [second, row("short", 360)]) == 1,
+                  "strength: 90 percent overlap matches even beyond the start tolerance")
+            check(WearableWorkoutInboxService.pendingBadgeCount(for: [row("a", 0, duration: 0), row("b", 120, duration: 0)]) == 1,
+                  "strength: exact fingerprint tolerance remains inclusive")
+            second.healthExternalUUID = " external "
+            third.healthExternalUUID = "external"
+            check(WearableWorkoutInboxService.pendingBadgeCount(for: [third, second]) == 1,
+                  "strength: trimmed external IDs survive corrected times")
+            second.healthExternalUUID = nil
+            third.healthExternalUUID = nil
+
+            // A dismissed alias bridges the pending item to a linked row on another day.
+            let (_, source, _) = try makeStore("strength-repair")
+            let context = source.mainContext
+            let workout = WorkoutSession()
+            context.insert(workout)
+            first.status = .linked
+            first.linkedWorkoutSessionID = workout.id
+            second.status = .dismissed
+            second.alternateHealthWorkoutUUIDsRaw = "one\nthree"
+            for item in [third, second, first] { context.insert(item) }
+            try context.save()
+            _ = await WearableWorkoutInboxService.syncForStorageRegression(context: context,
+                fetchChanges: { throw CancellationError() }, persistAnchor: { _ in check(false, "strength: failed query consumed anchor") })
+            let kept = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+            check(kept.count == 1 && kept.first === first && workout.healthWorkoutUUID == first.healthWorkoutUUID,
+                  "strength: local repair follows transitive aliases and preserves the linked session before the Health query")
+        }
+
+        do {
             let (controller, _, _) = try makeStore("cardio-permission")
             var anchors = 0
             for code in [HKError.errorAuthorizationNotDetermined, HKError.errorAuthorizationDenied] {
@@ -109,16 +150,13 @@ enum CoachStorageTransitionRegressionChecks {
             let (controller, source, destination) = try makeStore("cardio-" + stage)
             let before = try digest(source)
             let gate = Gate(); var anchors = 0; var reads = 0
-            let batch = changes(workout(.running))
-            var authorize: (@MainActor () async throws -> Void)? = nil
-            if stage == "authorization" { authorize = { await gate.pause() } }
-            var beforeDetails: (@MainActor () async -> Void)? = nil
-            if stage == "details" { beforeDetails = { await gate.pause() } }
+            let batch = try changes("SyntheticRun", type: .running)
+            let pause: @MainActor () async -> Void = { await gate.pause() }
             let pending = Task<CardioWorkoutInboxService.SyncResult, Never> { @MainActor in
                 await CardioWorkoutInboxService.syncForStorageRegression(context: source.mainContext,
-                    authorize: authorize,
+                    authorize: stage == "authorization" ? pause : nil,
                     fetchChanges: { reads += 1; if stage == "query" { await gate.pause() }; return batch },
-                    beforeDetails: beforeDetails,
+                    beforeDetails: stage == "details" ? pause : nil,
                     persistAnchor: { _ in anchors += 1 })
             }
             await gate.waitForPause()

@@ -24,15 +24,20 @@ struct OptimizationRegressionChecksView: View {
     }
 
     private func runChecks() async throws {
+        try checkWorkoutTemplateImport()
         _ = try await RestoredRecordConsumerRegressionChecks.run()
         let source = PersistenceController(inMemory: true, cloudKitMode: .none)
         let context = source.container.mainContext
         let now = Date()
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        let activities = [1: "cycling", 2: "stairStepper", 3: "stairClimbing"]
         for index in 0..<151 {
-            context.insert(RunningSession(date: now.addingTimeInterval(Double(-index) * 86_400),
-                distance: 1, distanceUnit: "mi", duration: 3600,
+            let day = calendar.date(byAdding: .day, value: index == 3 ? -2 : -index, to: today)!
+            context.insert(RunningSession(date: index == 3 ? day.addingTimeInterval(60) : day,
+                distance: 1, distanceUnit: index == 3 ? "km" : "mi", duration: 3600,
                 notes: index == 150 ? "oldest needle" : nil,
-                activityType: index == 1 ? "cycling" : "running"))
+                activityType: activities[index] ?? "running"))
         }
         try context.save()
         let first = try RunHistoryStore.fetch(context: context, search: "", range: .all, activity: nil, limit: 30, now: now)
@@ -42,9 +47,21 @@ struct OptimizationRegressionChecksView: View {
         let oldest = try RunHistoryStore.fetch(context: context, search: "needle", range: .all, activity: nil, limit: 30, now: now)
         try require(oldest.sessions.count == 1 && oldest.sessions[0].notes == "oldest needle", "search beyond loaded page")
         let cycle = try RunHistoryStore.fetch(context: context, search: "Cycle", range: .all, activity: nil, limit: 30, now: now)
-        try require(cycle.matchingCount == 1, "display-name search")
+        try require(cycle.matchingCount == 1 && cycle.totalCount == 151, "short page retains total history count")
         let recent = try RunHistoryStore.fetch(context: context, search: "", range: .days30, activity: nil, limit: 100, now: now)
         try require(recent.matchingCount == 30, "date filter")
+
+        let week = RunHistoryStore.chartDomain(days: 7, today: today)
+        let weekly = try context.fetch(RunHistoryStore.chartDescriptor(domain: week, activity: nil))
+        try require(weekly.count == 7 && weekly.last?.date == week.lowerBound, "chart includes first day at midnight")
+        let previous = RunHistoryStore.chartDomain(days: 7, today: calendar.date(byAdding: .day, value: -1, to: today)!)
+        let prior = try context.fetch(RunHistoryStore.chartDescriptor(domain: previous, activity: nil))
+        try require(prior.count == 7 && prior.first?.date == weekly[1].date, "chart excludes next midnight")
+        let stairs = try context.fetch(RunHistoryStore.chartDescriptor(domain: week, activity: "stairClimbing"))
+        let summary = RunHistoryStore.chartSummary(stairs, unit: "km")
+        let mile = UnitConverter.distance(1, from: "mi", to: "km")
+        try require(stairs.count == 2 && summary.daily.count == 1 && summary.daily.first?.value == mile + 1
+            && summary.longest == mile, "both stair types contribute to the day but the longest activity is one session")
 
         let export = try await DataBackupService.exportAll(context: context)
         defer { try? FileManager.default.removeItem(at: export) }
@@ -60,7 +77,13 @@ struct OptimizationRegressionChecksView: View {
             RunCoordinate(latitude: 0, longitude: 0.0001, timestamp: now.addingTimeInterval(1)),
             RunCoordinate(latitude: 0, longitude: 0.0002, timestamp: now.addingTimeInterval(101))
         ]
-        let route = RouteRenderPreparation.make(from: try JSONEncoder().encode(coordinates), duration: 101)
+        let routeData = try JSONEncoder().encode(coordinates)
+        for index in [3, 4, 5, 6, 32] { next.sessions[index].locations = routeData }
+        let candidates = RunHistoryStore.locationCandidates(first.sessions[...], cached: [first.sessions[3].persistentModelID: "Cached"])
+        try require(candidates.map(\.id) == first.sessions[4...6].map(\.id), "indoor and cached runs do not consume lookup slots")
+        let added = RunHistoryStore.locationCandidates(next.sessions.dropFirst(30), cached: [:])
+        try require(added.map(\.id) == [next.sessions[32].id], "expanded page finds the new outdoor run")
+        let route = RouteRenderPreparation.make(from: routeData, duration: 101)
         try require(route.segments.map(\.pace) == [.run, .walk], "route speed uses irregular timestamps")
         let legacy = coordinates.map { RunCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
         let neutral = RouteRenderPreparation.make(from: try JSONEncoder().encode(legacy), duration: 101)
@@ -86,6 +109,37 @@ struct OptimizationRegressionChecksView: View {
         try checkWeightWindowsAndBackupOrder(context: context)
         try checkPendingWorkoutCount(context: context)
         try checkCardioSuggestions(context: context)
+    }
+
+    private func checkWorkoutTemplateImport() throws {
+        enum Failure: Error { case simulated }
+        let store = PersistenceController(inMemory: true, cloudKitMode: .none)
+        let main = store.container.mainContext
+        let rows = [("Press A", 0), ("Press A", 0), ("Press B", 1), ("Press B", 1), ("Press A", 2)]
+        let session = SharedWorkoutSession(id: UUID(), title: "Duplicate pairs",
+            exercises: rows.map { SharedExercise(id: UUID(), name: $0.0, order: $0.1, type: "strength", sets: []) },
+            date: Date())
+        let before = try main.fetchCount(FetchDescriptor<ExerciseDefinition>())
+        let unrelated = WorkoutTemplate(title: "Unsaved work")
+        main.insert(unrelated)
+        do {
+            try WorkoutTemplateImport.save(session, in: store.container) { writer in
+                try require(writer !== main && !writer.autosaveEnabled && writer.hasChanges, "isolated import writer")
+                throw Failure.simulated
+            }
+            try require(false, "import failure must propagate")
+        } catch Failure.simulated {}
+        try main.save()
+        let reader = ModelContext(store.container)
+        let templates = try reader.fetch(FetchDescriptor<WorkoutTemplate>())
+        try require(templates.contains { $0.id == unrelated.id } && !templates.contains { $0.importSourceSessionID == session.id },
+                    "failure preserves unrelated work without leaking partial imports")
+        try require(try reader.fetchCount(FetchDescriptor<ExerciseDefinition>()) == before, "failed import leaks no definitions")
+        try WorkoutTemplateImport.save(session, in: store.container)
+        try WorkoutTemplateImport.save(session, in: store.container)
+        let saved = try ModelContext(store.container).fetch(FetchDescriptor<WorkoutTemplate>()).filter { $0.importSourceSessionID == session.id }
+        try require(saved.count == 1 && saved.first?.exerciseCount == 3 &&
+            saved.first?.exercises?.map(\.order).sorted() == [0, 1, 2], "deduplicate pairs and preserve repeated exercises at distinct positions")
     }
 
     private func checkWeightWindowsAndBackupOrder(context: ModelContext) throws {

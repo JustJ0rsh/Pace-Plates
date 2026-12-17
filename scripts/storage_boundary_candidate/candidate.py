@@ -58,8 +58,10 @@ def stored_fields(source, declaration):
     raise Rejected("Unrecognized or incomplete Swift declaration")
 
 
-def verify_source_contract(backup_source, coach_source):
-    if stored_fields(backup_source, "struct BackupFile:") != BACKUP_FIELDS:
+def verify_source_contract(backup_source, coach_source, physical_source):
+    # Pin the v6 graph separately so the legacy fixture decoder still rejects it.
+    current_fields = {**BACKUP_FIELDS, "physicalRecords": "BackupPhysicalGraph?"}
+    if stored_fields(backup_source, "struct BackupFile:") != current_fields:
         raise Rejected("BackupFile shape changed; review candidate and fixtures")
     if stored_fields(coach_source, "struct CoachBackupGraph:") != COACH_FIELDS:
         raise Rejected("CoachBackupGraph shape changed; review candidate and fixtures")
@@ -72,12 +74,21 @@ def verify_source_contract(backup_source, coach_source):
         raise Rejected("Prepared restore guard moved after asset mutation")
     if prepared.rindex(guard) < prepared.index("try prepared.installAssets()"):
         raise Rejected("Prepared restore missing post-suspension guard")
-    direct = backup_source[backup_source.index("static func restore(_ file:"):]
-    direct = direct[:direct.index("/// Every backup may contain personal history")]
-    if direct.index(guard) > direct.index("let existingDefs = try context.fetch"):
-        raise Rejected("Direct restore guard moved after model access")
-    if direct.count(guard) != 2 or direct.rindex(guard) > direct.index("try context.save()"):
-        raise Rejected("Direct restore missing final commit guard")
+    direct = backup_source[backup_source.index("static func restore(_ source:"):]
+    direct, legacy = direct.split("static func restoreLegacy(", 1)
+    if direct.count(guard) != 1 or any(direct.index(guard) > direct.index(call) for call in
+                                       ("try physical.restore(", "try restoreLegacy(")):
+        raise Rejected("Restore must check the destination before either merge path")
+    legacy = legacy[:legacy.index("static func requireLocalRestoreDestination(")]
+    if legacy.count(guard) != 2 or not (legacy.index(guard) < legacy.index("try file.coach?.validateMerge(")
+            < legacy.index("let existingDefs = try context.fetch") < legacy.index("try file.coach?.restore(")
+            < legacy.rindex(guard) < legacy.index("try context.save()")):
+        raise Rejected("Legacy restore must check before model access and again before commit")
+    physical = physical_source[physical_source.index("func restore(file: BackupFile,"):]
+    physical = physical[:physical.index("try context.save()")]
+    final_guard = "try DataBackupService.requireLocalRestoreDestination(context, generation: WearableWorkoutInboxService.localDataPurgeGeneration)"
+    if final_guard not in physical or physical.index(final_guard) < physical.index("try DataBackupService.restoreLegacy("):
+        raise Rejected("Physical restore missing final commit guard")
     helper = backup_source[backup_source.index("static func requireLocalRestoreDestination("):]
     if ("guard CoachPersistence.isLocal(context)" not in helper
             or "isCurrentLocalDataPurgeGeneration(generation, context: context), !Task.isCancelled" not in helper):

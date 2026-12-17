@@ -2,6 +2,7 @@ import Foundation
 
 enum UnitConverter {
     static func weight(_ value: Double, from sourceUnit: String, to targetUnit: String) -> Double {
+        if sourceUnit == targetUnit { return value }
         guard let from = massUnit(for: sourceUnit), let to = massUnit(for: targetUnit) else {
             return value
         }
@@ -9,6 +10,7 @@ enum UnitConverter {
     }
 
     static func distance(_ value: Double, from sourceUnit: String, to targetUnit: String) -> Double {
+        if sourceUnit == targetUnit { return value }
         guard let from = lengthUnit(for: sourceUnit), let to = lengthUnit(for: targetUnit) else {
             return value
         }

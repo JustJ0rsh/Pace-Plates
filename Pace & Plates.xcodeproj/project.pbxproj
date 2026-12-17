@@ -22,6 +22,13 @@
 			remoteGlobalIDString = 420B3EE72EB3E28400F73922;
 			remoteInfo = RunningWidgetExtension;
 		};
+		43A0000E2EFF00010000000E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 42B50D192D9DE5670082A9FA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 43A000012EFF000100000001;
+			remoteInfo = WorkoutThumbnailExtension;
+		};
 		42B50D3F2D9DE5690082A9FA /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 42B50D192D9DE5670082A9FA /* Project object */;
@@ -95,6 +102,10 @@
 			exceptions = (
 				42FCE02B2E9F216E00334FD2 /* Exceptions for "WorkingOut" folder in "Pace & Plates" target */,
 			);
+			explicitFileTypes = {
+				"Preview Content/SyntheticRun.hkworkout" = file;
+				"Preview Content/SyntheticStrength.hkworkout" = file;
+			};
 			path = WorkingOut;
 			sourceTree = "<group>";
 		};
@@ -219,6 +230,7 @@
 			);
 			dependencies = (
 				420B3EFC2EB3E28600F73922 /* PBXTargetDependency */,
+				43A0000F2EFF00010000000F /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				42B50D232D9DE5670082A9FA /* WorkingOut */,
@@ -388,6 +400,11 @@
 			target = 420B3EE72EB3E28400F73922 /* RunningWidgetExtension */;
 			targetProxy = 420B3EFB2EB3E28600F73922 /* PBXContainerItemProxy */;
 		};
+		43A0000F2EFF00010000000F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 43A000012EFF000100000001 /* WorkoutThumbnailExtension */;
+			targetProxy = 43A0000E2EFF00010000000E /* PBXContainerItemProxy */;
+		};
 		42B50D402D9DE5690082A9FA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 42B50D202D9DE5670082A9FA /* Pace & Plates */;
@@ -404,7 +421,7 @@
 				CODE_SIGN_ENTITLEMENTS = RunningWidget/RunningWidgetExtension.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = RunningWidget/Info.plist;
@@ -415,7 +432,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.4;
+				MARKETING_VERSION = 2.5.5;
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOut.RunningWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -436,7 +453,7 @@
 				CODE_SIGN_ENTITLEMENTS = RunningWidget/RunningWidgetExtension.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = RunningWidget/Info.plist;
@@ -447,7 +464,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.4;
+				MARKETING_VERSION = 2.5.5;
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOut.RunningWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -465,11 +482,12 @@
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 2.5.4;
+				LM_SKIP_METADATA_EXTRACTION = YES; /* Remove if this target gains App Intents. */
+				MARKETING_VERSION = 2.5.5;
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOutUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -484,11 +502,12 @@
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 2.5.4;
+				LM_SKIP_METADATA_EXTRACTION = YES; /* Remove if this target gains App Intents. */
+				MARKETING_VERSION = 2.5.5;
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOutUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -630,7 +649,7 @@
 				CODE_SIGN_ENTITLEMENTS = WorkingOut/WorkingOut.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_ASSET_PATHS = "\"WorkingOut/Preview Content\"";
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				ENABLE_PREVIEWS = YES;
@@ -644,7 +663,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.5.4;
+				LM_SKIP_METADATA_EXTRACTION = YES; /* Remove if this target gains App Intents. */
+				MARKETING_VERSION = 2.5.5;
 				OTHER_SWIFT_FLAGS = "-DAI_FOUNDATION_AVAILABLE";
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOut;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -664,10 +684,11 @@
 				CODE_SIGN_ENTITLEMENTS = WorkingOut/WorkingOut.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_ASSET_PATHS = "\"WorkingOut/Preview Content\"";
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) *.hkworkout";
 				GENERATE_INFOPLIST_FILE = YES;
 				ICLOUD_CONTAINER_ENVIRONMENT = Production;
 				INFOPLIST_FILE = WorkingOut/Info.plist;
@@ -678,7 +699,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.5.4;
+				LM_SKIP_METADATA_EXTRACTION = YES; /* Remove if this target gains App Intents. */
+				MARKETING_VERSION = 2.5.5;
 				OTHER_SWIFT_FLAGS = "-DAI_FOUNDATION_AVAILABLE";
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOut;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -695,7 +717,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "$(SRCROOT)/WorkoutThumbnailExtension/Info.plist";
@@ -705,7 +727,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.4;
+				LM_SKIP_METADATA_EXTRACTION = YES; /* Remove if this target gains App Intents. */
+				MARKETING_VERSION = 2.5.5;
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOut.PPWorkoutThumbnail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -720,7 +743,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = JK2CCHMR6P;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "$(SRCROOT)/WorkoutThumbnailExtension/Info.plist";
@@ -730,7 +753,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5.4;
+				LM_SKIP_METADATA_EXTRACTION = YES; /* Remove if this target gains App Intents. */
+				MARKETING_VERSION = 2.5.5;
 				PRODUCT_BUNDLE_IDENTIFIER = Jorsh.WorkingOut.PPWorkoutThumbnail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

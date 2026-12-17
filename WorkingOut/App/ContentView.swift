@@ -134,53 +134,49 @@ struct ContentView: View {
     // storage is unavailable. A visual overlay does not fence background work.
     private var mainContent: some View {
         TabView(selection: $selectedTab) {
-            // Left side - Use Group to prevent unnecessary NavigationStack recreation
-            // Nav bar buttons set their color explicitly via AppTheme.toolbarButtonColor
-            // in each view's toolbar — inherited tints are dropped by NavigationStack
-            // toolbars on tab revisits, which made button colors inconsistent.
-            NavigationStack {
-                HomeView()
-                    .safeAreaInset(edge: .top) {
-                        VStack(spacing: 0) {
-                            if persistenceController.cloudHistoryStatus.isEnabled,
-                               persistenceController.cloudHistoryStatus.phase != .importConfirmed {
-                                CloudHistoryStatusBanner(controller: persistenceController)
-                            }
-                            if let restoreError {
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading) {
-                                        Text("A history restore needs attention").font(.subheadline.bold())
-                                        Text(restoreError).font(.caption)
-                                        Text("You can continue using your available history.").font(.caption)
-                                    }
-                                    Button("Dismiss") { self.restoreError = nil }
-                                        .accessibilityIdentifier("history.restore.dismiss")
+            // Tab content closures let SwiftUI construct each navigation stack on demand.
+            Tab("Home", systemImage: "house.fill", value: 0) {
+                NavigationStack {
+                    HomeView()
+                        .safeAreaInset(edge: .top) {
+                            VStack(spacing: 0) {
+                                if persistenceController.cloudHistoryStatus.isEnabled,
+                                   persistenceController.cloudHistoryStatus.phase != .importConfirmed {
+                                    CloudHistoryStatusBanner(controller: persistenceController)
                                 }
-                                .padding(12).background(.regularMaterial)
-                                .accessibilityIdentifier("history.restore.notice")
+                                if let restoreError {
+                                    HStack(alignment: .top) {
+                                        VStack(alignment: .leading) {
+                                            Text("A history restore needs attention").font(.subheadline.bold())
+                                            Text(restoreError).font(.caption)
+                                            Text("You can continue using your available history.").font(.caption)
+                                        }
+                                        Button("Dismiss") { self.restoreError = nil }
+                                            .accessibilityIdentifier("history.restore.dismiss")
+                                    }
+                                    .padding(12).background(.regularMaterial)
+                                    .accessibilityIdentifier("history.restore.notice")
+                                }
                             }
                         }
-                    }
+                }
             }
-                .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag(0)
 
-            NavigationStack { WorkoutLogView() }
-                .tabItem { Label("Workouts", systemImage: "figure.strengthtraining.traditional") }
-                .tag(1)
+            Tab("Workouts", systemImage: "figure.strengthtraining.traditional", value: 1) {
+                NavigationStack { WorkoutLogView() }
+            }
 
-            NavigationStack { CoachHomeView() }
-                .tabItem { Label("Coach", systemImage: "sparkles.rectangle.stack.fill") }
-                .tag(2)
+            Tab("Coach", systemImage: "sparkles.rectangle.stack.fill", value: 2) {
+                NavigationStack { CoachHomeView() }
+            }
 
-            // Right side
-            NavigationStack { RunLogView() }
-                .tabItem { Label("Runs", systemImage: "figure.run") }
-                .tag(3)
+            Tab("Runs", systemImage: "figure.run", value: 3) {
+                NavigationStack { RunLogView() }
+            }
 
-            NavigationStack { WeightLogView() }
-                .tabItem { Label("Weight", systemImage: "scalemass.fill") }
-                .tag(4)
+            Tab("Weight", systemImage: "scalemass.fill", value: 4) {
+                NavigationStack { WeightLogView() }
+            }
         }
         #if DEBUG
         .overlay(alignment: .top) {

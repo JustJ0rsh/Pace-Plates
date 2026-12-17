@@ -12,6 +12,7 @@ from candidate import (
 ROOT = Path(__file__).resolve().parents[2]
 BACKUP_SOURCE = (ROOT / "WorkingOut/Services/DataBackupService.swift").read_text()
 COACH_SOURCE = (ROOT / "WorkingOut/Features/Coach/Data/CoachBackupGraph.swift").read_text()
+PHYSICAL_SOURCE = (ROOT / "WorkingOut/Features/Coach/Data/BackupPhysicalGraph.swift").read_text()
 
 
 def fixture(version=5, coach=False):
@@ -45,7 +46,7 @@ def example(bucket):
 
 class CandidateTests(unittest.TestCase):
     def test_source_contract_matches_current_real_dto_buckets_and_guard_sites(self):
-        verify_source_contract(BACKUP_SOURCE, COACH_SOURCE)
+        verify_source_contract(BACKUP_SOURCE, COACH_SOURCE, PHYSICAL_SOURCE)
 
     def test_source_contract_rejects_new_backup_field_coach_field_or_moved_guard(self):
         guard_line = "            try requireLocalRestoreDestination(context, generation: generation)"
@@ -57,10 +58,15 @@ class CandidateTests(unittest.TestCase):
             (BACKUP_SOURCE, COACH_SOURCE.replace("var trainingPlans:", "var futureRecords: [String] = []\n    var trainingPlans:")),
             (BACKUP_SOURCE.replace("guard CoachPersistence.isLocal(context)", "guard true"), COACH_SOURCE),
             (moved_guard, COACH_SOURCE),
+            (BACKUP_SOURCE.replace(guard_line.strip() + "\n        if let physical", "if let physical"), COACH_SOURCE),
+            (BACKUP_SOURCE.replace(guard_line.strip() + "\n        if save", "if save"), COACH_SOURCE),
         ]
         for backup, coach in cases:
             with self.subTest(change=backup != BACKUP_SOURCE), self.assertRaises(Rejected):
-                verify_source_contract(backup, coach)
+                verify_source_contract(backup, coach, PHYSICAL_SOURCE)
+        with self.assertRaises(Rejected):
+            verify_source_contract(BACKUP_SOURCE, COACH_SOURCE, PHYSICAL_SOURCE.replace(
+                "try DataBackupService.requireLocalRestoreDestination(", "try skippedGuard("))
 
     def test_absent_null_and_empty_coach_require_local_for_versions_1_to_5(self):
         for version in (None, 1, 2, 3, 4, 5):

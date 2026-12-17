@@ -17,6 +17,12 @@ struct WorkingOutXApp: App {
 
     init() {
         AppLaunchConfiguration.current.prepareUserDefaults(bundleIdentifier: Bundle.main.bundleIdentifier)
+        #if DEBUG
+        let launch = AppLaunchConfiguration.current
+        if launch.isUITest && launch.shouldResetState {
+            try? FileManager.default.removeItem(at: ExerciseCatalogPreferencesStore.defaultFileURL())
+        }
+        #endif
         // Apply the global theme settings on app initialization
         AppTheme.applyGlobalTheme()
     }
@@ -29,6 +35,7 @@ struct WorkingOutXApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(importedWorkout: $importedWorkout, importedCoachProgram: $importedCoachProgram)
+                .selectTextOnFocus()
                 .onOpenURL { url in
                     handleIncomingWorkout(url)
                 }

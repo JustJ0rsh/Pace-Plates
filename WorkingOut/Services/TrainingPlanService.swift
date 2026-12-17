@@ -260,23 +260,26 @@ final class TrainingPlanService {
     private func rebuildMissingAIPlans(context: ModelContext) {
         let plans = (try? context.fetch(FetchDescriptor<TrainingPlan>())) ?? []
         var knownConversationIDs = Set(plans.compactMap(\.sourceAIConversationID))
-        let conversations = ((try? context.fetch(
-            FetchDescriptor<AIConversation>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        )) ?? []).filter { $0.mode == "plan" }
-        let templates = (try? context.fetch(FetchDescriptor<WorkoutTemplate>())) ?? []
-
+        let descriptor = FetchDescriptor<AIConversation>(
+            predicate: #Predicate { $0.mode == "plan" },
+            sortBy: [SortDescriptor(\.date, order: .reverse)]
+        )
+        let missing = ((try? context.fetch(descriptor)) ?? []).filter { !knownConversationIDs.contains($0.id) }
         var rebuilt: [TrainingPlan] = []
-        for conversation in conversations where !knownConversationIDs.contains(conversation.id) {
-            let matching = templates.filter { $0.sourceAIConversationId == conversation.id }
-            guard !matching.isEmpty,
-                  let plan = createOrUpdateAIPlan(
-                    conversation: conversation,
-                    templates: matching,
-                    context: context,
-                    activate: false
-                  ) else { continue }
-            rebuilt.append(plan)
-            knownConversationIDs.insert(conversation.id)
+        if !missing.isEmpty {
+            let templates = (try? context.fetch(FetchDescriptor<WorkoutTemplate>())) ?? []
+            let byConversation = Dictionary(grouping: templates, by: \.sourceAIConversationId)
+            for conversation in missing where !knownConversationIDs.contains(conversation.id) {
+                guard let matching = byConversation[conversation.id],
+                      let plan = createOrUpdateAIPlan(
+                        conversation: conversation,
+                        templates: matching,
+                        context: context,
+                        activate: false
+                      ) else { continue }
+                rebuilt.append(plan)
+                knownConversationIDs.insert(conversation.id)
+            }
         }
 
         let refreshed = (try? context.fetch(FetchDescriptor<TrainingPlan>())) ?? []

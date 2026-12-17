@@ -30,17 +30,14 @@ struct EditExerciseLogView: View {
     @State private var lastPerformedSet: WorkoutStatistics.LatestStrengthSet? = nil
     @State private var didLoadStrengthHints = false
 
-    @FocusState private var repsFocused: Bool
-    @FocusState private var weightFocused: Bool
-    @FocusState private var durationFocused: Bool
-    @FocusState private var distanceFocused: Bool
-    @FocusState private var notesFocused: Bool
+    private enum Field { case reps, weight, distance, calories, heartRate, notes }
+    @FocusState private var focusedField: Field?
 
     init(log: ExerciseLog, isNew: Bool = false) {
         self.log = log
         self.isNew = isNew
         
-        // Initialize strength fields (leave empty when zero so placeholders show without select-all chrome)
+        // Leave unset strength values empty so the previous set can appear as a placeholder.
         _repsText = State(initialValue: log.reps > 0 ? String(log.reps) : "")
         _weightText = State(initialValue: log.weight > 0 ? WorkoutSetInput.editableDecimal(log.weight) : "")
         _weightUnit = State(initialValue: log.weightUnit)
@@ -106,6 +103,15 @@ struct EditExerciseLogView: View {
         !isCardioExercise
     }
 
+    // The floating iPad number pad covers the next field in the set editor.
+    private var integerKeyboard: UIKeyboardType {
+        UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .numberPad
+    }
+
+    private var decimalKeyboard: UIKeyboardType {
+        UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .decimalPad
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -162,9 +168,9 @@ struct EditExerciseLogView: View {
                             Text("Distance")
                             Spacer()
                             TextField("0.00", text: $distanceText)
-                                .keyboardType(.decimalPad)
+                                .keyboardType(decimalKeyboard)
                                 .multilineTextAlignment(.trailing)
-                                .focused($distanceFocused)
+                                .focused($focusedField, equals: .distance)
                         }
                         
                         Picker("Unit", selection: $distanceUnit) {
@@ -178,7 +184,8 @@ struct EditExerciseLogView: View {
                             Text("Calories")
                             Spacer()
                             TextField("0", text: $caloriesText)
-                                .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .calories)
+                                .keyboardType(integerKeyboard)
                                 .multilineTextAlignment(.trailing)
                         }
                         
@@ -186,7 +193,8 @@ struct EditExerciseLogView: View {
                             Text("Avg Heart Rate")
                             Spacer()
                             TextField("0", text: $heartRateText)
-                                .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .heartRate)
+                                .keyboardType(integerKeyboard)
                                 .multilineTextAlignment(.trailing)
                         }
                     }
@@ -197,31 +205,20 @@ struct EditExerciseLogView: View {
                             Text("Reps")
                             Spacer()
                             TextField(repsPlaceholder, text: $repsText)
-                                .keyboardType(.numberPad)
+                                .keyboardType(integerKeyboard)
                                 .multilineTextAlignment(.trailing)
-                                .focused($repsFocused)
+                                .focused($focusedField, equals: .reps)
                                 .accessibilityLabel("Reps")
-                                .onChange(of: repsFocused) { _, isFocused in
-                                    if isFocused && repsText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
-                                        repsText = ""
-                                    }
-                                }
                         }
 
                         HStack {
                             Text("Weight")
                             Spacer()
                             TextField(weightPlaceholder, text: $weightText)
-                                .keyboardType(.decimalPad)
+                                .keyboardType(decimalKeyboard)
                                 .multilineTextAlignment(.trailing)
-                                .focused($weightFocused)
+                                .focused($focusedField, equals: .weight)
                                 .accessibilityLabel("Weight")
-                                .onChange(of: weightFocused) { _, isFocused in
-                                    let trimmed = weightText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if isFocused && (trimmed == "0" || trimmed == "0.0") {
-                                        weightText = ""
-                                    }
-                                }
                         }
 
                         Picker("Unit", selection: $weightUnit) {
@@ -269,7 +266,7 @@ struct EditExerciseLogView: View {
                 Section("Notes (Optional)") {
                     TextEditor(text: $notesText)
                         .frame(minHeight: 80)
-                        .focused($notesFocused)
+                        .focused($focusedField, equals: .notes)
                         .scrollContentBackground(.hidden)
                         .background(Color.clear)
                 }
@@ -296,23 +293,12 @@ struct EditExerciseLogView: View {
             .scrollDismissesKeyboard(.immediately)
             .gesture(DragGesture().onChanged { _ in dismissKeyboard() })
             // Reps/weight/distance use number pads, which have no return key.
-            .keyboardToolbar {
-                repsFocused = false
-                weightFocused = false
-                durationFocused = false
-                distanceFocused = false
-                notesFocused = false
+            .keyboardToolbar(isFocused: focusedField != nil) {
+                focusedField = nil
                 dismissKeyboard()
             }
             .onAppear {
-                if isCardioExercise {
-                    // Focus on duration for cardio
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        durationFocused = false  // Don't auto-focus for picker-based fields
-                    }
-                } else {
-                    repsFocused = true
-                }
+                if !isCardioExercise { focusedField = .reps }
                 // Auto-fill bodyweight for calisthenics sets with empty weight
                 if isNew, !isCardioExercise, weightText.isEmpty, usesBodyweightPrefill {
                     if let bw = latestBodyWeight(preferredUnit: preferredWeightUnit) {
@@ -387,11 +373,7 @@ struct EditExerciseLogView: View {
             }
             .onDisappear {
                 // Clear focus and dismiss keyboard before saving edits
-                repsFocused = false
-                weightFocused = false
-                durationFocused = false
-                distanceFocused = false
-                notesFocused = false
+                focusedField = nil
                 dismissKeyboard()
                 if didCancelExplicitly {
                     // Draft fields are local state. Explicit cancellation of an
@@ -575,11 +557,7 @@ struct EditExerciseLogView: View {
 
     private func finishAndDismiss() {
         didSaveExplicitly = true
-        repsFocused = false
-        weightFocused = false
-        durationFocused = false
-        distanceFocused = false
-        notesFocused = false
+        focusedField = nil
         dismissKeyboard()
         dismiss()
     }
@@ -597,11 +575,7 @@ struct EditExerciseLogView: View {
                 return
             }
         }
-        repsFocused = false
-        weightFocused = false
-        durationFocused = false
-        distanceFocused = false
-        notesFocused = false
+        focusedField = nil
         dismissKeyboard()
         dismiss()
     }

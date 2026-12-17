@@ -24,6 +24,7 @@ struct WorkoutTemplateListView: View {
     @State private var selectedExperienceLevel: String? = nil
     @State private var selectedGoal: String? = nil
     @State private var searchText: String = ""
+    @ScaledMetric(relativeTo: .body) private var searchFieldHeight: CGFloat = 24
     @State private var selectedLibraryTab: LibraryTab = .programs
     
     // Separate templates
@@ -360,7 +361,7 @@ struct WorkoutTemplateListView: View {
                                 returnKeyType: .search,
                                 onCommit: { dismissKeyboard() }
                             )
-                            .frame(height: 24) // Match standard text field height
+                            .frame(height: max(24, searchFieldHeight))
                             
                             if !searchText.isEmpty {
                                 Button(action: { 
@@ -435,8 +436,10 @@ struct WorkoutTemplateListView: View {
 
 // MARK: - No Toolbar Text Field
 struct NoToolbarTextField: UIViewRepresentable {
+    @AppStorage(AppTheme.storageKey) private var theme: AppThemeOption = .appDefault
     @Binding var text: String
     let placeholder: String
+    var font: UIFont? = nil
     var returnKeyType: UIReturnKeyType = .default
     var onCommit: (() -> Void)? = nil
 
@@ -445,12 +448,14 @@ struct NoToolbarTextField: UIViewRepresentable {
         textField.placeholder = placeholder
         textField.delegate = context.coordinator
         textField.returnKeyType = returnKeyType
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        textField.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
         
         // This is the key line to remove the toolbar
         textField.inputAccessoryView = nil
         
         // Styling to match SwiftUI TextField
-        textField.textColor = UIColor(AppTheme.textColor)
+        textField.adjustsFontForContentSizeCategory = true
         textField.attributedPlaceholder = NSAttributedString(
             string: placeholder,
             attributes: [.foregroundColor: UIColor.secondaryLabel]
@@ -461,6 +466,12 @@ struct NoToolbarTextField: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        uiView.textColor = UIColor(AppTheme.textColor(for: theme))
+        let font = font ?? UIFont.preferredFont(forTextStyle: .body)
+        if uiView.font != font {
+            uiView.font = font
+        }
         if uiView.text != text {
             uiView.text = text
         }
@@ -477,26 +488,13 @@ struct NoToolbarTextField: UIViewRepresentable {
             self.parent = parent
         }
 
-        func textFieldDidChangeSelection(_ textField: UITextField) {
+        @objc func textChanged(_ textField: UITextField) {
             parent.text = textField.text ?? ""
         }
         
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             parent.onCommit?()
             textField.resignFirstResponder()
-            return true
-        }
-        
-        func textFieldDidEndEditing(_ textField: UITextField) {
-            parent.text = textField.text ?? ""
-        }
-        
-        // Handle text changes
-        func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-            if let currentText = textField.text as NSString? {
-                let updatedText = currentText.replacingCharacters(in: range, with: string)
-                parent.text = updatedText
-            }
             return true
         }
     }
@@ -699,9 +697,12 @@ struct TemplateDetailView: View {
                         .font(.headline)
                     
                     if let exercises = template.exercises?.sorted(by: { $0.order < $1.order }), !exercises.isEmpty {
+                        let equipment = ExerciseIllustrationKey.workoutEquipment(
+                            stored: template.equipment, isBuiltIn: template.isBuiltIn, title: template.title
+                        )
                         VStack(spacing: 8) {
                             ForEach(exercises) { exercise in
-                                ExerciseTemplateRow(exercise: exercise)
+                                ExerciseTemplateRow(exercise: exercise, workoutEquipment: equipment)
                             }
                         }
                     } else {
@@ -774,6 +775,7 @@ struct TemplateDetailView: View {
 
 struct ExerciseTemplateRow: View {
     let exercise: TemplateExercise
+    let workoutEquipment: [String]
     
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -785,9 +787,10 @@ struct ExerciseTemplateRow: View {
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(AppTheme.accentColor))
 
-            let art = ExerciseCatalogArtwork.resolve(name: exercise.name, storedMuscleGroup: "")
-            ExerciseThumbnailView(illustration: art.illustration, equipment: art.equipment, size: 34)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            let art = ExerciseCatalogArtwork.resolve(
+                name: exercise.name, storedMuscleGroup: "", workoutEquipment: workoutEquipment
+            )
+            WorkoutExerciseThumbnail(name: exercise.name, art: art)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(exercise.name)

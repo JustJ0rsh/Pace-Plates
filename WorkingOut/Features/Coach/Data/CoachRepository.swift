@@ -253,7 +253,7 @@ final class CoachRepository {
     }
 
     static let otherDeviceTitle = "Plan details aren’t on this iPhone"
-    static let otherDeviceNotice = "This plan came from another device or from before the app was reinstalled. Restore a Backup & Data export that includes it to see its details here."
+    nonisolated static let otherDeviceNotice = "This plan came from another device or from before the app was reinstalled. Restore a Backup & Data export that includes it to see its details here."
 
     func exerciseMappings(for document: CoachPlanDocument) throws -> [CoachExerciseMapping] {
         let definitions = try context.fetch(FetchDescriptor<ExerciseDefinition>())

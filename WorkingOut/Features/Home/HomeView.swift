@@ -4,42 +4,32 @@ import Charts
 import SwiftData
 import SwiftUI
 
-// MARK: - View
+private struct HomeChartCard: View {
+    enum Tab: Hashable { case volume, runs, weight }
 
-struct HomeView: View {
-    // MARK: Properties
+    let workoutSessions: [WorkoutSession]
+    let runningSessions: [RunningSession]
+    let weightEntries: [WeightEntry]
+    let preferredWeightUnit: String
+    let distanceUnit: String
+    @Binding var selectedChartTab: Tab
 
-    @Environment(\.modelContext) private var modelContext
-    @AppStorage(AppTheme.storageKey) private var appTheme: AppThemeOption = .appDefault
-    @Query(sort: [SortDescriptor<WeightEntry>(\.date, order: .reverse)]) private var weightEntries: [WeightEntry]
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)]) private var runningSessions: [RunningSession]
-    @Query(sort: [SortDescriptor<WorkoutSession>(\.date, order: .reverse)]) private var workoutSessions: [WorkoutSession]
-    @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
-    @AppStorage("streakMode") private var streakMode: String = "daily"
-    @AppStorage("distanceUnit") private var distanceUnit: String = "mi"
-    @AppStorage("showVitalsOnHome") private var showVitalsOnHome: Bool = true
-    
-    @State private var selectedChartTab: ChartTab = .volume
-    @State private var quickWorkoutSession: WorkoutSession? = nil
-    @State private var recentWorkoutToOpen: WorkoutSession? = nil
-    @State private var showWorkoutTemplates: Bool = false
-    @State private var showQuickRunTracking: Bool = false
-    @State private var quickCardioActivityType: String = "running"
-    @State private var quickPlannedRunTarget: ScheduledRunTarget? = nil
-    @State private var showQuickWeightLog: Bool = false
-    @State private var saveErrorMessage: String? = nil
-    @State private var runTracker = RunTracker.shared
+    var body: some View {
+        VStack(spacing: 12) {
+            Picker("Chart", selection: $selectedChartTab) {
+                Text("Volume").tag(Tab.volume)
+                Text("Runs").tag(Tab.runs)
+                Text("Weight").tag(Tab.weight)
+            }
+            .pickerStyle(.segmented)
 
-    private enum ChartTab: Hashable { case volume, runs, weight }
-    
-    private let quickCardioOptions: [(title: String, activityType: String, icon: String)] = [
-        ("Run", "running", "figure.run"),
-        ("Walk", "walking", "figure.walk"),
-        ("Hike", "hiking", "figure.hiking"),
-        ("Cycle", "cycling", "bicycle"),
-        ("Row", "rowing", "figure.rower")
-    ]
-    
+            selectedChart
+                // Charts can retain stale axis labels during a unit change and trap on duplicate HashableText keys.
+                .id(selectedChartTab == .runs ? distanceUnit : preferredWeightUnit)
+        }
+        .floatingTile()
+    }
+
     // Last 7 days window (inclusive of today). X domain ends at start of tomorrow.
     private var last7DaysDomain: ClosedRange<Date> {
         let calendar = Calendar.current
@@ -101,28 +91,11 @@ struct HomeView: View {
         return (minVal - padding)...(maxVal + padding)
     }
     
-    // Total lifted volume per day (sum of reps * weight per set), grouped by day
-    // Optimized: Only process workouts from the last 7 days
     private var workoutVolumePerDayLast7: [(date: Date, volume: Double)] {
-        let calendar = Calendar.current
-        let startOfWindow = last7DaysDomain.lowerBound
-        
-        // workoutSessions is sorted by date descending
-        let relevantSessions = workoutSessions.prefix { $0.date >= startOfWindow }.filter { WorkoutStatistics.hasActivity($0) }
-        
-        let perSession: [(date: Date, volume: Double)] = relevantSessions.map { session in
-            let total = WorkoutStatistics.volume(for: session, unit: preferredWeightUnit)
-            return (date: session.date, volume: total)
-        }
-        
-        let grouped = Dictionary(grouping: perSession) { item in
-            calendar.startOfDay(for: item.date)
-        }
-        
-        let summed: [(date: Date, volume: Double)] = grouped.map { (day, items) in
-            (date: day, volume: WorkoutStatistics.sumFiniteVolumes(items.map(\.volume)))
-        }
-        
+        let totals = WorkoutStatistics.dailyVolume(
+            newestFirst: workoutSessions, since: last7DaysDomain.lowerBound, unit: preferredWeightUnit
+        )
+        let summed = totals.map { (date: $0.key, volume: $0.value) }
         return summed.sorted { $0.date < $1.date }
     }
 
@@ -314,65 +287,50 @@ struct HomeView: View {
             }
         }
     }
-    
+}
+
+// MARK: - View
+
+struct HomeView: View {
+    // MARK: Properties
+
+    @Environment(\.modelContext) private var modelContext
+    @AppStorage(AppTheme.storageKey) private var appTheme: AppThemeOption = .appDefault
+    @Query(sort: [SortDescriptor<WeightEntry>(\.date, order: .reverse)]) private var weightEntries: [WeightEntry]
+    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)]) private var runningSessions: [RunningSession]
+    @Query(sort: [SortDescriptor<WorkoutSession>(\.date, order: .reverse)]) private var workoutSessions: [WorkoutSession]
+    @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
+    @AppStorage("streakMode") private var streakMode: String = "daily"
+    @AppStorage("distanceUnit") private var distanceUnit: String = "mi"
+    @AppStorage("showVitalsOnHome") private var showVitalsOnHome: Bool = true
+
+    @State private var selectedChartTab: HomeChartCard.Tab = .volume
+    @State private var quickWorkoutSession: WorkoutSession? = nil
+    @State private var recentWorkoutToOpen: WorkoutSession? = nil
+    @State private var showWorkoutTemplates: Bool = false
+    @State private var showQuickRunTracking: Bool = false
+    @State private var quickCardioActivityType: String = "running"
+    @State private var quickPlannedRunTarget: ScheduledRunTarget? = nil
+    @State private var showQuickWeightLog: Bool = false
+    @State private var saveErrorMessage: String? = nil
+    @State private var runTracker = RunTracker.shared
+
+    private let quickCardioOptions: [(title: String, activityType: String, icon: String)] = [
+        ("Run", "running", "figure.run"),
+        ("Walk", "walking", "figure.walk"),
+        ("Hike", "hiking", "figure.hiking"),
+        ("Cycle", "cycling", "bicycle"),
+        ("Row", "rowing", "figure.rower")
+    ]
+
     // MARK: Streak Logic
 
-    // Activity streaks
-    private var activityDailyStreakDays: Int {
-        activityStreak(component: .day) { Calendar.current.startOfDay(for: $0) }
-    }
-
-    private var activityWeeklyStreakWeeks: Int {
-        activityStreak(component: .weekOfYear) { Calendar.current.startOfWeek(for: $0) }
-    }
-
-    /// Counts consecutive periods with a run or an active workout, starting
-    /// from this period or the one before it; older streaks have expired.
-    /// Checking a workout loads its exercise logs, so this looks at recent
-    /// sessions first and widens the window only while the streak reaches
-    /// its edge. Both arrays are sorted newest first.
-    private func activityStreak(component: Calendar.Component, period: (Date) -> Date) -> Int {
-        let calendar = Calendar.current
-        let current = period(Date())
-        let previous = calendar.date(byAdding: component, value: -1, to: current) ?? current
-        var windowDays = 60
-        while true {
-            let lower = calendar.date(byAdding: .day, value: -windowDays, to: calendar.startOfDay(for: Date())) ?? .distantPast
-            let runs = runningSessions.prefix { $0.date >= lower }
-            let workouts = workoutSessions.prefix { $0.date >= lower }
-            let periods = Set(runs.map { period($0.date) }
-                + workouts.filter { WorkoutStatistics.hasActivity($0) }.map { period($0.date) })
-            let startAnchor: Date
-            if periods.contains(current) {
-                startAnchor = current
-            } else if periods.contains(previous) {
-                startAnchor = previous
-            } else {
-                return 0
-            }
-            var streak = 0
-            var day = startAnchor
-            while periods.contains(day) {
-                streak += 1
-                guard let prev = calendar.date(byAdding: component, value: -1, to: day) else { return streak }
-                day = prev
-            }
-            let hasOlder = runs.count < runningSessions.count || workouts.count < workoutSessions.count
-            // The period that ended the streak lies partly before the window,
-            // so older sessions could still extend it.
-            guard day < lower, hasOlder else { return streak }
-            windowDays *= 2
-        }
-    }
-
     private var streakDisplayText: String {
-        let isWeekly: Bool = (streakMode == "weekly")
-        let count: Int = isWeekly ? activityWeeklyStreakWeeks : activityDailyStreakDays
-        // Always use singular word per requirement
-        if isWeekly { return "\(count) Week Streak" }
-        return "\(count) Day Streak"
+        let weekly = streakMode == "weekly"
+        let count = StreakService.homeStreak(runs: runningSessions, workouts: workoutSessions, weekly: weekly)
+        return weekly ? "\(count) Week Streak" : "\(count) Day Streak"
     }
-    
+
     // MARK: Helpers to reduce type-check complexity in body
 
     @State private var showStreakCalendar: Bool = false
@@ -692,7 +650,7 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            LazyVStack(spacing: 16) {
                 HomeTodayCard(
                     workoutSessions: workoutSessions,
                     runningSessions: runningSessions,
@@ -730,19 +688,14 @@ struct HomeView: View {
                     VitalsSnapshotView()
                 }
 
-                // Floating Charts Card with Tabs
-                VStack(spacing: 12) {
-                    // Segmented control to switch charts
-                    Picker("Chart", selection: $selectedChartTab) {
-                        Text("Volume").tag(ChartTab.volume)
-                        Text("Runs").tag(ChartTab.runs)
-                        Text("Weight").tag(ChartTab.weight)
-                    }
-                    .pickerStyle(.segmented)
-
-                    selectedChart
-                }
-                .floatingTile()
+                HomeChartCard(
+                    workoutSessions: workoutSessions,
+                    runningSessions: runningSessions,
+                    weightEntries: weightEntries,
+                    preferredWeightUnit: preferredWeightUnit,
+                    distanceUnit: distanceUnit,
+                    selectedChartTab: $selectedChartTab
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, AppTheme.padding)
@@ -958,16 +911,6 @@ private struct HomeWeightEntryDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .floatingTile()
         .accessibilityElement(children: .combine)
-    }
-}
-
-// MARK: - Extensions
-
-// Helper extension for Calendar start of week
-extension Calendar {
-    func startOfWeek(for date: Date) -> Date {
-        let components = self.dateComponents([.yearForWeekOfYear, .weekOfYear], from: date)
-        return self.date(from: components) ?? date
     }
 }
 

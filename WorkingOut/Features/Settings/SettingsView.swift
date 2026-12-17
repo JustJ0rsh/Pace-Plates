@@ -1119,7 +1119,8 @@ struct SettingsView: View {
             defer { isProcessingBackup = false }
             do {
                 try await DataBackupService.import(from: url, context: modelContext)
-                await RunTracker.shared.restoreBackedUpRun(context: modelContext)
+                // A valid backup does not have to include an interrupted run.
+                _ = await RunTracker.shared.restoreBackedUpRun(context: modelContext)
                 PersistenceController.shared.reconcileExerciseLibraryIfNeeded(force: true)
                 alertMessage = "Import complete"
                 Haptics.playImpact(.light)

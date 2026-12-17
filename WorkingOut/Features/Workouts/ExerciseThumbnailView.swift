@@ -8,9 +8,12 @@ struct ExerciseThumbnailView: View {
     let equipment: ExerciseEquipment
     var size: CGFloat = 52
     var animated: Bool = false
+    // Nil follows the system settings until someone explicitly plays or pauses a demo.
+    var playbackOverride: Bool? = nil
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityPlayAnimatedImages) private var autoPlayImages
     @AppStorage(AppTheme.storageKey) private var theme = AppThemeOption.appDefault.rawValue
 
     private static let cache: NSCache<NSString, UIImage> = {
@@ -27,26 +30,27 @@ struct ExerciseThumbnailView: View {
         max(1, Int((size * displayScale).rounded(.up)))
     }
 
-    private var thumbnail: UIImage {
-        let pixels = targetPixels
-        let key = "gif-v1/\(illustration.rawValue)/\(equipment.rawValue)/\(theme)/\(pixels)" as NSString
-        if let image = Self.cache.object(forKey: key) { return image }
+    @State private var poster: (key: String, image: UIImage)?
 
+    @concurrent
+    private static func renderPoster(illustration: ExerciseIllustrationKey, equipment: ExerciseEquipment,
+                                     pixels: Int, isLightTheme: Bool, accent: CGColor) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
         let extent = CGSize(width: pixels, height: pixels)
 
-        let gifFrame = ExerciseGIFAssetStore.staticFrame(for: illustration, maxPixels: min(pixels, 256))
+        let firstFrame = ExerciseAnimationStore.staticFrame(for: illustration, maxPixels: min(pixels, 256))
         let image = UIGraphicsImageRenderer(size: extent, format: format).image { renderer in
             let context = renderer.cgContext
             context.scaleBy(x: extent.width / 100, y: extent.height / 100)
             let artwork = ExerciseArtwork(
                 context: context,
                 light: isLightTheme,
-                accent: UIColor(AppTheme.accentColor).cgColor
+                accent: accent
             )
-            if let gifFrame {
+            if let firstFrame {
                 artwork.drawTileBackdrop {
                     let inset: CGFloat = 4
                     let drawRect = CGRect(x: inset, y: inset, width: 100 - inset * 2, height: 100 - inset * 2)
@@ -54,40 +58,83 @@ struct ExerciseThumbnailView: View {
                     context.saveGState()
                     context.translateBy(x: 0, y: 100)
                     context.scaleBy(x: 1, y: -1)
-                    context.draw(gifFrame, in: drawRect)
+                    context.draw(firstFrame, in: drawRect)
                     context.restoreGState()
                 }
             } else {
-                artwork.draw(illustration, equipment)
+                artwork.drawPlaceholder(illustration.hasFormPreview ? .placeholder(for: equipment) : illustration)
             }
         }
-        Self.cache.setObject(image, forKey: key, cost: pixels * pixels * 4)
         return image
     }
 
     var body: some View {
+        let pixels = targetPixels
+        let key = "poster/\(illustration.rawValue)/\(equipment.rawValue)/\(theme)/\(pixels)"
+        let image = poster?.key == key ? poster?.image : Self.cache.object(forKey: key as NSString)
         Group {
-            if animated, !reduceMotion,
-               let decoded = ExerciseGIFAssetStore.animation(for: illustration, maxPixels: min(targetPixels, 256)) {
-                ZStack {
-                    ExerciseTileBackdropView(size: size, isLight: isLightTheme)
-                    AnimatedExerciseGIFLayerView(
-                        animation: decoded,
-                        cacheKey: "\(illustration.rawValue)/\(min(targetPixels, 256))",
-                        scale: displayScale
+            if let image {
+                if animated, illustration.hasFormPreview, playbackOverride != nil || (!reduceMotion && autoPlayImages) {
+                    ExercisePlayback(
+                        illustration: illustration, size: size, pixels: min(pixels, 256),
+                        isLight: isLightTheme, poster: image, paused: playbackOverride == false
                     )
-                    .padding(size * 0.04)
-                    .clipShape(RoundedRectangle(cornerRadius: size * 0.20, style: .continuous))
+                    .id(illustration)
+                } else {
+                    Image(uiImage: image).renderingMode(.original).resizable()
                 }
-                .frame(width: size, height: size)
             } else {
-                Image(uiImage: thumbnail)
-                    .renderingMode(.original)
-                    .resizable()
-                    .frame(width: size, height: size)
+                ExerciseTileBackdropView(size: size, isLight: isLightTheme)
             }
         }
+        .task(id: key) {
+            if let image {
+                if poster?.key != key { poster = (key, image) }
+                return
+            }
+            guard let rendered = await Self.renderPoster(
+                illustration: illustration, equipment: equipment, pixels: pixels,
+                isLightTheme: isLightTheme, accent: UIColor(AppTheme.accentColor).cgColor
+            ), !Task.isCancelled else { return }
+            Self.cache.setObject(rendered, forKey: key as NSString, cost: pixels * pixels * 4)
+            poster = (key, rendered)
+        }
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+/// Keep list rows still. Only a visible preview owns a cancellable decode task.
+private struct ExercisePlayback: View {
+    let illustration: ExerciseIllustrationKey
+    let size: CGFloat
+    let pixels: Int
+    let isLight: Bool
+    let poster: UIImage
+    let paused: Bool
+    @Environment(\.displayScale) private var displayScale
+    @State private var decoded: DecodedExerciseAnimation?
+
+    var body: some View {
+        ZStack {
+            if let decoded {
+                ExerciseTileBackdropView(size: size, isLight: isLight)
+                ExerciseAnimationLayer(
+                    animation: decoded,
+                    cacheKey: "\(illustration.rawValue)/\(pixels)",
+                    scale: displayScale, paused: paused
+                )
+                .padding(size * 0.04)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.20, style: .continuous))
+            } else {
+                Image(uiImage: poster).renderingMode(.original).resizable()
+            }
+        }
+        .task(id: pixels) {
+            let animation = await ExerciseAnimationStore.animation(for: illustration, maxPixels: pixels)
+            guard !Task.isCancelled else { return }
+            decoded = animation
+        }
     }
 }
 
@@ -110,7 +157,7 @@ private struct ExerciseTileBackdropView: View {
     }
 }
 
-private final class DecodedExerciseGIF: NSObject {
+private final class DecodedExerciseAnimation: Sendable {
     let frames: [CGImage]
     let keyTimes: [NSNumber]
     let totalDuration: CFTimeInterval
@@ -122,17 +169,19 @@ private final class DecodedExerciseGIF: NSObject {
     }
 }
 
-private enum ExerciseGIFAssetStore {
-    private static let animationCache: NSCache<NSString, DecodedExerciseGIF> = {
-        let cache = NSCache<NSString, DecodedExerciseGIF>()
+private enum ExerciseAnimationStore {
+    private static let byteBudget = 8 * 1024 * 1024
+    private static let animationCache: NSCache<NSString, DecodedExerciseAnimation> = {
+        let cache = NSCache<NSString, DecodedExerciseAnimation>()
         cache.countLimit = 10
-        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.totalCostLimit = byteBudget
         return cache
     }()
 
     static func resourceURL(for key: ExerciseIllustrationKey) -> URL? {
-        Bundle.main.url(forResource: key.rawValue, withExtension: "gif", subdirectory: "ExerciseGIFs")
-            ?? Bundle.main.url(forResource: key.rawValue, withExtension: "gif")
+        guard key.hasFormPreview else { return nil }
+        return Bundle.main.url(forResource: key.rawValue, withExtension: "webp", subdirectory: "ExerciseAnimations")
+            ?? Bundle.main.url(forResource: key.rawValue, withExtension: "webp")
     }
 
     static func staticFrame(for key: ExerciseIllustrationKey, maxPixels: Int) -> CGImage? {
@@ -149,7 +198,8 @@ private enum ExerciseGIFAssetStore {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    static func animation(for key: ExerciseIllustrationKey, maxPixels: Int) -> DecodedExerciseGIF? {
+    @concurrent
+    static func animation(for key: ExerciseIllustrationKey, maxPixels: Int) async -> DecodedExerciseAnimation? {
         let clampedPixels = max(64, min(maxPixels, 256))
         let cacheKey = "\(key.rawValue)/\(clampedPixels)" as NSString
         if let cached = animationCache.object(forKey: cacheKey) {
@@ -160,11 +210,13 @@ private enum ExerciseGIFAssetStore {
             return nil
         }
         let count = CGImageSourceGetCount(source)
-        guard count > 0 else { return nil }
+        guard count > 1, !Task.isCancelled else { return nil }
+        // Bound each full sequence, including the longer compound and alternating movements.
+        let frameLimit = Int(sqrt(Double(byteBudget / (4 * count)))) / 16 * 16
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: clampedPixels,
+            kCGImageSourceThumbnailMaxPixelSize: min(clampedPixels, frameLimit),
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true
         ]
@@ -175,13 +227,14 @@ private enum ExerciseGIFAssetStore {
         durations.reserveCapacity(count)
 
         for index in 0..<count {
-            guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
-                continue
+            guard !Task.isCancelled,
+                  let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
+                return nil
             }
             frames.append(frame)
             durations.append(frameDelay(at: index, in: source))
         }
-        guard !frames.isEmpty else { return nil }
+        guard !Task.isCancelled else { return nil }
 
         let total = max(0.2, durations.reduce(0, +))
         var keyTimes: [NSNumber] = [0]
@@ -191,30 +244,30 @@ private enum ExerciseGIFAssetStore {
             keyTimes.append(NSNumber(value: min(1.0, elapsed / total)))
         }
 
-        let decoded = DecodedExerciseGIF(frames: frames, keyTimes: keyTimes, totalDuration: total)
-        let bytesPerFrame = clampedPixels * clampedPixels * 4
-        animationCache.setObject(decoded, forKey: cacheKey, cost: bytesPerFrame * frames.count)
+        let decoded = DecodedExerciseAnimation(frames: frames, keyTimes: keyTimes, totalDuration: total)
+        let cost = frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+        animationCache.setObject(decoded, forKey: cacheKey, cost: cost)
         return decoded
     }
 
     private static func frameDelay(at index: Int, in source: CGImageSource) -> CFTimeInterval {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-              let gifProps = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] else {
+              let webPProps = properties[kCGImagePropertyWebPDictionary] as? [CFString: Any] else {
             return 0.15
         }
-        let raw = (gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-            ?? (gifProps[kCGImagePropertyGIFDelayTime] as? Double)
+        let raw = (webPProps[kCGImagePropertyWebPUnclampedDelayTime] as? Double)
+            ?? (webPProps[kCGImagePropertyWebPDelayTime] as? Double)
             ?? 0.15
         return raw < 0.02 ? 0.12 : raw
     }
 }
 
-/// Plays a decoded GIF frame sequence on CoreAnimation's render server (`CAKeyframeAnimation`
-/// on `CALayer.contents`), preserving exact per-frame GIF timing with zero main-thread frame work.
-private struct AnimatedExerciseGIFLayerView: UIViewRepresentable {
-    let animation: DecodedExerciseGIF
+/// Core Animation handles frame timing, including holds between movements.
+private struct ExerciseAnimationLayer: UIViewRepresentable {
+    let animation: DecodedExerciseAnimation
     let cacheKey: String
     let scale: CGFloat
+    let paused: Bool
 
     final class HostView: UIView {
         let imageLayer = CALayer()
@@ -239,13 +292,13 @@ private struct AnimatedExerciseGIFLayerView: UIViewRepresentable {
             CATransaction.commit()
         }
 
-        func configure(animation: DecodedExerciseGIF, key: String, scale: CGFloat) {
+        func configure(animation: DecodedExerciseAnimation, key: String, scale: CGFloat) {
             imageLayer.contentsScale = scale
-            guard currentKey != key || imageLayer.animation(forKey: "exerciseGIF") == nil else {
+            guard currentKey != key || imageLayer.animation(forKey: "exerciseAnimation") == nil else {
                 return
             }
             currentKey = key
-            imageLayer.removeAnimation(forKey: "exerciseGIF")
+            imageLayer.removeAnimation(forKey: "exerciseAnimation")
             imageLayer.contents = animation.frames.first
 
             guard animation.frames.count > 1 else { return }
@@ -256,7 +309,23 @@ private struct AnimatedExerciseGIFLayerView: UIViewRepresentable {
             keyframe.calculationMode = .discrete
             keyframe.repeatCount = .infinity
             keyframe.isRemovedOnCompletion = false
-            imageLayer.add(keyframe, forKey: "exerciseGIF")
+            imageLayer.add(keyframe, forKey: "exerciseAnimation")
+        }
+
+        // Freeze the layer's local clock so resume continues at the inspected frame.
+        func setPaused(_ paused: Bool) {
+            guard paused != (imageLayer.speed == 0) else { return }
+            if paused {
+                let position = imageLayer.convertTime(CACurrentMediaTime(), from: nil)
+                imageLayer.speed = 0
+                imageLayer.timeOffset = position
+            } else {
+                let position = imageLayer.timeOffset
+                imageLayer.speed = 1
+                imageLayer.timeOffset = 0
+                imageLayer.beginTime = 0
+                imageLayer.beginTime = imageLayer.convertTime(CACurrentMediaTime(), from: nil) - position
+            }
         }
 
         func stop() {
@@ -269,11 +338,13 @@ private struct AnimatedExerciseGIFLayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> HostView {
         let view = HostView()
         view.configure(animation: animation, key: cacheKey, scale: scale)
+        view.setPaused(paused)
         return view
     }
 
     func updateUIView(_ uiView: HostView, context: Context) {
         uiView.configure(animation: animation, key: cacheKey, scale: scale)
+        uiView.setPaused(paused)
     }
 
     static func dismantleUIView(_ uiView: HostView, coordinator: ()) {
@@ -281,14 +352,118 @@ private struct AnimatedExerciseGIFLayerView: UIViewRepresentable {
     }
 }
 
+struct ExerciseFormPreview<Background: View, Details: View>: View {
+    let name: String
+    let illustration: ExerciseIllustrationKey
+    let equipment: ExerciseEquipment
+    let background: Background
+    @ViewBuilder let details: () -> Details
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityPlayAnimatedImages) private var autoPlayImages
+    @State private var playbackOverride: Bool?
+
+    private var autoPlay: Bool { !reduceMotion && autoPlayImages }
+    private var playing: Bool { playbackOverride ?? autoPlay }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    ExerciseThumbnailView(
+                        illustration: illustration, equipment: equipment, size: 204,
+                        animated: true, playbackOverride: playbackOverride
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(name)
+                    .accessibilityIdentifier("exercise.preview.\(illustration.rawValue)")
+                    VStack(spacing: 4) {
+                        Text(name)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(AppTheme.textColor)
+                        details()
+                        if !illustration.hasFormPreview {
+                            Text("No form demo available")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.secondaryTextColor)
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(background.ignoresSafeArea())
+            .navigationTitle(illustration.hasFormPreview ? "Form Preview" : "Exercise Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: autoPlay) { _, _ in playbackOverride = nil }
+            .toolbar {
+                if illustration.hasFormPreview {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            playbackOverride = !playing
+                        } label: {
+                            Label(playing ? "Pause animation" : "Play animation",
+                                  systemImage: playing ? "pause.fill" : "play.fill")
+                        }
+                        .accessibilityIdentifier("exercise.preview.playback")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.height(436), .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+struct WorkoutExerciseThumbnail: View {
+    let name: String
+    let art: (equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey)
+    @State private var showingPreview = false
+
+    private var tile: some View {
+        ExerciseThumbnailView(illustration: art.illustration, equipment: art.equipment, size: 34)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    var body: some View {
+        if art.illustration.hasFormPreview {
+            Button { showingPreview = true } label: {
+                tile
+                    .padding(5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(-5)
+            .accessibilityLabel("Preview form for \(name)")
+            .sheet(isPresented: $showingPreview) {
+                ExerciseFormPreview(
+                    name: name, illustration: art.illustration, equipment: art.equipment,
+                    background: AppTheme.gradientWorkouts
+                ) { EmptyView() }
+            }
+        } else {
+            tile
+        }
+    }
+}
+
 /// Read-only artwork lookup for rows outside the picker (workout headers, template rows).
 /// Applies this iPhone's equipment tag; never writes to SwiftData or preferences.
 @MainActor
 enum ExerciseCatalogArtwork {
-    static func resolve(name: String, storedMuscleGroup: String) -> (equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey) {
+    static func resolve(
+        name: String, storedMuscleGroup: String, workoutEquipment: [String] = []
+    ) -> (equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey) {
         let group = ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: storedMuscleGroup)
         let override = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: ExerciseCatalogMetadata.normalize(name))
-        return ExerciseCatalogMetadata.resolve(name: name, muscleGroup: group, equipmentOverride: override)
+        return ExerciseCatalogMetadata.resolve(
+            name: name, muscleGroup: group, equipmentOverride: override, workoutEquipment: workoutEquipment
+        )
     }
 }
 
@@ -535,15 +710,6 @@ private struct ExerciseArtwork {
         context.restoreGState()
     }
 
-    private func bench(_ top: Landmark, _ bottom: Landmark, footY: CGFloat = 84) {
-        for end in [top, bottom] {
-            rail(offset(end, 1, 0), (end.x-2, footY), 3.8)
-            rail((end.x-6, footY+1), (end.x+4, footY-1), 3.1)
-        }
-        rail(offset(top, 0, 2), offset(bottom, 0, 2), 5)
-        rail(top, bottom, 6.4, .pad)
-    }
-
     private func seat(back: Landmark = (30, 29), hip: Landmark = (34, 60), edge: Landmark = (54, 61)) {
         rail((hip.x-1, hip.y+2), (hip.x-4, 87), 4)
         rail((hip.x-14, 87), (edge.x+2, 87), 3.4)
@@ -562,16 +728,6 @@ private struct ExerciseArtwork {
         oval((x, top+3), 1.3, 1.3, .pad)
     }
 
-    private func handle(_ hand: Landmark, equipment: ExerciseEquipment) {
-        switch equipment {
-        case .barbell: barbell(at: hand)
-        case .dumbbell: dumbbell(hand)
-        case .kettlebell: kettlebell(hand)
-        case .machine, .cable: rail(offset(hand, -4, 1), offset(hand, 5, -1), 3.4, .weight)
-        case .bodyweight, .other: break
-        }
-    }
-
     func drawTileBackdrop(_ drawContent: () -> Void) {
         let tile = CGPath(roundedRect: CGRect(x: 1, y: 1, width: 98, height: 98),
                           cornerWidth: 22, cornerHeight: 22, transform: nil)
@@ -588,419 +744,28 @@ private struct ExerciseArtwork {
         context.restoreGState()
     }
 
-    func draw(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {
-        let tile = CGPath(roundedRect: CGRect(x: 1, y: 1, width: 98, height: 98),
-                          cornerWidth: 22, cornerHeight: 22, transform: nil)
-        gradient(tile, light ? Self.lightTile : Self.darkTile,
-                 from: CGPoint(x: 18, y: 1), to: CGPoint(x: 78, y: 99))
-        context.addPath(tile)
-        context.setStrokeColor(Self.grey(light ? 0.79 : 0.34))
-        context.setLineWidth(1.1)
-        context.strokePath()
-        context.saveGState()
-        context.addPath(tile)
-        context.clip()
-        // Center prone and supine poses by their silhouette rather than their feet.
-        switch key {
-        case .gluteBridge: context.translateBy(x: 0, y: -16)
-        case .pushUp, .plank, .kneePushUp, .crunch: context.translateBy(x: 0, y: -8)
-        case .hipThrust: context.translateBy(x: 0, y: -9)
-        default: break
-        }
-        switch key {
-        case .bodyweightSquat, .backSquat, .frontSquat, .smithSquat, .gobletSquat, .wallSit,
-             .splitSquat, .lunge, .stepUp, .calfRaise, .gluteBridge, .hipThrust, .kettlebellSwing:
-            lowerBody(key, equipment)
-        case .hackSquat, .legPress, .hipAbduction, .hipAdduction, .legCurl, .legExtension:
-            legMachine(key)
-        case .benchPress, .inclinePress, .declinePress, .smithPress, .smithInclinePress, .smithDeclinePress,
-             .chestFly, .inclineFly, .declineFly, .skullCrusher:
-            press(key, equipment)
-        case .deadlift, .romanianDeadlift, .goodMorning, .backExtension, .row, .tBarRow, .chestSupportedRow,
-             .facePull, .pullUp, .latPulldown, .reverseFly:
-            back(key, equipment)
-        case .bicepCurl, .preacherCurl, .concentrationCurl, .wristCurl, .tricepPushdown, .tricepExtension,
-             .dip, .shoulderPress, .lateralRaise, .frontRaise, .shrug, .uprightRow:
-            arms(key, equipment)
-        case .pushUp, .wallPushUp, .kneePushUp, .plank, .crunch, .cardioRun, .cardioBike, .cardioRow:
-            conditioning(key, equipment)
-        case .genericBarbell: barbell(at: (50, 50), span: 59, radius: 16)
-        case .genericDumbbell: dumbbell((50, 50), scale: 3.5)
-        case .genericKettlebell: kettlebell((50, 36), scale: 2.7)
-        case .genericCable:
-            stack(x: 63, top: 20)
-            rail((63, 22), (39, 25))
-            rail((39, 25), (39, 51), 1.4)
-            rail((29, 55), (39, 51), 3.8, .weight)
-            rail((39, 51), (48, 54), 3.8, .weight)
-        case .genericMachine:
-            stack(x: 68)
-            seat()
-            rail((65, 25), (53, 44))
-            rail((53, 44), (41, 44), 4, .weight)
-        case .genericBodyweight, .genericOther:
-            athlete(shoulder: (50, 30), hip: (49, 53), leg: ((41, 70), (37, 87)),
-                    arm: ((37, 40), (33, 53)), farLeg: ((57, 69), (61, 85)),
-                    farArm: ((64, 39), (68, 49)), front: true)
-        }
-        context.restoreGState()
-    }
-
-    private func lowerBody(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {
-        switch key {
-        case .gluteBridge, .hipThrust:
-            let loaded = key == .hipThrust
-            let shoulder: Landmark = loaded ? (29, 53) : (29, 67)
-            let hip: Landmark = loaded ? (53, 52) : (52, 57)
-            if loaded { bench((15, 60), (34, 59), footY: 79) }
-            athlete(shoulder: shoulder, hip: hip, leg: ((72, 54), (74, 78)),
-                    arm: loaded ? ((37, 57), hip) : ((36, 75), (49, 78)), headTilt: 0.25)
-            if loaded { barbell(at: hip, span: 27, radius: 7.6) }
-        case .wallSit:
-            rail((28, 13), (28, 87), 4.5, .pad)
-            athlete(shoulder: (36, 35), hip: (36, 58), leg: ((61, 59), (60, 81)),
-                    arm: ((44, 48), (55, 54)))
-        case .splitSquat, .lunge, .stepUp:
-            let stepping = key == .stepUp
-            let elevated = key == .splitSquat
-            if elevated { bench((12, 66), (28, 65), footY: 85) }
-            if stepping { bench((51, 67), (85, 67), footY: 85) }
-            athlete(shoulder: (50, 31), hip: (45, 54), leg: ((66, 58), (63, stepping ? 63 : 82)),
-                    arm: ((48, 44), (48, 58)), farLeg: ((34, 72), (elevated ? 20 : 23, elevated ? 61 : 81)),
-                    farArm: ((56, 43), (58, 54)))
-            dumbbell((58, 54), scale: 0.74)
-            dumbbell((48, 58))
-        case .calfRaise:
-            rail((66, 17), (69, 84), 3.6)
-            rail((28, 87), (72, 85), 3.5)
-            rail((47, 82), (59, 81), 6, .pad)
-            rail((66, 34), (52, 30), 5, .pad)
-            plate((65, 44), radius: 7, width: 5)
-            athlete(shoulder: (44, 28), hip: (45, 50), leg: ((45, 65), (43, 76)),
-                    arm: ((53, 40), (61, 30)), farLeg: ((51, 64), (50, 75)))
-        case .kettlebellSwing:
-            athlete(shoulder: (46, 33), hip: (37, 55), leg: ((50, 68), (46, 85)),
-                    arm: ((60, 36), (75, 34)), farLeg: ((32, 70), (27, 83)))
-            kettlebell((75, 34))
-        case .bodyweightSquat, .backSquat, .frontSquat, .gobletSquat, .smithSquat:
-            let bodyweight = key == .bodyweightSquat
-            let goblet = key == .gobletSquat
-            let front = key == .frontSquat
-            let smith = key == .smithSquat
-            let shoulder: Landmark = bodyweight ? (48, 40) : (50, 33)
-            let hip: Landmark = bodyweight ? (36, 61) : (42, 54)
-            let hand: Landmark = bodyweight ? (75, 39) : (front || goblet ? 58 : 44, front || goblet ? 35 : 32)
-            if smith {
-                rail((23, 18), (23, 86))
-                rail((75, 13), (75, 81))
-                rail((23, 18), (75, 13))
+    func drawPlaceholder(_ key: ExerciseIllustrationKey) {
+        drawTileBackdrop {
+            switch key {
+            case .genericBarbell: barbell(at: (50, 50), span: 59, radius: 16)
+            case .genericDumbbell: dumbbell((50, 50), scale: 3.5)
+            case .genericKettlebell: kettlebell((50, 36), scale: 2.7)
+            case .genericCable:
+                stack(x: 63, top: 20)
+                rail((63, 22), (39, 25))
+                rail((39, 25), (39, 51), 1.4)
+                rail((29, 55), (39, 51), 3.8, .weight)
+                rail((39, 51), (48, 54), 3.8, .weight)
+            case .genericMachine:
+                stack(x: 68)
+                seat()
+                rail((65, 25), (53, 44))
+                rail((53, 44), (41, 44), 4, .weight)
+            default:
+                athlete(shoulder: (50, 30), hip: (49, 53), leg: ((41, 70), (37, 87)),
+                        arm: ((37, 40), (33, 53)), farLeg: ((57, 69), (61, 85)),
+                        farArm: ((64, 39), (68, 49)), front: true)
             }
-            athlete(shoulder: shoulder, hip: hip, leg: (bodyweight ? (61, 62) : (59, 65), (51, 84)),
-                    arm: (bodyweight ? (62, 40) : (front ? 65 : 51, goblet ? 49 : 42), hand),
-                    farLeg: ((43, 65), (34, 80)))
-            if goblet {
-                if equipment == .kettlebell { kettlebell(hand) }
-                else {
-                    rail((59, 33), (59, 43), 2.8)
-                    rail((55, 33), (63, 33), 5.2, .weight)
-                    rail((55, 43), (63, 43), 5.2, .weight)
-                }
-            } else if !bodyweight { barbell(at: hand, span: 41) }
-        default: break
-        }
-    }
-
-    private func legMachine(_ key: ExerciseIllustrationKey) {
-        switch key {
-        case .hackSquat:
-            rail((21, 19), (65, 85), 4.3)
-            rail((31, 15), (75, 81), 2.8)
-            rail((18, 86), (78, 83), 3.9)
-            rail((23, 25), (43, 56), 7, .pad)
-            rail((60, 84), (79, 77), 5.4, .pad)
-            athlete(shoulder: (32, 32), hip: (45, 53), leg: ((68, 52), (68, 77)),
-                    arm: ((45, 40), (41, 31)))
-            rail((26, 32), (40, 29), 4, .pad)
-            plate((30, 48), radius: 8, width: 6.4)
-        case .legPress:
-            rail((34, 84), (79, 23), 3.1)
-            rail((45, 85), (87, 26), 3)
-            rail((17, 84), (77, 84), 3.7)
-            seat(back: (19, 41), hip: (34, 72), edge: (51, 69))
-            athlete(shoulder: (27, 46), hip: (39, 65), leg: ((60, 58), (67, 39)),
-                    arm: ((34, 57), (39, 63)))
-            rail((61, 32), (76, 44), 6.1, .pad)
-            plate((77, 46), radius: 7.5, width: 5.8)
-        case .legCurl, .legExtension:
-            let extended = key == .legExtension
-            seat(back: (25, 31), hip: (31, 60), edge: (55, 59))
-            let ankle: Landmark = extended ? (78, 52) : (48, 80)
-            rail((54, 60), offset(ankle, 1, -3), 3.3)
-            oval((54, 60), 4.2, 4.2, .steel)
-            athlete(shoulder: (31, 33), hip: (36, 54), leg: ((58, 57), ankle),
-                    arm: ((42, 44), (45, 53)))
-            rail(offset(ankle, -4, -2), offset(ankle, 3, -4), 6.6, .weight)
-            if !extended { rail((47, 53), (57, 51), 4.4, .pad) }
-        case .hipAbduction, .hipAdduction:
-            let spread = key == .hipAbduction
-            seat(back: (53, 24), hip: (51, 60), edge: (57, 63))
-            let nearKnee: Landmark = spread ? (28, 60) : (43, 63)
-            let farKnee: Landmark = spread ? (71, 57) : (59, 60)
-            rail((50, 72), offset(nearKnee, 0, 4))
-            rail((50, 72), offset(farKnee, 0, 4))
-            oval((50, 72), 3.3, 3.3, .steel)
-            athlete(shoulder: (48, 31), hip: (48, 54),
-                    leg: (nearKnee, offset(nearKnee, -2, 22)), arm: ((35, 44), (36, 54)),
-                    farLeg: (farKnee, offset(farKnee, 1, 20)), farArm: ((61, 43), (62, 51)), front: true)
-            let padOffset: CGFloat = spread ? -4 : 3.4
-            rail(offset(nearKnee, padOffset-0.8, -4), offset(nearKnee, padOffset+0.5, 4), 4.3, .weight)
-            rail(offset(farKnee, -padOffset+0.8, -4), offset(farKnee, -padOffset-0.5, 4), 4.3, .weight)
-        default: break
-        }
-    }
-
-    private func press(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {
-        let incline = [.inclinePress, .inclineFly, .smithInclinePress].contains(key)
-        let decline = [.declinePress, .declineFly, .smithDeclinePress].contains(key)
-        let smith = [.smithPress, .smithInclinePress, .smithDeclinePress].contains(key)
-        let fly = [.chestFly, .inclineFly, .declineFly].contains(key)
-        if fly && equipment == .cable {
-            stack(x: 19, top: 24)
-            stack(x: 82, top: 19)
-            rail((19, 27), (42, 48), 1.4)
-            rail((82, 22), (57, 46), 1.4)
-            athlete(shoulder: (49, 32), hip: (47, 55), leg: ((40, 69), (36, 84)),
-                    arm: ((30, 40), (42, 48)), farLeg: ((56, 68), (60, 83)), farArm: ((70, 37), (57, 46)), front: true)
-            return
-        }
-        let shoulder: Landmark = incline ? (34, 42) : decline ? (37, 64) : (35, 54)
-        let hip: Landmark = incline ? (51, 61) : decline ? (58, 54) : (59, 54)
-        let elbow: Landmark = key == .skullCrusher ? (33, 37) : offset(shoulder, fly ? -9 : 3, -14)
-        let hand: Landmark = key == .skullCrusher ? (19, 40) : offset(shoulder, fly ? -18 : 6, fly ? -19 : -29)
-        let secondHand = offset(hand, fly ? 45 : 12, -3)
-        if smith {
-            rail((17, 20), (17, 83))
-            rail((62, 13), (62, 77))
-            rail((17, 20), (62, 13))
-        }
-        let top = offset(shoulder, incline ? -9 : -12, incline ? -3 : 5)
-        let seatEnd = offset(hip, 7, 6)
-        bench(top, seatEnd, footY: 85)
-        if decline { rail((70, 64), (78, 61), 5, .pad) }
-        if equipment == .machine && !smith {
-            rail((20, 79), (20, 39), 4)
-            oval((20, 39), 4, 4, .steel)
-            rail((20, 39), offset(hand, -4, 0), 3.2)
-            plate((21, 53), radius: 6, width: 4.7)
-        }
-        athlete(shoulder: shoulder, hip: hip, leg: ((76, 61), (74, decline ? 71 : 82)),
-                arm: (elbow, hand), farArm: (offset(elbow, fly ? 27 : 11, -3), secondHand))
-        if equipment == .dumbbell {
-            dumbbell(secondHand, scale: 0.78)
-            dumbbell(hand)
-        } else if smith || equipment == .barbell { barbell(at: hand, span: key == .skullCrusher ? 22 : 30, radius: 6.7) }
-        else { handle(hand, equipment: equipment) }
-    }
-
-    private func back(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {
-        switch key {
-        case .pullUp, .latPulldown:
-            let seated = key == .latPulldown
-            let assisted = !seated && equipment == .machine
-            let hands: JointPair = ((32, seated ? 29 : 16), (68, seated ? 26 : 13))
-            if seated || assisted {
-                stack(x: 78, top: 12)
-                rail((78, 13), (49, 15), 3.6)
-                rail((49, 16), (49, seated ? 24 : 16), 1.3)
-                if seated { bench((36, 67), (56, 66)) }
-                if assisted { rail((49, 70), (73, 68), 5.6, .pad) }
-            } else {
-                rail((23, 12), (24, 19), 3.4)
-                rail((74, 10), (75, 15), 3.4)
-            }
-            rail(offset(hands.bend, -5, 1), (49, seated ? 23 : 14), 3, .steel)
-            rail((49, seated ? 23 : 14), offset(hands.end, 5, -1), 3, .steel)
-            let shoulder: Landmark = seated ? (45, 40) : (48, 36)
-            let hip: Landmark = seated ? (43, 62) : (48, 60)
-            athlete(shoulder: shoulder, hip: hip, leg: seated ? ((62, 64), (61, 83)) : ((48, 73), (37, 83)),
-                    arm: ((30, seated ? 41 : 29), hands.bend),
-                    farLeg: seated ? ((66, 60), (66, 79)) : ((54, 71), (45, 79)),
-                    farArm: ((64, seated ? 37 : 27), hands.end), front: true)
-        case .facePull:
-            stack(x: 76)
-            rail((76, 25), (50, 31), 1.6)
-            athlete(shoulder: (38, 34), hip: (37, 57), leg: ((46, 70), (48, 85)),
-                    arm: ((29, 39), (46, 32)), farLeg: ((31, 70), (26, 82)), farArm: ((49, 41), (51, 31)))
-            rail((45, 32), (52, 30), 2.8, .weight)
-        case .backExtension:
-            rail((31, 80), (66, 58), 4)
-            rail((28, 83), (75, 83), 4)
-            rail((62, 59), (67, 83), 3.5)
-            rail((53, 57), (61, 53), 7, .pad)
-            athlete(shoulder: (68, 43), hip: (51, 57), leg: ((38, 68), (24, 78)),
-                    arm: ((68, 54), (70, 43)), headTilt: -0.28)
-            rail((24, 74), (33, 72), 5, .pad)
-        case .row where equipment == .cable || equipment == .machine:
-            stack(x: 80, top: 28)
-            bench((20, 65), (39, 65), footY: 82)
-            rail((69, 71), (75, 63), 5, .pad)
-            rail((80, 52), (47, 49), equipment == .cable ? 1.4 : 3)
-            athlete(shoulder: (32, 36), hip: (32, 60), leg: ((54, 59), (68, 69)),
-                    arm: ((26, 51), (47, 49)))
-            handle((47, 49), equipment: equipment)
-        case .deadlift, .romanianDeadlift, .goodMorning, .row, .tBarRow, .chestSupportedRow, .reverseFly:
-            let low = key == .deadlift
-            let supported = key == .chestSupportedRow
-            let pulling = [.row, .tBarRow, .chestSupportedRow].contains(key)
-            let goodMorning = key == .goodMorning
-            let shoulder: Landmark = low ? (56, 47) : (57, 40)
-            let hip: Landmark = low ? (39, 59) : (37, 51)
-            let hand: Landmark = goodMorning ? (53, 40) : key == .reverseFly ? (33, 35) :
-                pulling ? (51, 58) : low ? (56, 76) : (56, 66)
-            if supported {
-                bench((62, 43), (39, 60), footY: 85)
-            } else if key == .row && equipment == .dumbbell {
-                bench((61, 62), (81, 60))
-            }
-            if key == .tBarRow { rail((24, 85), (59, 55), 3.5) }
-            let farArm: JointPair? = key == .row && equipment == .dumbbell ? ((62, 49), (68, 58)) :
-                key == .reverseFly ? ((69, 36), (76, 30)) : nil
-            athlete(shoulder: shoulder, hip: hip, leg: (low ? (53, 68) : (44, 68), (40, 85)),
-                    arm: (goodMorning ? (62, 48) : pulling ? (42, 49) : key == .reverseFly ? (43, 38) : (56, 54), hand),
-                    farLeg: (low ? (47, 67) : (38, 67), (32, 81)), farArm: farArm, headTilt: -0.32)
-            if key == .tBarRow { plate((60, 55), radius: 7, width: 5.7) }
-            else if key == .chestSupportedRow {
-                rail((64, 74), hand, 3)
-                handle(hand, equipment: equipment)
-            }
-            else {
-                handle(hand, equipment: equipment)
-                if key == .reverseFly { dumbbell((76, 30), scale: 0.8) }
-            }
-        default: break
-        }
-    }
-
-    private func arms(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {
-        if key == .dip {
-            rail((29, 51), (29, 84), 4)
-            rail((67, 47), (67, 80), 4)
-            rail((22, 54), (36, 50), 4, .pad)
-            rail((60, 50), (72, 46), 4, .pad)
-            athlete(shoulder: (47, 29), hip: (46, 54), leg: ((50, 68), (36, 79)),
-                    arm: ((31, 37), (32, 51)), farArm: ((63, 35), (63, 48)), front: true)
-            return
-        }
-        let seated = [.preacherCurl, .concentrationCurl, .wristCurl].contains(key) ||
-            (equipment == .machine && [.bicepCurl, .shoulderPress].contains(key))
-        let cable = equipment == .cable
-        let shoulder: Landmark = seated ? (42, 36) : (46, 32)
-        let hip: Landmark = seated ? (38, 59) : (45, 55)
-        var armPose: JointPair = (offset(shoulder, 1, 16), offset(shoulder, 14, 8))
-        var farArm: JointPair = (offset(shoulder, 12, 13), offset(shoulder, 16, 25))
-        var frontal = false
-        switch key {
-        case .tricepPushdown: armPose = ((49, 47), (58, 59))
-        case .tricepExtension: armPose = ((41, 17), (33, 24))
-        case .shoulderPress:
-            armPose = ((29, 37), (30, 19))
-            farArm = ((65, 34), (64, 17))
-            frontal = true
-        case .lateralRaise:
-            armPose = ((29, 35), (17, 32))
-            farArm = ((66, 29), (79, 24))
-            frontal = true
-        case .frontRaise: armPose = ((59, 31), (73, 29))
-        case .shrug:
-            armPose = ((37, 45), (34, 58))
-            farArm = ((59, 41), (62, 53))
-            frontal = true
-        case .uprightRow:
-            armPose = ((26, 30), (38, 37))
-            farArm = ((65, 29), (55, 35))
-            frontal = true
-        case .preacherCurl: armPose = ((55, 54), (65, 39))
-        case .concentrationCurl: armPose = ((45, 56), (59, 49))
-        case .wristCurl: armPose = ((41, 55), (65, 57))
-        default: break
-        }
-        if equipment == .barbell && !frontal {
-            farArm = (offset(armPose.bend, 7, -2), offset(armPose.end, 9, -2))
-        }
-        if seated {
-            seat(back: (33, 42), hip: (34, 65), edge: (56, 64))
-            if key == .preacherCurl || (key == .bicepCurl && equipment == .machine) {
-                rail((52, 53), (50, 82), 3.8)
-                rail((44, 47), (57, 56), 6.8, .pad)
-            }
-        }
-        if cable {
-            stack(x: 78)
-            rail((78, key == .tricepPushdown ? 19 : 76), armPose.end, 1.5)
-        } else if equipment == .machine {
-            rail((72, 80), (70, 37), 3.8)
-            rail((70, 37), armPose.end, 3.2)
-            plate((69, 58), radius: 6.8, width: 5.3)
-        }
-        athlete(shoulder: shoulder, hip: hip, leg: seated ? ((58, 62), (56, 82)) : ((41, 70), (38, 86)),
-                arm: armPose, farLeg: seated ? ((66, 59), (65, 78)) : ((52, 69), (54, 83)),
-                farArm: farArm, front: frontal)
-        if frontal && equipment == .dumbbell { dumbbell(farArm.end, scale: 0.85) }
-        if equipment == .barbell {
-            let middle: Landmark = ((armPose.end.x + farArm.end.x) / 2, (armPose.end.y + farArm.end.y) / 2)
-            barbell(at: middle, span: max(31, farArm.end.x - armPose.end.x + 14))
-        } else {
-            handle(armPose.end, equipment: equipment)
-        }
-    }
-
-    private func conditioning(_ key: ExerciseIllustrationKey, _ equipment: ExerciseEquipment) {
-        switch key {
-        case .pushUp, .plank, .kneePushUp:
-            let straight = key != .plank
-            athlete(shoulder: (65, straight ? 44 : 54), hip: (43, straight ? 54 : 59),
-                    leg: ((29, key == .kneePushUp ? 69 : 62), (16, key == .kneePushUp ? 58 : 69)),
-                    arm: straight ? ((63, 57), (63, 70)) : ((62, 68), (76, 68)), headTilt: -0.28)
-        case .wallPushUp:
-            rail((80, 19), (80, 85), 3.5, .pad)
-            athlete(shoulder: (60, 35), hip: (48, 56), leg: ((39, 70), (30, 82)),
-                    arm: ((69, 44), (78, 34)))
-        case .crunch:
-            if equipment == .cable {
-                stack(x: 75)
-                rail((75, 18), (49, 38), 1.6)
-                athlete(shoulder: (49, 43), hip: (36, 59), leg: ((52, 73), (30, 75)),
-                        arm: ((56, 49), (49, 38)), headTilt: 0.2)
-            } else {
-                athlete(shoulder: (32, 52), hip: (47, 67), leg: ((65, 51), (74, 72)),
-                        arm: ((39, 47), (27, 44)), headTilt: 0.5)
-            }
-        case .cardioBike:
-            for wheel: Landmark in [(23, 70), (75, 69)] {
-                let rim = CGPath(ellipseIn: CGRect(x: wheel.x-11, y: wheel.y-11, width: 22, height: 22), transform: nil)
-                surface(rim.copy(strokingWithWidth: 2.8, lineCap: .round, lineJoin: .round, miterLimit: 1), .steel)
-            }
-            rail((23, 70), (40, 51))
-            rail((23, 70), (48, 70))
-            rail((48, 70), (65, 51))
-            rail((65, 48), (75, 69))
-            rail((33, 52), (44, 51), 4, .pad)
-            oval((48, 70), 4.2, 4.2, .weight)
-            athlete(shoulder: (52, 32), hip: (38, 48), leg: ((56, 51), (48, 68)),
-                    arm: ((59, 43), (66, 46)), farLeg: ((43, 63), (53, 73)))
-        case .cardioRow:
-            rail((16, 79), (80, 74), 4)
-            rail((24, 69), (38, 68), 5, .pad)
-            oval((79, 61), 10, 10, .steel)
-            oval((79, 61), 6.8, 6.8, .weight)
-            rail((79, 60), (46, 53), 1.4)
-            athlete(shoulder: (26, 41), hip: (33, 63), leg: ((51, 61), (67, 71)),
-                    arm: ((27, 53), (46, 53)))
-        case .cardioRun:
-            athlete(shoulder: (51, 34), hip: (44, 55), leg: ((62, 56), (55, 77)),
-                    arm: ((40, 47), (30, 44)), farLeg: ((35, 69), (19, 63)),
-                    farArm: ((62, 40), (68, 29)))
-        default: break
         }
     }
 }

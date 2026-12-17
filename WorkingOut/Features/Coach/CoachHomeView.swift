@@ -147,15 +147,20 @@ struct CoachTodayView: View {
         guard !compact, CoachPersistence.isLocal(modelContext) else { return }
         let container = modelContext.container
         let since = CoachBackupReminder.date(fromStored: lastExportStored)
-        let computed = await Task.detached(priority: .utility) {
-            let backgroundContext = ModelContext(container)
-            backgroundContext.autosaveEnabled = false
-            return CoachBackupStatusSection.countActivity(in: backgroundContext, since: since)
-        }.value
+        let computed = await Self.backupCounts(in: container, since: since)
         guard !Task.isCancelled else { return }
         if backupActivity != computed {
             backupActivity = computed
         }
+    }
+
+    // Keep the caller's priority while using a separate context off the main actor.
+    // These counts share the SQLite connection pool with visible Coach queries.
+    @concurrent
+    private static func backupCounts(in container: ModelContainer, since: Date?) async -> CoachBackupStatusSection.Activity {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        return CoachBackupStatusSection.countActivity(in: context, since: since)
     }
 
     @ViewBuilder private var backupReminder: some View {

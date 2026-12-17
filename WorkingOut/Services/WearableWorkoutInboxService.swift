@@ -515,6 +515,7 @@ enum WearableWorkoutInboxService {
         let sessions: [WorkoutSession]
         do {
             items = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+            guard needsConsolidationReview(items) else { return 0 }
             sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
         } catch {
             return 0
@@ -531,26 +532,36 @@ enum WearableWorkoutInboxService {
             : 0
     }
 
-    /// Preview late arrivals without saving, deleting restored records, or polling Health.
-    static func pendingBadgeCount(for items: [HealthWorkoutInboxItem]) -> Int {
-        guard items.count > 1 else { return items.count }
-
-        // Avoid pairwise matching for ordinary, separate workouts. Only a shared
-        // identifier, overlapping sessions or close start times can match.
+    /// A first merge needs a shared identity, overlapping times or nearby starts.
+    /// Without one, no later merge can inherit an alias or change a source.
+    private static func needsConsolidationReview(_ items: [HealthWorkoutInboxItem]) -> Bool {
+        guard items.count > 1 else { return false }
         var seen = Set<String>()
-        var previousEnd = Date.distantPast
-        let tolerance = max(fingerprintDateTolerance, crossSourceDateTolerance)
-        let needsReview = items.sorted { $0.startDate < $1.startDate }.contains { item in
-            if item.startDate.timeIntervalSince(previousEnd) <= tolerance { return true }
-            previousEnd = max(item.startDate, item.endDate)
+        var intervals: [(start: Date, end: Date)] = []
+        intervals.reserveCapacity(items.count)
+        for item in items {
+            let start = item.startDate, end = item.endDate
+            guard start.timeIntervalSinceReferenceDate.isFinite, end.timeIntervalSinceReferenceDate.isFinite,
+                  start <= end, item.duration.isFinite, item.duration >= 0 else { return true }
+            intervals.append((start, end))
             var keys = knownHealthWorkoutUUIDs(for: item)
             if let sync = normalizedString(item.healthSyncIdentifier) { keys.insert(sync) }
             if let external = normalizedString(item.healthExternalUUID) { keys.insert(external) }
             guard seen.isDisjoint(with: keys) else { return true }
             seen.formUnion(keys)
-            return false
         }
-        guard needsReview else { return items.count }
+        // A gap larger than both start tolerances between every adjacent pair
+        // also excludes overlap and nearby starts for every nonadjacent pair.
+        intervals.sort { $0.start < $1.start }
+        let tolerance = max(fingerprintDateTolerance, crossSourceDateTolerance)
+        return zip(intervals, intervals.dropFirst()).contains { earlier, later in
+            later.start.timeIntervalSince(earlier.end) <= tolerance
+        }
+    }
+
+    /// Preview late arrivals without saving, deleting restored records, or polling Health.
+    static func pendingBadgeCount(for items: [HealthWorkoutInboxItem]) -> Int {
+        guard needsConsolidationReview(items) else { return items.count }
 
         // Merging can add aliases or change the canonical source used by later
         // matches. Replay the same rules on detached copies of pending rows.

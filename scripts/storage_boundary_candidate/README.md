@@ -5,7 +5,7 @@ model based on PR9 `b1c5830`, now checking the separately implemented production
 restore boundary. No app, project, entitlements, startup/default storage, or sync
 code references the Python adapter. It opens no database, archive, device,
 network, account, or real-data file and accepts no source/store path.
-Source-contract reads are fixed to this checkout's two Swift source files.
+Source-contract reads are fixed to three Swift files in this checkout.
 
 Run from the checkout root:
 
@@ -32,11 +32,13 @@ real helper uses the app's explicit local configuration and retirement/epoch gat
 
 ## Evidence and limits
 
-Eleven fast tests cover:
+Eleven tests cover the following behavior.
 
-- Pinned top-level `BackupFile` fields (12 record buckets), all 12 Coach graph
-  buckets, and production preflight/post-suspension/commit guard sites; drift and
-  guard reordering fail the source contract.
+- The source checks pin the 12 record buckets in `BackupFile`, its optional
+  `physicalRecords` field, all 12 Coach graph buckets and the restore guards
+  before and after asset installation, before either merge path and before each save.
+  The synthetic decoder remains limited to versions 1–5. Swift tests cover the
+  version 6 graph itself.
 - Versions 1–5, absent legacy version, absent/null/empty Coach, all legacy and
   Coach buckets, unknown provenance, route/Health fields, custom/catalog content.
 - Rejection before modeled commits/assets for cloud, unselected, unverified,

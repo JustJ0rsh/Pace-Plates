@@ -303,6 +303,20 @@ enum WorkoutStatistics {
         return (session.exerciseLogs ?? []).contains { rules.measurement($0) != nil }
     }
 
+    /// History includes unchecked sets. Prefer the recorded name over a later catalog rename.
+    static func historyCounts(in session: WorkoutSession) -> (exercises: Int, sets: Int) {
+        let logs = session.exerciseLogs ?? []
+        var names = Set<String>()
+        for log in logs {
+            let snapshot = (log.exerciseName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = snapshot.isEmpty
+                ? (log.exerciseDefinition?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : snapshot
+            if !name.isEmpty { names.insert(name) }
+        }
+        return (names.count, logs.count)
+    }
+
     static func volume(for session: WorkoutSession, unit: String, category: String? = nil,
                        logIDs: Set<UUID>? = nil, onContribution: ((UUID, Double) -> Void)? = nil) -> Double {
         guard isWeightUnit(unit), let rules = SessionRules(session) else { return 0 }
@@ -325,6 +339,23 @@ enum WorkoutStatistics {
             if (total + contribution).isFinite { total += contribution }
         }
         return total
+    }
+
+    /// Sessions come from a newest-first query. Keep active days with zero load
+    /// (including cardio and category mismatches), but omit unstarted plans.
+    static func dailyVolume(newestFirst sessions: [WorkoutSession], since start: Date,
+                            unit: String, category: String? = nil, calendar: Calendar = .current) -> [Date: Double] {
+        var totals: [Date: Double] = [:]
+        for session in sessions {
+            let date = session.date
+            guard date >= start else { break }
+            let load = volume(for: session, unit: unit, category: category)
+            guard load > 0 || hasActivity(session) else { continue }
+            let day = calendar.startOfDay(for: date)
+            let total = (totals[day] ?? 0) + load
+            if total.isFinite { totals[day] = total }
+        }
+        return totals
     }
 
     struct ExerciseSummary: Identifiable {
@@ -426,7 +457,8 @@ enum WorkoutStatistics {
     }
 
     nonisolated private static func isWeightUnit(_ unit: String) -> Bool {
-        ["kg", "kgs", "kilogram", "kilograms", "lb", "lbs", "pound", "pounds"]
+        if unit == "kg" || unit == "lbs" || unit == "lb" { return true }
+        return ["kg", "kgs", "kilogram", "kilograms", "lb", "lbs", "pound", "pounds"]
             .contains(unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 }

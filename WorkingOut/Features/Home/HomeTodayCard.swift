@@ -9,12 +9,12 @@ import SwiftUI
 /// model can replace/augment the legacy Running Assistant source in one place.
 struct HomeTodayCard: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: [SortDescriptor<RunningPlan>(\.updatedAt, order: .reverse)])
+    @Query(filter: #Predicate<RunningPlan> { $0.isActive && !$0.isArchived },
+           sort: [SortDescriptor<RunningPlan>(\.updatedAt, order: .reverse)])
     private var runningPlans: [RunningPlan]
-    @Query(sort: [SortDescriptor<TrainingPlan>(\.updatedAt, order: .reverse)])
+    @Query(filter: #Predicate<TrainingPlan> { $0.status == "active" },
+           sort: [SortDescriptor<TrainingPlan>(\.updatedAt, order: .reverse)])
     private var trainingPlans: [TrainingPlan]
-    @Query private var workoutTemplates: [WorkoutTemplate]
-    @Query private var runningPlanSessions: [RunningPlanSession]
 
     let workoutSessions: [WorkoutSession]
     let runningSessions: [RunningSession]
@@ -75,26 +75,18 @@ struct HomeTodayCard: View {
         let source: HomePlanSessionSource
     }
 
-    private var activeRunningPlan: RunningPlan? {
-        runningPlans.first(where: { $0.isActive && !$0.isArchived })
-    }
-
-    private var activeTrainingPlan: TrainingPlan? {
-        trainingPlans.first(where: { $0.status == "active" })
-    }
-
-    private var lastRepeatableWorkout: WorkoutSession? {
-        workoutSessions.first(where: { !($0.exerciseLogs ?? []).isEmpty })
-    }
-
-    private var badgeText: String {
-        if runTracker.hasRecoverableActivity { return "In Progress" }
-        if homePlanSessionCandidate != nil { return "Plan" }
-        if lastRepeatableWorkout != nil { return "Repeat" }
-        return "Check-in"
-    }
+    private var activeRunningPlan: RunningPlan? { runningPlans.first }
 
     var body: some View {
+        let recovering = runTracker.hasRecoverableActivity
+        let hasCoach = !recovering && CoachPersistence.isLocal(modelContext)
+            && trainingPlans.contains { $0.currentRevisionID != nil }
+        let candidate = recovering || hasCoach ? nil : homePlanSessionCandidate
+        let hasPlan = hasCoach || candidate != nil
+        let repeatable = recovering || hasPlan ? nil :
+            workoutSessions.first { !($0.exerciseLogs ?? []).isEmpty }
+        let badgeText = recovering ? "In Progress" : hasPlan ? "Plan" : repeatable != nil ? "Repeat" : "Check-in"
+
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Today")
@@ -103,6 +95,7 @@ struct HomeTodayCard: View {
                 Spacer(minLength: 8)
 
                 Text(badgeText)
+                    .accessibilityIdentifier("home.today.badge")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accentColor)
                     .padding(.horizontal, 9)
@@ -111,7 +104,7 @@ struct HomeTodayCard: View {
                     .clipShape(Capsule())
             }
 
-            primaryContent
+            primaryContent(recovering: recovering, hasCoach: hasCoach, candidate: candidate, repeatable: repeatable)
         }
         .floatingTile()
         .task(id: activeRunningPlan?.id) {
@@ -123,8 +116,9 @@ struct HomeTodayCard: View {
     }
 
     @ViewBuilder
-    private var primaryContent: some View {
-        if runTracker.hasRecoverableActivity {
+    private func primaryContent(recovering: Bool, hasCoach: Bool, candidate: HomePlanSessionCandidate?,
+                                repeatable: WorkoutSession?) -> some View {
+        if recovering {
             hero(
                 icon: activeActivityIcon,
                 eyebrow: activeActivityStatus,
@@ -145,10 +139,9 @@ struct HomeTodayCard: View {
             .accessibilityLabel(activeActivityAccessibilityLabel)
             .accessibilityHint("Opens the active activity.")
             .accessibilityIdentifier("home.activeActivity.resume")
-        } else if CoachPersistence.isLocal(modelContext),
-                  trainingPlans.contains(where: { $0.status == "active" && $0.currentRevisionID != nil }) {
+        } else if hasCoach {
             CoachTodayView(compact: true)
-        } else if let candidate = homePlanSessionCandidate {
+        } else if let candidate {
             hero(
                 icon: candidate.icon,
                 eyebrow: "\(candidate.planName) • \(candidate.scheduleText)",
@@ -169,7 +162,7 @@ struct HomeTodayCard: View {
             if candidate.timing.allowsDisposition || !candidate.moveOptions.isEmpty {
                 planOptionsMenu(candidate)
             }
-        } else if let workout = lastRepeatableWorkout {
+        } else if let workout = repeatable {
             hero(
                 icon: "figure.strengthtraining.traditional",
                 eyebrow: "Last trained \(workout.date.formatted(date: .abbreviated, time: .omitted))",
@@ -287,7 +280,7 @@ struct HomeTodayCard: View {
     /// Legacy Running Assistant fallback. Replace or precede this factory with
     /// a generalized `PlannedSession` query when the Coach model is integrated.
     private var homePlanSessionCandidate: HomePlanSessionCandidate? {
-        if let plan = activeTrainingPlan,
+        if let plan = trainingPlans.first,
            let candidate = coachCandidate(for: plan) {
             return candidate
         }
@@ -516,14 +509,28 @@ struct HomeTodayCard: View {
 
     // MARK: - Actions
 
+    private func firstMatch<Model: PersistentModel>(_ predicate: Predicate<Model>) throws -> Model? {
+        var descriptor = FetchDescriptor<Model>(predicate: predicate)
+        descriptor.fetchLimit = 1
+        return try modelContext.fetch(descriptor).first
+    }
+
     private func startPlanSession(_ candidate: HomePlanSessionCandidate) {
+        do {
+            try openPlanSession(candidate)
+        } catch {
+            onSaveError("Couldn’t load the planned session. Please try again.")
+        }
+    }
+
+    private func openPlanSession(_ candidate: HomePlanSessionCandidate) throws {
         switch candidate.source {
         case let .coach(_, session):
             switch session.activityType {
             case "run":
                 let target: ScheduledRunTarget
                 if let sourceID = session.runningPlanSessionID,
-                   let source = runningPlanSessions.first(where: { $0.id == sourceID }) {
+                   let source = try firstMatch(#Predicate<RunningPlanSession> { $0.id == sourceID }) {
                     target = ScheduledRunTarget(session: source)
                 } else {
                     target = ScheduledRunTarget(
@@ -541,7 +548,7 @@ struct HomeTodayCard: View {
                 TrainingPlanService.shared.mark(session, status: "completed", context: modelContext)
             default:
                 guard let templateID = session.workoutTemplateID,
-                      let template = workoutTemplates.first(where: { $0.id == templateID }) else {
+                      let template = try firstMatch(#Predicate<WorkoutTemplate> { $0.id == templateID }) else {
                     onSaveError("This planned workout is missing its template. Rebuild it from Coach.")
                     return
                 }
