@@ -18,6 +18,11 @@ extension View {
 }
 
 extension View {
+    /// The keyboard's top corners are rounded, so a bar resting on it must continue behind them.
+    func keyboardBarBackground<S: ShapeStyle>(_ style: S) -> some View {
+        background { Rectangle().fill(style).ignoresSafeArea(edges: .bottom) }
+    }
+
     /// SwiftUI's keyboard toolbar can lay out an invalid accessory frame during presentation.
     /// Reserve space above the keyboard only while a field in this form has focus.
     func keyboardBar<Controls: View>(isFocused: Bool, @ViewBuilder controls: () -> Controls) -> some View {
@@ -27,7 +32,7 @@ extension View {
                     .buttonStyle(.borderless)
                     .padding(.horizontal)
                     .frame(minHeight: 44)
-                    .background(.bar)
+                    .keyboardBarBackground(.bar)
             }
         }
     }
