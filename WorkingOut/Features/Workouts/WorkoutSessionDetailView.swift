@@ -386,26 +386,26 @@ struct WorkoutSessionDetailView: View {
     }
     
     private func deleteExerciseLog(_ log: ExerciseLog) {
-        let remaining = (session.exerciseLogs ?? []).filter {
-            $0 !== log && $0.exerciseName == log.exerciseName && $0.exerciseOrder == log.exerciseOrder
-        }.sorted { $0.setNumber < $1.setNumber }
+        let remaining = exerciseBlock(containing: log).filter { $0 !== log }
         modelContext.delete(log)
         for (index, item) in remaining.enumerated() { item.setNumber = index + 1 }
         _ = PersistenceSave.commit(modelContext, action: "save changes")
     }
     
+    private func exerciseBlock(containing log: ExerciseLog) -> [ExerciseLog] {
+        session.exerciseGroups().first { $0.logs.contains { $0 === log } }?.logs ?? [log]
+    }
+
     private func duplicateExerciseLog(_ log: ExerciseLog) {
-        let nextSetNumber = ((session.exerciseLogs ?? [])
-            .filter { $0.exerciseName == log.exerciseName && $0.exerciseOrder == log.exerciseOrder }
-            .map(\.setNumber)
-            .max() ?? 0) + 1
+        let block = exerciseBlock(containing: log)
+        let nextSetNumber = (block.map(\.setNumber).max() ?? 0) + 1
         let copy = ExerciseLog(
             reps: log.reps,
             weight: log.weight,
             weightUnit: log.weightUnit,
             setNumber: nextSetNumber,
             exerciseName: log.exerciseName,
-            exerciseOrder: log.exerciseOrder,
+            exerciseOrder: block.last?.exerciseOrder ?? log.exerciseOrder,
             exerciseType: log.exerciseType,
             durationSeconds: log.durationSeconds,
             distance: log.distance,

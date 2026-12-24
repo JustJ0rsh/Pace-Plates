@@ -157,6 +157,19 @@ struct OptimizationRegressionChecksView: View {
             ExerciseLog(reps: 8 - order, weight: 100, setNumber: number, exerciseName: names[order],
                         exerciseOrder: order, isCompleted: true)
         }
+        // Coach numbers both values per set. A repeated copy keeps them without the Coach link.
+        let coach = WorkoutSession(title: "Coach sets")
+        coach.exerciseLogs = ["Bench Press", "Row", "Bench Press", "Row", "Bench Press"].enumerated().map { index, name in
+            ExerciseLog(reps: 5, weight: 100, setNumber: index + 1, exerciseName: name, exerciseOrder: index, isCompleted: true)
+        }
+        for executionID in [UUID(), nil] {
+            coach.coachExecutionID = executionID
+            let groups = coach.exerciseGroups()
+            try require(groups.map { $0.id.name } == ["Bench Press", "Row"] &&
+                        groups.map { $0.logs.map(\.setNumber) } == [[1, 3, 5], [2, 4]], "coach sets stay with their exercise")
+            try require(WorkoutSharingService.shared.convertToShared(coach).exercises.map(\.sets.count) == [3, 2],
+                        "shared coach workout keeps sets together")
+        }
         let shared = WorkoutSharingService.shared.convertToShared(workout)
         let decoded = try SharedWorkoutSession.decodeUntrusted(JSONEncoder().encode(shared))
         try require(decoded.exercises.map(\.name) == names && decoded.exercises.map(\.order) == [0, 1, 2] &&
