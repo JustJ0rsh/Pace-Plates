@@ -43,7 +43,9 @@ struct CoachValueChart: View {
                         .accessibilityLabel(point.date.formatted(date: .abbreviated, time: .omitted))
                         .accessibilityValue("\(CoachEntryNumber.text(point.value)) \(unit). \(point.detail)")
                 }
-                .chartYAxisLabel(unit).frame(height: 180)
+                .chartYAxisLabel(unit)
+                .id("\(title)|\(unit)")
+                .frame(height: 180)
                 Text("\(points.count) recorded values. Gaps are not filled with zero or connected as measurements.")
                     .font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Values · \(title)") {
@@ -164,6 +166,7 @@ struct CoachProgressView: View {
             Picker("Recorded measurement", selection: $liftMetric) {
                 ForEach(["Load", "Reps", "Time"], id: \.self) { Text($0).tag($0) }
             }
+            .accessibilityIdentifier("coach.progress.metric")
             if liftPoints.isEmpty { Text("No completed sets with recorded \(liftMetric.lowercased()) in this range.").foregroundStyle(.secondary) }
             else {
                 Picker("Movement and setup", selection: $liftFilter) {

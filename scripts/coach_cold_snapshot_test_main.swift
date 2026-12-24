@@ -104,6 +104,42 @@ private enum ProbeError: Error { case failed(String), interrupted }
         }
         try check(try Data(contentsOf: source) == bytes && !manager.fileExists(atPath: source.path + "-shm"), "automatic routing leaves original cold")
 
+        let settling = try fixture("settling-open")
+        let initialBytes = try Data(contentsOf: settling)
+        var samples = 0
+        var reads = 0
+        try CoachSQLiteReadSnapshot.withColdSnapshotForTesting(settling, afterDescriptorStat: {
+            samples += 1
+            if samples == 1 {
+                try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: 123)], ofItemAtPath: settling.path)
+            }
+        }, onPhase: { _, _ in }) { db in
+            reads += 1
+            try check(try text(db, "SELECT count(*) FROM parent") == "1", "same file readable after metadata settles")
+        }
+        try check(samples == 2 && reads == 1, "resample before reading without replaying the consumer")
+        try check(try Data(contentsOf: settling) == initialBytes, "settling open retains original bytes")
+
+        var changes = 0
+        try reject("ongoing changes must stop the read") {
+            try CoachSQLiteReadSnapshot.withColdSnapshotForTesting(settling, afterDescriptorStat: {
+                changes += 1
+                try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(changes))],
+                                          ofItemAtPath: settling.path)
+            }, onPhase: { _, _ in }) { _ in reads += 1 }
+        }
+        try check(changes == 3 && reads == 1, "bounded resampling rejects a busy source before reading")
+
+        let replaced = try fixture("replaced-at-open")
+        var replacements = 0
+        try reject("same bytes at a different inode must stop the read") {
+            try CoachSQLiteReadSnapshot.withColdSnapshotForTesting(replaced, afterDescriptorStat: {
+                replacements += 1
+                try Data(contentsOf: replaced).write(to: replaced, options: .atomic)
+            }, onPhase: { _, _ in }) { _ in reads += 1 }
+        }
+        try check(replacements == 1 && reads == 1, "pathname replacement is never retried")
+
         for phase in [CoachSQLiteReadSnapshot.TestPhase.sourceValidated, .cloneCreated, .cloneOpened, .beforeCloneNormalization, .cloneNormalized, .beforeFinalVerification] {
             let url = try fixture("interrupt-\(checks)")
             let before = try Data(contentsOf: url)

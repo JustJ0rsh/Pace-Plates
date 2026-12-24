@@ -24,6 +24,8 @@ sources += [ROOT / path for path in [
     'WorkingOut/Services/ExerciseCatalogStrength.swift', 'WorkingOut/Data/ExerciseCatalogResolver.swift',
     'WorkingOut/Services/WorkoutStatisticsRegressionChecks.swift',
     'WorkingOut/Services/StreakService.swift', 'WorkingOut/Data/ExerciseCatalogMetadata.swift',
+    'WorkingOut/Data/ExerciseIllustrationKey.swift', 'WorkingOut/Data/BuiltInTemplates.swift',
+    'WorkingOut/Data/ExerciseLibrary.swift', 'scripts/ExerciseArt/Validate.swift',
     'WorkingOut/Services/WorkoutSetInput.swift', 'WorkingOut/Services/WorkoutTemplateService.swift',
     'WorkingOut/Services/ExerciseRecommendationService.swift', 'WorkingOut/Services/PersistenceSave.swift',
     'WorkingOut/Features/AI/PlanSchema.swift',

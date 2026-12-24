@@ -68,13 +68,10 @@ enum AppTheme {
     static var backgroundColor: Color { palette.backgroundColor }
     static var secondaryBackgroundColor: Color { palette.secondaryBackgroundColor }
     static var textColor: Color { palette.textColor }
+    static func textColor(for theme: AppThemeOption) -> Color { palette(for: theme).textColor }
     static var secondaryTextColor: Color {
-        switch option {
-        case .light:
-            return palette.textColor.opacity(0.65)
-        case .appDefault, .dark, .ocean, .sunset, .forest:
-            return palette.textColor.opacity(0.78)
-        }
+        let theme = option
+        return palette(for: theme).textColor.opacity(theme == .light ? 0.65 : 0.78)
     }
     static var accentColor: Color { palette.accentColor }
     
@@ -113,7 +110,28 @@ enum AppTheme {
         let gradientSettings: LinearGradient
     }
 
-    private static var palette: Palette {
+    // Each immutable palette is built once, on first use. Selection stays live.
+    private static let defaultPalette = makePalette(for: .appDefault)
+    private static let lightPalette = makePalette(for: .light)
+    private static let darkPalette = makePalette(for: .dark)
+    private static let oceanPalette = makePalette(for: .ocean)
+    private static let sunsetPalette = makePalette(for: .sunset)
+    private static let forestPalette = makePalette(for: .forest)
+
+    private static var palette: Palette { palette(for: option) }
+
+    private static func palette(for theme: AppThemeOption) -> Palette {
+        switch theme {
+        case .appDefault: defaultPalette
+        case .light: lightPalette
+        case .dark: darkPalette
+        case .ocean: oceanPalette
+        case .sunset: sunsetPalette
+        case .forest: forestPalette
+        }
+    }
+
+    private static func makePalette(for option: AppThemeOption) -> Palette {
         switch option {
         case .appDefault:
             return Palette(

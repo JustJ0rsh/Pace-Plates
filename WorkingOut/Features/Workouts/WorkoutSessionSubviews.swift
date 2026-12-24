@@ -10,6 +10,7 @@ struct WorkoutDetailsTile: View {
     @Binding var showingDatePicker: Bool
     var titleFocused: FocusState<Bool>.Binding
     var notesFocused: FocusState<Bool>.Binding
+    @ScaledMetric(relativeTo: .body) private var titleFontSize: CGFloat = 17
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -37,8 +38,10 @@ struct WorkoutDetailsTile: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    TextField("Workout Title", text: $titleText)
-                        .foregroundColor(AppTheme.textColor)
+                    // Keep both selection handles inside the editor, including at larger text sizes.
+                    let titleFont = UIFont.systemFont(ofSize: titleFontSize)
+                    NoToolbarTextField(text: $titleText, placeholder: "Workout Title", font: titleFont)
+                        .frame(height: max(50, ceil(titleFont.lineHeight) + 28))
                         .tint(AppTheme.accentColor)
                         .focused(titleFocused)
 
@@ -48,14 +51,14 @@ struct WorkoutDetailsTile: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear workout title")
                     }
                 }
-                .padding(14)
-                .background(AppTheme.secondaryBackgroundColor)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 14)
             }
             HStack(spacing: 8) {
                 Text("Date: \(session.date.formatted())")
@@ -151,6 +154,7 @@ struct WearableMetricsTile: View {
 
 struct WorkoutExercisesTile: View {
     @Environment(\.modelContext) private var modelContext
+    @State private var workoutEquipment: [String] = []
     let session: WorkoutSession
     @Binding var showingAddExercise: Bool
     @Binding var editingLog: ExerciseLog?
@@ -185,43 +189,28 @@ struct WorkoutExercisesTile: View {
                 .accessibilityIdentifier("workout.addExercise")
             }
 
-            // Group logs by exercise name
-            let logs = session.exerciseLogs ?? []
-            let groups = Dictionary(grouping: logs) { $0.exerciseName ?? "Exercise" }
-            
-            // Sort by exerciseOrder (most recently added first), then by name
-            let sortedNames = groups.keys.sorted { name1, name2 in
-                let order1 = groups[name1]?.map { $0.exerciseOrder }.min() ?? Int.min
-                let order2 = groups[name2]?.map { $0.exerciseOrder }.min() ?? Int.min
-                
-                if order1 != order2 {
-                    return order1 > order2
-                } else {
-                    return name1 < name2
-                }
-            }
-
             if (session.exerciseLogs?.isEmpty ?? true) {
                 Text("No exercises yet. Tap Add Exercise to begin.")
                     .foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 14) {
-                    ForEach(sortedNames, id: \.self) { name in
-                        let logs = (groups[name] ?? []).sorted { $0.setNumber < $1.setNumber }
+                    ForEach(session.displayedExerciseGroups) { group in
+                        let name = group.id.name
+                        let logs = group.logs
                         VStack(alignment: .leading, spacing: 10) {
                             // Header row: Exercise title + Add Set
                             HStack(alignment: .center, spacing: 8) {
                                 let art = ExerciseCatalogArtwork.resolve(
                                     name: name,
-                                    storedMuscleGroup: logs.first?.exerciseDefinition?.muscleGroup ?? ""
+                                    storedMuscleGroup: logs.first?.exerciseDefinition?.muscleGroup ?? "",
+                                    workoutEquipment: workoutEquipment
                                 )
-                                ExerciseThumbnailView(illustration: art.illustration, equipment: art.equipment, size: 34)
-                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                WorkoutExerciseThumbnail(name: name, art: art)
                                 Text(name)
                                     .font(.headline)
                                 Spacer()
                                 Button {
-                                    if let base = logs.last ?? groups[name]?.first {
+                                    if let base = logs.last {
                                         let next = ExerciseLog(
                                             reps: base.reps,
                                             weight: base.weight,
@@ -277,6 +266,17 @@ struct WorkoutExercisesTile: View {
             }
         }
         .floatingTile()
+        .task(id: session.sourceTemplateID) {
+            workoutEquipment = []
+            guard let sourceID = session.sourceTemplateID else { return }
+            var query = FetchDescriptor<WorkoutTemplate>(predicate: #Predicate { $0.id == sourceID })
+            query.fetchLimit = 1
+            query.propertiesToFetch = [\.equipment, \.isBuiltIn, \.title]
+            guard let template = try? modelContext.fetch(query).first else { return }
+            workoutEquipment = ExerciseIllustrationKey.workoutEquipment(
+                stored: template.equipment, isBuiltIn: template.isBuiltIn, title: template.title
+            )
+        }
     }
 }
 

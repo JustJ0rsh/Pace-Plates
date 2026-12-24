@@ -48,4 +48,47 @@ final class WorkoutSession {
         self.shouldSaveAsTemplate = shouldSaveAsTemplate
         self.sourceTemplateID = sourceTemplateID
     }
-} 
+}
+
+extension WorkoutSession {
+    struct ExerciseGroup: Identifiable {
+        struct ID: Hashable {
+            let order: Int
+            let name: String
+        }
+
+        let id: ID
+        let logs: [ExerciseLog]
+    }
+
+    /// A template can prescribe the same exercise at several distinct positions.
+    /// Coach gives every set its own order, and repeating a Coach workout copies those values,
+    /// so a new order only starts another block when the set numbers also start over.
+    func exerciseGroups(newestFirst: Bool = false) -> [ExerciseGroup] {
+        let byName = Dictionary(grouping: exerciseLogs ?? []) { $0.exerciseName ?? "Exercise" }
+        return byName.flatMap { name, logs in
+            var blocks: [[ExerciseLog]] = []
+            let ordered = logs.sorted {
+                if $0.exerciseOrder != $1.exerciseOrder { return $0.exerciseOrder < $1.exerciseOrder }
+                if $0.setNumber != $1.setNumber { return $0.setNumber < $1.setNumber }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            for log in ordered {
+                if let last = blocks.last?.last,
+                   coachExecutionID != nil || log.exerciseOrder == last.exerciseOrder || log.setNumber > last.setNumber {
+                    blocks[blocks.count - 1].append(log)
+                } else {
+                    blocks.append([log])
+                }
+            }
+            return blocks.map { ExerciseGroup(id: .init(order: $0[0].exerciseOrder, name: name), logs: $0) }
+        }.sorted {
+            if $0.id.order == $1.id.order { return $0.id.name < $1.id.name }
+            return newestFirst ? $0.id.order > $1.id.order : $0.id.order < $1.id.order
+        }
+    }
+
+    var displayedExerciseGroups: [ExerciseGroup] {
+        exerciseGroups(newestFirst: sourceTemplateID == nil && plannedSessionID == nil && coachExecutionID == nil)
+    }
+}

@@ -13,6 +13,7 @@ struct WorkoutStatisticsChecks {
     @MainActor static func main() async throws {
         var count = try WorkoutStatisticsRegressionChecks.run()
         count += try await pickerChecks()
+        count += try ExerciseArtChecks.run()
         print("Workout statistics: \(count) checks passed")
     }
 

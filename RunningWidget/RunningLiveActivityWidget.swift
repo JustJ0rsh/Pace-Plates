@@ -2,52 +2,6 @@ import ActivityKit
 import WidgetKit
 import SwiftUI
 
-// MARK: - Live Activity Attributes
-@available(iOS 16.1, *)
-struct RunningActivityAttributes: ActivityAttributes {
-    public struct ContentState: Codable, Hashable {
-        var startDate: Date
-        var duration: TimeInterval
-        var distanceMeters: Double
-        var paceSecondsPerUnit: Double?
-        var distanceUnit: String // "km" or "mi"
-        var isPaused: Bool
-        var timerReferenceDate: Date // Date() - duration; used by Text(date, style: .timer)
-
-        // Computed properties for display
-        var distanceInUnits: Double {
-            distanceUnit == "km" ? distanceMeters / 1000.0 : distanceMeters / 1609.34
-        }
-
-        var formattedDuration: String {
-            let hours = Int(duration) / 3600
-            let minutes = (Int(duration) % 3600) / 60
-            let seconds = Int(duration) % 60
-
-            if hours > 0 {
-                return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-            } else {
-                return String(format: "%02d:%02d", minutes, seconds)
-            }
-        }
-
-        var formattedPace: String {
-            guard let pace = paceSecondsPerUnit, pace > 0 && pace.isFinite else {
-                return "--:--"
-            }
-            let mins = Int(pace / 60)
-            let secs = Int(pace.truncatingRemainder(dividingBy: 60))
-            return String(format: "%d:%02d", mins, secs)
-        }
-
-        var formattedDistance: String {
-            String(format: "%.2f", distanceInUnits)
-        }
-    }
-
-    var title: String
-}
-
 // MARK: - Live Activity Widget
 @available(iOS 16.1, *)
 struct RunningLiveActivity: Widget {
@@ -63,7 +17,7 @@ struct RunningLiveActivity: Widget {
                 // Expanded UI
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label("Distance", systemImage: "figure.run")
+                        Label("Distance", systemImage: context.attributes.presentation.symbol)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Text("\(context.state.formattedDistance) \(context.state.distanceUnit)")
@@ -109,9 +63,9 @@ struct RunningLiveActivity: Widget {
                     HStack(spacing: 12) {
                         // Progress indicator
                         HStack(spacing: 4) {
-                            Image(systemName: "figure.run")
+                            Image(systemName: context.attributes.presentation.symbol)
                                 .foregroundColor(.green)
-                            Text("Running")
+                            Text(context.attributes.presentation.label)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -121,19 +75,19 @@ struct RunningLiveActivity: Widget {
                         // Live indicator
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(.red)
+                                .fill(context.state.isPaused ? .orange : .red)
                                 .frame(width: 6, height: 6)
-                            Text("LIVE")
+                            Text(context.state.isPaused ? "PAUSED" : "LIVE")
                                 .font(.caption2)
                                 .fontWeight(.semibold)
-                                .foregroundColor(.red)
+                                .foregroundColor(context.state.isPaused ? .orange : .red)
                         }
                     }
                     .padding(.horizontal)
                 }
             } compactLeading: {
                 // Compact leading (left side of Dynamic Island)
-                Image(systemName: "figure.run")
+                Image(systemName: context.attributes.presentation.symbol)
                     .foregroundColor(.green)
             } compactTrailing: {
                 // Compact trailing (right side of Dynamic Island)
@@ -152,7 +106,7 @@ struct RunningLiveActivity: Widget {
                 .frame(width: context.state.duration >= 3600 ? 58 : 42, alignment: .trailing)
             } minimal: {
                 // Minimal view (when multiple activities are active)
-                Image(systemName: "figure.run")
+                Image(systemName: context.attributes.presentation.symbol)
                     .foregroundColor(.green)
             }
         }
@@ -168,7 +122,7 @@ struct LockScreenLiveActivityView: View {
         VStack(spacing: 12) {
             // Header
             HStack {
-                Image(systemName: "figure.run.circle.fill")
+                Image(systemName: context.attributes.presentation.symbol)
                     .foregroundColor(.green)
                     .font(.title3)
                 Text(context.attributes.title)
@@ -176,12 +130,12 @@ struct LockScreenLiveActivityView: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(.red)
+                        .fill(context.state.isPaused ? .orange : .red)
                         .frame(width: 6, height: 6)
-                    Text("LIVE")
+                    Text(context.state.isPaused ? "PAUSED" : "LIVE")
                         .font(.caption2)
                         .fontWeight(.semibold)
-                        .foregroundColor(.red)
+                        .foregroundColor(context.state.isPaused ? .orange : .red)
                 }
             }
             

@@ -56,7 +56,7 @@ struct LogWeightView: View {
             .scrollDismissesKeyboard(.immediately)
             .gesture(DragGesture().onChanged { _ in dismissKeyboard() })
             // The decimal pad has no return key, so give it an explicit Done.
-            .keyboardToolbar {
+            .keyboardToolbar(isFocused: weightFocused) {
                 weightFocused = false
                 dismissKeyboard()
             }

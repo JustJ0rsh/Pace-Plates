@@ -1,35 +1,45 @@
+import Combine
 import SwiftUI
 
-// Global keyboard helpers to stabilize number pad usage across the app.
-// - Adds a toolbar with Done/Next controls above the keyboard
-// - Provides utilities to dismiss keyboard cleanly before dismissing views
+extension View {
+    /// Install at the app root so sheets and UIKit-backed fields behave alike.
+    func selectTextOnFocus() -> some View {
+        // A tap in a multiline editor should place the caret, even on first focus.
+        onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { notification in
+            guard let input = notification.object as? UITextField, input.hasText, !input.isSecureTextEntry else { return }
 
-public enum KeyboardDismissPolicy { case none, dismissView }
-
-public struct KeyboardToolbar: ViewModifier {
-    let title: String?
-    let onPrimary: () -> Void
-    let primaryTitle: String
-
-    public func body(content: Content) -> some View {
-        #if os(iOS)
-        content.toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                if let title { Text(title).font(.footnote).foregroundStyle(.secondary) }
-                Spacer()
-                Button(primaryTitle) { onPrimary() }
+            // Let the first tap finish placing the caret. Later taps can move it normally.
+            DispatchQueue.main.async { [weak input] in
+                guard let input, input.isFirstResponder, input.markedTextRange == nil else { return }
+                input.selectedTextRange = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument)
             }
         }
-        #else
-        content
-        #endif
     }
 }
 
-public extension View {
-    // Adds a keyboard toolbar with a single trailing button (e.g., Done/Next)
-    func keyboardToolbar(title: String? = nil, primaryTitle: String = "Done", onPrimary: @escaping () -> Void) -> some View {
-        modifier(KeyboardToolbar(title: title, onPrimary: onPrimary, primaryTitle: primaryTitle))
+extension View {
+    /// SwiftUI's keyboard toolbar can lay out an invalid accessory frame during presentation.
+    /// Reserve space above the keyboard only while a field in this form has focus.
+    func keyboardBar<Controls: View>(isFocused: Bool, @ViewBuilder controls: () -> Controls) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            if isFocused {
+                HStack(spacing: 12) { controls() }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal)
+                    .frame(minHeight: 44)
+                    .background(.bar)
+            }
+        }
+    }
+
+    func keyboardToolbar(isFocused: Bool, onPrimary: @escaping () -> Void) -> some View {
+        keyboardBar(isFocused: isFocused) {
+            Spacer()
+            Button(action: onPrimary) {
+                Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("keyboard.dismiss")
+        }
     }
 
     // Programmatically dismisses the keyboard (resigns first responder)

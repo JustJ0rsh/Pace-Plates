@@ -147,15 +147,20 @@ struct CoachTodayView: View {
         guard !compact, CoachPersistence.isLocal(modelContext) else { return }
         let container = modelContext.container
         let since = CoachBackupReminder.date(fromStored: lastExportStored)
-        let computed = await Task.detached(priority: .utility) {
-            let backgroundContext = ModelContext(container)
-            backgroundContext.autosaveEnabled = false
-            return CoachBackupStatusSection.countActivity(in: backgroundContext, since: since)
-        }.value
+        let computed = await Self.backupCounts(in: container, since: since)
         guard !Task.isCancelled else { return }
         if backupActivity != computed {
             backupActivity = computed
         }
+    }
+
+    // Keep the caller's priority while using a separate context off the main actor.
+    // These counts share the SQLite connection pool with visible Coach queries.
+    @concurrent
+    private static func backupCounts(in container: ModelContainer, since: Date?) async -> CoachBackupStatusSection.Activity {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        return CoachBackupStatusSection.countActivity(in: context, since: since)
     }
 
     @ViewBuilder private var backupReminder: some View {
@@ -164,7 +169,7 @@ struct CoachTodayView: View {
                                                newRecordsSinceExport: backupActivity.newSinceExport) {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Back up your Coach data", systemImage: "externaldrive.badge.exclamationmark").font(.headline)
-                Text("Your Coach data is on this iPhone only. Export a backup in Settings → Backup & Data to keep it.")
+                Text("Your Coach data is on this device only. Export a backup in Settings → Backup & Data to keep it.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,7 +238,7 @@ struct CoachTodayView: View {
                     Text("Your workouts, ready to follow").font(.title2.bold())
                     Text("Add a plan to schedule workouts and runs, then check them off as you go.")
                         .foregroundStyle(.secondary)
-                    Text("Coach data is on this iPhone only, not in iCloud or iPhone backups. Export a backup in Settings → Backup & Data to keep it.")
+                    Text("Coach data is on this device only, not in iCloud or device backups. Export a backup in Settings → Backup & Data to keep it.")
                         .font(.caption).foregroundStyle(.secondary)
                     NavigationLink { CoachAddPlanView() } label: { Label("Add Plan", systemImage: "plus") }
                         .buttonStyle(.borderedProminent).accessibilityIdentifier("coach.add_plan")

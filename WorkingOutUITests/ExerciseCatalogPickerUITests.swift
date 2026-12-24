@@ -1,3 +1,4 @@
+import Accessibility
 import XCTest
 
 @MainActor
@@ -46,8 +47,15 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         let headerCenter = (close.frame.midX + add.frame.midX) / 2
         XCTAssertEqual(headerCenter, app.frame.midX, accuracy: 2)
         XCTAssertEqual(row.frame.midX, headerCenter, accuracy: 3)
+        XCTAssertEqual(row.frame.minX, close.frame.minX, accuracy: 2)
+        XCTAssertEqual(row.frame.maxX, add.frame.maxX, accuracy: 2)
         XCTAssertGreaterThanOrEqual(row.frame.minY, app.buttons["exercise_picker.equipment.barbell"].frame.maxY)
         XCTAssertTrue(row.isHittable)
+    }
+
+    private func tabButton(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        let bottomTab = app.tabBars.buttons[title]
+        return bottomTab.exists ? bottomTab : app.buttons[title].firstMatch
     }
 
     private func startWorkoutAndOpenCatalog(_ app: XCUIApplication) {
@@ -69,6 +77,215 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
     private func checkBadges(_ row: XCUIElement, estimate: Int, maximum: String, unit: String) {
         XCTAssertTrue(row.staticTexts["Estimated one-rep max \(estimate) \(unit)"].waitForExistence(timeout: 8))
         XCTAssertTrue(row.staticTexts["Max weight \(maximum) \(unit)"].exists)
+    }
+
+    private func checkMotion(_ key: String, in app: XCUIApplication) {
+        let demo = app.descendants(matching: .any)["exercise.preview.\(key)"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 5), app.debugDescription)
+        let autoPlay = !UIAccessibility.isReduceMotionEnabled && AccessibilitySettings.animatedImagesEnabled
+        let control = app.buttons["exercise.preview.playback"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+
+        // Sample the same visible area throughout. Re-querying a SwiftUI element for
+        // every screenshot can produce a transient zero-sized frame on iPad.
+        let bounds = demo.frame.insetBy(dx: 8, dy: 8)
+        let screen = app.frame
+        guard bounds.width > 100, bounds.height > 100, screen.contains(bounds) else {
+            return XCTFail("Preview is not fully visible at \(bounds)")
+        }
+        func sample() -> Data? {
+            guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+            let scale = CGFloat(image.width) / screen.width
+            let region = bounds.applying(CGAffineTransform(scaleX: scale, y: scale))
+            guard let cropped = image.cropping(to: region.integral) else { return nil }
+            return UIImage(cgImage: cropped).pngData()
+        }
+        func verifyPlayback(_ playing: Bool) {
+            XCTAssertEqual(control.label, playing ? "Pause animation" : "Play animation")
+            guard let pixels = sample() else { return XCTFail("Could not sample the preview") }
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let next = sample() else { return false }
+                return pixels != next
+            }, object: nil)
+            changed.isInverted = !playing
+            wait(for: [changed], timeout: playing ? 4 : 2)
+        }
+
+        attachScreenshot(autoPlay ? "preview-\(key)" : "still-\(key)")
+        verifyPlayback(autoPlay)
+        if key == "burpee" {
+            control.tap()
+            verifyPlayback(!autoPlay)
+            control.tap()
+            verifyPlayback(autoPlay)
+        }
+        app.navigationBars["Form Preview"].buttons["Done"].tap()
+        XCTAssertTrue(demo.waitForNonExistence(timeout: 5))
+    }
+
+    func testSavedExerciseSurvivesRelaunchUntilReset() {
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let row = app.buttons.containing(.staticText, identifier: "Bodyweight Squats").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 1)
+        app.buttons["Save Exercise"].tap()
+        app.buttons["exercise_picker.tab.saved"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        for reset in ["0", "1"] {
+            app.terminate()
+            app.launchEnvironment["UITEST_RESET_STATE"] = reset
+            app.launch()
+            startWorkoutAndOpenCatalog(app)
+            app.buttons["exercise_picker.tab.saved"].tap()
+            if reset == "0" {
+                XCTAssertTrue(row.waitForExistence(timeout: 5))
+            } else {
+                XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+            }
+        }
+    }
+
+    func testSwitchExercisePreviewSearch() {
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let field = app.searchFields["exercise_picker.search"]
+        let clear = app.buttons["exercise_picker.search.clear"]
+        for (query, expected) in [("abductor", "Hip Abduction"), ("adductor", "Hip Adduction")] {
+            field.tap()
+            field.typeText(query)
+            XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 5))
+            XCTAssertTrue(clear.waitForExistence(timeout: 4))
+            clear.tap()
+            XCTAssertTrue(clear.waitForNonExistence(timeout: 3), app.debugDescription)
+        }
+    }
+
+    func testFastCustomNameUsesMatchingPreviewInWorkout() {
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let bodyweight = app.buttons["exercise_picker.equipment.bodyweight"]
+        // Bodyweight starts beyond the visible chip strip on compact phones.
+        app.buttons["exercise_picker.equipment.dumbbell"].swipeLeft()
+        XCTAssertTrue(bodyweight.waitForExistence(timeout: 5))
+        bodyweight.tap()
+        app.buttons["exercise_picker.add_custom"].tap()
+        let field = app.textFields["exercise_picker.custom.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        let name = "Back Flips"
+        field.typeText(name)
+        let preview = app.descendants(matching: .any)["exercise_picker.custom.preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, name)
+        XCTAssertTrue(preview.label.contains(name), preview.label)
+        XCTAssertTrue(preview.label.contains("Bodyweight"), preview.label)
+        attachScreenshot("custom-back-flips")
+        app.buttons["exercise_picker.custom.add"].tap()
+        let reps = app.textFields["Reps"]
+        XCTAssertTrue(reps.waitForExistence(timeout: 10))
+        reps.typeText("3")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        let action = app.buttons["Preview form for \(name)"]
+        reveal(action, in: app)
+        action.tap()
+        checkMotion("backTuck", in: app)
+        XCTAssertTrue(app.staticTexts[name].exists)
+    }
+
+    func testUnrecognizedCustomExerciseRemainsUsableWithoutBorrowingForm() {
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+
+        let name = "Orbit Drill 47"
+        app.buttons["exercise_picker.add_custom"].tap()
+        let field = app.textFields["exercise_picker.custom.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(name)
+        app.buttons["exercise_picker.custom.add"].tap()
+        let reps = app.textFields["Reps"]
+        XCTAssertTrue(reps.waitForExistence(timeout: 10))
+        reps.typeText("3")
+        app.navigationBars["Edit Set"].buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Preview form for \(name)"].exists)
+
+        openCatalog(app)
+        app.buttons["exercise_picker.tab.saved"].tap()
+        let row = app.buttons.containing(.staticText, identifier: name).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Edit Exercise"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Preview Form"].exists)
+        attachScreenshot("custom-no-demo")
+    }
+
+    func testPickerPlaysCompoundMovementAndKeepsSelection() {
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let search = app.searchFields["exercise_picker.search"]
+        search.tap()
+        let query = "burpees"
+        let keyboard = app.keyboards.firstMatch
+        // On iPad, typeText can switch keyboard modes while the search sheet is moving.
+        if keyboard.keys["b"].waitForExistence(timeout: 3) {
+            for letter in query { keyboard.keys[String(letter)].tap() }
+            keyboard.buttons["Search"].tap()
+        } else {
+            search.typeText(query + "\n")
+        }
+        XCTAssertEqual(search.value as? String, query)
+        let row = app.buttons.containing(.staticText, identifier: "Burpees").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.press(forDuration: 1)
+        let preview = app.buttons["Preview Form"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        attachScreenshot("compound-context-menu")
+        preview.tap()
+        checkMotion("burpee", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(row.isSelected)
+        XCTAssertEqual(search.value as? String, query)
+    }
+
+    func testDumbbellTemplateAndStartedWorkoutPlayMatchingRDL() {
+        let app = launchApp()
+        defer { app.terminate() }
+        let start = app.buttons["home.quickActions.startWorkout"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        start.press(forDuration: 1)
+        app.buttons["Choose Template"].tap()
+        let search = app.textFields["Search templates..."]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Dumbbell Full Body\n")
+        let card = app.buttons.containing(.staticText, identifier: "Beginner Dumbbell Full Body").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertLessThan(card.frame.midY, search.frame.minY, "Search must leave the template accessible")
+        card.tap()
+        let demo = app.buttons["Preview form for Romanian Deadlift"]
+        XCTAssertTrue(app.navigationBars["Template"].waitForExistence(timeout: 5))
+        reveal(demo, in: app)
+        attachScreenshot("template-exercises")
+        demo.tap()
+        checkMotion("dumbbellRDL", in: app)
+        let begin = app.buttons.matching(NSPredicate(
+            format: "label == 'Start Workout' AND identifier != 'home.quickActions.startWorkout'"
+        )).firstMatch
+        reveal(begin, in: app)
+        begin.tap()
+        XCTAssertTrue(app.buttons["workout.addExercise"].waitForExistence(timeout: 10), app.debugDescription)
+        reveal(demo, in: app)
+        attachScreenshot("workout-exercises")
+        demo.tap()
+        checkMotion("dumbbellRDL", in: app)
+        XCTAssertTrue(app.staticTexts["Romanian Deadlift"].exists)
     }
 
     func testRapidExerciseChangesPreserveHistoryAndMetricBadges() {
@@ -110,7 +327,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
     func testSameCountEditRefreshesReopenedPicker() {
         let app = launchApp(fixture: "picker_history")
         defer { app.terminate() }
-        let workouts = app.tabBars.buttons["Workouts"]
+        let workouts = tabButton("Workouts", in: app)
         XCTAssertTrue(workouts.waitForExistence(timeout: 15))
         workouts.tap()
         let history = app.staticTexts["3 exercises • 3 sets"].firstMatch
@@ -162,8 +379,13 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
             let hint = app.otherElements["exercise_picker.save_hint"]
             XCTAssertTrue(hint.exists)
             XCTAssertEqual(hint.frame.midX, app.frame.midX, accuracy: 3)
-            XCTAssertEqual(row.frame.minX, app.frame.minX + 16, accuracy: 2)
-            XCTAssertEqual(row.frame.maxX, app.frame.maxX - 16, accuracy: 2)
+            // On regular-width iPads the picker is presented in a centered sheet.
+            XCTAssertEqual(row.frame.minX, app.buttons["exercise_picker.close"].frame.minX, accuracy: 2)
+            XCTAssertEqual(row.frame.maxX, app.buttons["exercise_picker.add_custom"].frame.maxX, accuracy: 2)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCTAssertEqual(row.frame.minX, app.frame.minX + 16, accuracy: 2)
+                XCTAssertEqual(row.frame.maxX, app.frame.maxX - 16, accuracy: 2)
+            }
             XCTAssertGreaterThanOrEqual(app.staticTexts["Legs"].firstMatch.frame.minX, row.frame.minX)
             checkPickerAlignment(in: app)
             app.buttons["exercise_picker.close"].tap()
@@ -278,10 +500,9 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         defer { app.terminate() }
 
         // 1. Cycle through all 5 main tabs cleanly.
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(tabButton("Home", in: app).waitForExistence(timeout: 15), app.debugDescription)
         for tabName in ["Workouts", "Coach", "Runs", "Weight", "Home"] {
-            let tab = tabBar.buttons[tabName]
+            let tab = tabButton(tabName, in: app)
             XCTAssertTrue(tab.waitForExistence(timeout: 5), "Missing tab \(tabName)")
             tab.tap()
         }
@@ -312,7 +533,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         savedTab.tap()
         catalogTab.tap()
 
-        // Search can remove the scroll view entirely. Clearing it must return to the first group.
+        // Clearing an empty result set must return to the first group.
         app.swipeUp()
         app.swipeUp()
         searchField.tap()
@@ -391,17 +612,8 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         let app = launchApp()
         defer { app.terminate() }
 
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), app.debugDescription)
-        let startWorkout = app.buttons["home.quickActions.startWorkout"]
-        XCTAssertTrue(startWorkout.waitForExistence(timeout: 10), app.debugDescription)
-        reveal(startWorkout, in: app)
-        startWorkout.tap()
-
-        let addExercise = app.buttons["Add Exercise"]
-        reveal(addExercise, in: app)
-        addExercise.tap()
-
+        startWorkoutAndOpenCatalog(app)
+        let addExercise = app.buttons["workout.addExercise"]
         let searchField = app.searchFields["exercise_picker.search"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
 
@@ -414,6 +626,9 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(nameField.waitForExistence(timeout: 10), app.debugDescription)
         nameField.tap()
         nameField.typeText("front squat")
+        let frontPreview = app.descendants(matching: .any)["exercise_picker.custom.preview"].firstMatch
+        XCTAssertTrue(frontPreview.waitForExistence(timeout: 5))
+        XCTAssertTrue(frontPreview.label.lowercased().contains("front squat"), frontPreview.label)
         let useExisting = app.buttons["exercise_picker.custom.use_existing"]
         XCTAssertTrue(useExisting.waitForExistence(timeout: 5), "Near-duplicate banner should offer Use Existing")
         XCTAssertTrue(app.staticTexts["Front Squats (Barbell)"].exists, app.debugDescription)
@@ -464,6 +679,11 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["My Exercises"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Zercher Carry Drill"].exists, app.debugDescription)
         attachScreenshot("custom-02-my-exercises")
+        app.buttons.containing(.staticText, identifier: "Zercher Carry Drill").firstMatch.press(forDuration: 1)
+        let preview = app.buttons["Preview Form"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.tap()
+        checkMotion("zercherCarry", in: app)
         app.buttons["exercise_picker.close"].tap()
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
     }
@@ -472,18 +692,8 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         let app = launchApp()
         defer { app.terminate() }
 
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), app.debugDescription)
-
-        let startWorkout = app.buttons["home.quickActions.startWorkout"]
-        XCTAssertTrue(startWorkout.waitForExistence(timeout: 10), app.debugDescription)
-        reveal(startWorkout, in: app)
-        startWorkout.tap()
-
-        let addExercise = app.buttons["Add Exercise"]
-        reveal(addExercise, in: app)
-        addExercise.tap()
-
+        startWorkoutAndOpenCatalog(app)
+        let addExercise = app.buttons["workout.addExercise"]
         let searchField = app.searchFields["exercise_picker.search"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
 
@@ -537,7 +747,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
 
         // 3. Abductor & Adductor resolve under Legs / Machine (never Shoulders/Delts).
         searchField.tap()
-        searchField.typeText("abductor")
+        searchField.typeText("abductor\n")
         let hipAbduction = app.buttons.containing(.staticText, identifier: "Hip Abduction").firstMatch
         XCTAssertTrue(hipAbduction.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Legs"].exists, "Hip Abduction must appear under Legs")
@@ -548,20 +758,17 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         let clearSearch = app.buttons["exercise_picker.search.clear"]
         XCTAssertTrue(clearSearch.waitForExistence(timeout: 5), app.debugDescription)
         clearSearch.tap()
+        XCTAssertTrue(clearSearch.waitForNonExistence(timeout: 3))
 
         searchField.tap()
-        searchField.typeText("adductor")
+        searchField.typeText("adductor\n")
         let hipAdduction = app.buttons.containing(.staticText, identifier: "Hip Adduction").firstMatch
         XCTAssertTrue(hipAdduction.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Legs"].exists, "Hip Adduction must appear under Legs")
         XCTAssertFalse(app.staticTexts["Shoulders"].exists, "Hip Adduction must not appear under Shoulders")
         XCTAssertTrue(hipAdduction.label.contains("Machine"), "Hip Adduction must show Machine: \(hipAdduction.label)")
         clearSearch.tap()
-
-        // Dismiss keyboard cleanly if visible.
-        if app.keyboards.buttons["Search"].exists {
-            app.keyboards.buttons["Search"].tap()
-        }
+        XCTAssertTrue(clearSearch.waitForNonExistence(timeout: 3))
 
         // 4. Long-press animated Form Preview context menu + Save Exercise + Saved tab verification.
         let bwSquat = app.buttons.containing(.staticText, identifier: "Bodyweight Squats").firstMatch
@@ -583,7 +790,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         multiSelect.tap()
         XCTAssertFalse(app.navigationBars["Edit Set"].exists, "Center-tapping multi-select must not open an underlying exercise row")
 
-        XCTAssertTrue(bwSquat.waitForExistence(timeout: 5), app.debugDescription)
+        checkPickerAlignment(in: app)
         bwSquat.tap()
         let splitSquat = app.buttons.containing(.staticText, identifier: "Bulgarian Split Squats").firstMatch
         XCTAssertTrue(splitSquat.waitForExistence(timeout: 5), app.debugDescription)

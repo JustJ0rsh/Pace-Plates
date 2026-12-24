@@ -24,6 +24,24 @@ enum WorkoutStatisticsRegressionChecks {
             guard value else { throw Failure.failed(message) }
             count += 1
         }
+        for (value, unit) in [(300.0, "m"), (0.3, "km"), (300, " Meters ")] {
+            let miles = UnitConverter.distance(value, from: unit, to: "mi")
+            let km = UnitConverter.distance(value, from: unit, to: "km")
+            try check(abs(miles - 0.18641136) < 0.000001 && abs(km - 0.3) < 0.000001,
+                      "300 m and 0.3 km must show the same run distance")
+            try check(Int(100 / miles) == 536 && Int(100 / km) == 333,
+                      "100 seconds over 300 m must display 8:56/mi or 5:33/km")
+            try check(UnitConverter.runDistance(value, unit: unit) == (0.3, "km"),
+                      "meter records must not generate hundreds of whole-kilometer splits")
+        }
+        for unit in ["mi", "MI", "miles"] {
+            try check(UnitConverter.runDistance(3.1, unit: unit) == (3.1, "mi"),
+                      "mile aliases must retain the original number of miles")
+        }
+        try check(UnitConverter.runDistance(3.1, unit: " Kilometers ") == (3.1, "km"),
+                  "kilometer aliases must retain the original number of kilometers")
+        try check(UnitConverter.runDistance(3.1, unit: "unknown") == (3.1, "unknown"),
+                  "do not relabel unknown distances")
         do {
             let memory = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             let library = try ModelContainer(for: schema, configurations: [memory])
@@ -196,6 +214,27 @@ enum WorkoutStatisticsRegressionChecks {
         } && sharedCurls.contains { !$0.isIsolated && $0.reps == 5 && $0.weight == 10 },
                   "existing shared x 2 sets still replay alongside ordinary sets")
 
+        do {
+            let workout = session("Custom exercise history")
+            let custom = ExerciseDefinition(name: "Back Flip", muscleGroup: "Core", isUserDefined: true)
+            context.insert(custom)
+            let recorded = log(workout), fallback = log(workout), unnamed = log(workout)
+            recorded.exerciseName = " Back Flip "
+            recorded.exerciseDefinition = custom
+            fallback.exerciseName = " "
+            fallback.exerciseDefinition = custom
+            unnamed.exerciseName = nil
+            try check(WorkoutStatistics.historyCounts(in: workout) == (1, 3),
+                      "history counts all sets and merges matching recorded and custom names")
+            custom.name = "Back Flip Hold"
+            try check(WorkoutStatistics.historyCounts(in: workout) == (2, 3),
+                      "only a missing recorded name follows a renamed definition")
+            unnamed.exerciseName = "Back Flip Hold"
+            recorded.exerciseName = "Back Flip Hold"
+            try check(WorkoutStatistics.historyCounts(in: workout) == (1, 3),
+                      "same-size edits refresh names without adding sets")
+        }
+
         let manual = session("Yesterday's manually entered workout")
         let first = log(manual), second = log(manual, reps: 5, weight: 10)
         try context.save()
@@ -265,6 +304,29 @@ enum WorkoutStatisticsRegressionChecks {
                   "unchecked planned targets are excluded independently")
         performed.isCompleted = false
         try check(!WorkoutStatistics.hasActivity(planned), "a wholly unchecked plan is not performed activity")
+        do {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            let day = calendar.startOfDay(for: legacy.date)
+            let previous = day.addingTimeInterval(-86_400)
+            let next = day.addingTimeInterval(86_400)
+            planned.date = next
+            emptyLegacy.date = previous
+            let older = session("Outside chart window", status: .legacyRecorded)
+            older.date = previous.addingTimeInterval(-1)
+            _ = log(older)
+            func chart(_ category: String? = nil) -> [Date: Double] {
+                WorkoutStatistics.dailyVolume(newestFirst: [planned, legacy, manual, emptyLegacy, older],
+                    since: previous, unit: "kg", category: category, calendar: calendar)
+            }
+            try check(chart() == [day: 550, previous: 0], "daily volume honors window, zero days and unchecked plans")
+            try check(chart("Legs") == [day: 0, previous: 0], "filtered days with activity remain on the chart")
+            performed.isCompleted = true
+            try check(chart()[next] == 200, "checking a set immediately adds its day")
+            performed.isCompleted = false
+            planned.date = legacy.date
+            emptyLegacy.date = legacy.date
+        }
         target.actualReps = 100; target.actualWeight = 100
         try check(WorkoutStatistics.volume(for: planned, unit: "kg") == 0,
                   "unchecked copied actual fields cannot promote a planned target")
@@ -305,6 +367,33 @@ enum WorkoutStatisticsRegressionChecks {
         try check(WorkoutStatistics.volume(for: planned, unit: "kg") == 120,
                   "complete reps and load retain strength volume when duration is present")
         performed.actualWeight = nil; performed.actualDurationSeconds = nil
+
+        do {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "America/New_York")!
+            calendar.firstWeekday = 2
+            let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12))!
+            func run(_ day: Int) -> RunningSession {
+                RunningSession(date: calendar.date(byAdding: .day, value: day, to: now)!, distance: 2, duration: 600)
+            }
+            let runs = [1, -1, -1, -2, -4, -8, -21].map(run)
+            func home(_ workouts: [WorkoutSession] = [], weekly: Bool = false) -> Int {
+                StreakService.homeStreak(runs: runs, workouts: workouts, weekly: weekly, now: now, calendar: calendar)
+            }
+            let practice = WorkoutSession(date: now, title: "Practice")
+            practice.completionProvenance = "planned_workout"
+            let set = ExerciseLog(reps: 3, weight: 0, weightUnit: "kg", exerciseName: "Back Flip Hold")
+            practice.exerciseLogs = [set]
+            try check(home([practice]) == 2, "ignore tomorrow and unchecked plans, count duplicate days once across DST")
+            set.isCompleted = true
+            try check(home([practice]) == 3, "today's completed session extends yesterday's live streak")
+            try check(home(weekly: true) == 4, "Monday-based weekly streak combines activities within each week")
+            let expired = StreakService.homeStreak(runs: [run(-2)], workouts: [], weekly: false, now: now, calendar: calendar)
+            try check(expired == 0, "a past streak expires after missing yesterday and today")
+            let long = StreakService.homeStreak(runs: (0..<91).map { run(-$0) }, workouts: [],
+                                                weekly: false, now: now, calendar: calendar)
+            try check(long == 91, "live streaks extend beyond the old first window")
+        }
 
         // A separate store prevents other fixture activity from masking streak failures.
         let streakConfig = ModelConfiguration("TimedStreakFixture", schema: schema,
@@ -820,14 +909,14 @@ enum WorkoutStatisticsRegressionChecks {
         }
         try check(ExerciseCatalogMetadata.resolve(name: "Dumbbell Shoulder Abduction", muscleGroup: "Shoulders").illustration == .lateralRaise,
                   "shoulder abduction never maps to seated hip abduction")
-        try check(ExerciseCatalogMetadata.resolve(name: "Glute Ham Raise", muscleGroup: "").illustration == .backExtension
+        try check(ExerciseCatalogMetadata.resolve(name: "Glute Ham Raise", muscleGroup: "").illustration == .gluteHamRaise
                     && ExerciseCatalogMetadata.displayMuscleGroup(name: "Glute Ham Raise", storedGroup: "") == "Legs",
-                  "Glute Ham Raise maps to Legs posterior-chain artwork, never lateral raise")
-        try check(ExerciseCatalogMetadata.resolve(name: "Nordic Curl", muscleGroup: "").illustration == .legCurl
+                  "Glute Ham Raise has a dedicated supported knee-flexion demo in Legs")
+        try check(ExerciseCatalogMetadata.resolve(name: "Nordic Curl", muscleGroup: "").illustration == .nordicCurl
                     && ExerciseCatalogMetadata.displayMuscleGroup(name: "Nordic Curl", storedGroup: "") == "Legs",
-                  "Nordic Curl maps to Legs leg curl, never bicep curl")
-        try check(ExerciseCatalogMetadata.resolve(name: "Bench Dips", muscleGroup: "").illustration == .dip,
-                  "Bench Dips maps to dips, never bench press")
+                  "Nordic Curl shows the kneeling version in Legs")
+        try check(ExerciseCatalogMetadata.resolve(name: "Bench Dips", muscleGroup: "").illustration == .benchDip,
+                  "Bench Dips uses bench support")
         try check(ExerciseCatalogMetadata.resolve(name: "DB Step Up", muscleGroup: "") == (.dumbbell, .stepUp),
                   "DB Step Up resolves dumbbell step-up")
         try check(ExerciseCatalogMetadata.displayMuscleGroup(name: "Back Squat - Set 1", storedGroup: "") == "Legs"

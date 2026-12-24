@@ -221,36 +221,7 @@ final class WorkoutTemplateService {
         
         context.insert(template)
         
-        let logs = session.exerciseLogs ?? []
-        // Group by exercise name
-        let groups = Dictionary(grouping: logs) { $0.exerciseName ?? "Exercise" }
-        
-        // Sort groups by the minimum exerciseOrder to preserve workout order
-        let sortedNames = groups.keys.sorted { name1, name2 in
-            let order1 = groups[name1]?.map { $0.exerciseOrder }.min() ?? Int.min
-            let order2 = groups[name2]?.map { $0.exerciseOrder }.min() ?? Int.min
-            return order1 < order2 // Lower order first
-        }
-        
-        for (index, name) in sortedNames.enumerated() {
-            guard let exerciseLogs = groups[name] else { continue }
-            let values = templateValues(from: exerciseLogs)
-            
-            let templateExercise = TemplateExercise(
-                name: name,
-                order: index,
-                sets: values.sets,
-                reps: values.reps,
-                suggestedWeight: values.weight,
-                weightUnit: values.weightUnit,
-                notes: values.notes
-            )
-            
-            templateExercise.template = template
-            context.insert(templateExercise)
-        }
-        
-        template.exerciseCount = sortedNames.count
+        addExercises(from: session, to: template, context: context)
         _ = PersistenceSave.commit(context, action: "save changes")
         print("✅ Created custom template '\(template.title)'")
         return template
@@ -269,22 +240,17 @@ final class WorkoutTemplateService {
             }
         }
         
-        // Re-add exercises from session
-        let logs = session.exerciseLogs ?? []
-        let groups = Dictionary(grouping: logs) { $0.exerciseName ?? "Exercise" }
-        
-        let sortedNames = groups.keys.sorted { name1, name2 in
-            let order1 = groups[name1]?.map { $0.exerciseOrder }.min() ?? Int.min
-            let order2 = groups[name2]?.map { $0.exerciseOrder }.min() ?? Int.min
-            return order1 < order2
-        }
-        
-        for (index, name) in sortedNames.enumerated() {
-            guard let exerciseLogs = groups[name] else { continue }
-            let values = templateValues(from: exerciseLogs)
-            
+        addExercises(from: session, to: template, context: context)
+        _ = PersistenceSave.commit(context, action: "save changes")
+        print("✅ Updated custom template '\(template.title)'")
+    }
+
+    private func addExercises(from session: WorkoutSession, to template: WorkoutTemplate, context: ModelContext) {
+        let groups = session.exerciseGroups()
+        for (index, group) in groups.enumerated() {
+            let values = templateValues(from: group.logs)
             let templateExercise = TemplateExercise(
-                name: name,
+                name: group.id.name,
                 order: index,
                 sets: values.sets,
                 reps: values.reps,
@@ -297,11 +263,9 @@ final class WorkoutTemplateService {
             context.insert(templateExercise)
         }
         
-        template.exerciseCount = sortedNames.count
-        _ = PersistenceSave.commit(context, action: "save changes")
-        print("✅ Updated custom template '\(template.title)'")
+        template.exerciseCount = groups.count
     }
-    
+
     /// Creates a WorkoutSession from a template
     /// - Parameters:
     ///   - template: The template to create a workout from

@@ -35,7 +35,8 @@ struct PastRunLogView: View {
     @State private var calories: Double?
     @State private var notes: String = ""
     @State private var saveErrorMessage: String? = nil
-    @FocusState private var distanceFocused: Bool
+    private enum Field { case distance, calories, notes }
+    @FocusState private var focusedField: Field?
 
     private var duration: TimeInterval {
         TimeInterval((hours * 60 + minutes) * 60)
@@ -65,7 +66,7 @@ struct PastRunLogView: View {
                         TextField("0.0", value: $distance, format: .number.precision(.fractionLength(0...2)))
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
-                            .focused($distanceFocused)
+                            .focused($focusedField, equals: .distance)
                         Picker("Unit", selection: $distanceUnit) {
                             Text("mi").tag("mi")
                             Text("km").tag("km")
@@ -85,18 +86,20 @@ struct PastRunLogView: View {
                         TextField("kcal", value: $calories, format: .number.precision(.fractionLength(0...0)))
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
+                            .focused($focusedField, equals: .calories)
                     }
 
                     TextField("Notes", text: $notes, axis: .vertical)
                         .lineLimit(2...5)
+                        .focused($focusedField, equals: .notes)
                 }
             }
             .appBackground(AppTheme.gradientRuns)
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.immediately)
             // Distance and calories use the decimal pad, which has no return key.
-            .keyboardToolbar {
-                distanceFocused = false
+            .keyboardToolbar(isFocused: focusedField != nil) {
+                focusedField = nil
                 dismissKeyboard()
             }
             .navigationTitle("Log Past Run")
@@ -117,7 +120,7 @@ struct PastRunLogView: View {
             }
             .onAppear {
                 distanceUnit = UnitConverter.canonicalDistanceUnit(preferredDistanceUnit)
-                distanceFocused = true
+                focusedField = .distance
             }
             .alert("Save Failed", isPresented: Binding(
                 get: { saveErrorMessage != nil },

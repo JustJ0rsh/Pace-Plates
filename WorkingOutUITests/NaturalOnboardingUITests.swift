@@ -31,11 +31,26 @@ final class NaturalOnboardingUITests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        // XCTest can mark a row behind the pinned action buttons as hittable.
+        let footer = app.buttons.matching(NSPredicate(format: "label IN %@", ["Continue", "Save & Start"])).firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        // A windowed iPad sheet can start well below the top of the display.
+        let window = app.windows.firstMatch
+        let top = window.frame.minY + 80
+        let bottom = footer.frame.minY - 38
+        // Start in the form's leading margin so menu pickers cannot capture the drag.
+        // Stay inside the centered sheet when the window is wider than the form.
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: max(28, window.frame.width / 2 - 260), dy: 0))
         for _ in 0..<10 {
-            if element.exists && element.isHittable { return }
-            app.swipeUp()
+            let y = element.exists ? element.frame.midY : .infinity
+            if y > top && y < bottom && element.isHittable { return }
+            let lower = origin.withOffset(CGVector(dx: 0, dy: bottom - window.frame.minY - 20))
+            let upper = origin.withOffset(CGVector(dx: 0, dy: max(90, bottom - window.frame.minY - 200)))
+            let (start, end) = y <= top ? (upper, lower) : (lower, upper)
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
+        XCTFail("Could not reveal \(element) above the onboarding actions")
     }
 
     private func assertHome(_ app: XCUIApplication) {
@@ -98,7 +113,18 @@ final class NaturalOnboardingUITests: XCTestCase {
         age.tap()
         age.typeText("37")
         XCTAssertEqual(age.value as? String, "37")
-        app.buttons["Done"].firstMatch.tap()
+        let next = app.buttons["Next field"]
+        let previous = app.buttons["Previous field"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(age.frame.maxY, next.frame.minY, "The active age field must clear the keyboard controls")
+        XCTAssertFalse(previous.isEnabled)
+        next.tap()
+        XCTAssertTrue(previous.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(next.isEnabled)
+        previous.tap()
+        XCTAssertTrue(next.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        app.buttons["keyboard.dismiss"].tap()
+        XCTAssertTrue(next.waitForNonExistence(timeout: 5))
 
         let height = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Height, optional")).firstMatch
@@ -114,7 +140,7 @@ final class NaturalOnboardingUITests: XCTestCase {
         goal.tap()
         goal.typeText("165")
         XCTAssertEqual(goal.value as? String, "165")
-        app.buttons["Done"].firstMatch.tap()
+        app.buttons["keyboard.dismiss"].tap()
         app.buttons["Save & Start"].tap()
 
         assertHome(app)
@@ -132,8 +158,11 @@ final class NaturalOnboardingUITests: XCTestCase {
     private func chooseFocus(in app: XCUIApplication) {
         let focus = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Build strength")).firstMatch
         XCTAssertTrue(focus.waitForExistence(timeout: 10), app.debugDescription)
+        reveal(focus, in: app)
         focus.tap()
-        app.buttons["Continue"].tap()
+        let next = app.buttons["Continue"]
+        XCTAssertTrue(next.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        next.tap()
         XCTAssertTrue(app.buttons["Save & Start"].waitForExistence(timeout: 10), app.debugDescription)
     }
 }

@@ -14,6 +14,7 @@ These checks exercise rest deadlines, pause/resume and clock changes; optional G
 
 The DEBUG `coach_checks` app fixture invokes these asynchronous runners:
 
+- `CoachStorageTransitionRegressionChecks.run()` suspends synthetic strength and cardio imports at storage transitions. The two `.hkworkout` files in `WorkingOut/Preview Content` are individual secure keyed archives of synthetic `HKWorkout` objects created with the macOS 27.3 SDK. Each starts at Unix time 1900000000 and lasts 60 seconds. The run covers 100 meters. The strength activity is traditional strength training. The test decodes them without saving anything to Health. Keep these files in Debug only and recheck decoding when changing SDKs.
 - `CoachExecutionRegressionChecks.run()` creates disposable on-disk SwiftData stores and verifies exact repeated Start/resume, one actual workout identity, blank prescriptions, optional actual fields, explicit partial outcomes, correcting actuals, legacy history behavior, and deliberate backup/restore.
 - `CoachScheduleRegressionChecks.run()` verifies 26-week expansion, canceled and exact imports, unknown-exercise consent, reviewed draft replacement, active-plan and phase gates, missing readiness records, schedule preview conflicts, identity-preserving moves, repeat-week identities, selected future revisions/additions/removals, and fresh-context durable status.
 - `CoachPersistenceRegressionChecks.run()` covers the shared persistence and backup graph. Its implementation and validation are maintained with the persistence work.

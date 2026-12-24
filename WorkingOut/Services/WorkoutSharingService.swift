@@ -274,18 +274,10 @@ class WorkoutSharingService {
     // MARK: - Conversion Helpers
     
     func convertToShared(_ session: WorkoutSession) -> SharedWorkoutSession {
-        let logs = session.exerciseLogs ?? []
-        let groups = Dictionary(grouping: logs) { $0.exerciseName ?? "Unknown Exercise" }
-        
         var sharedExercises: [SharedExercise] = []
-        
-        for (name, exerciseLogs) in groups {
-            // Use the first log to get common details
-            guard let firstLog = exerciseLogs.first else { continue }
-            
-            let sortedLogs = exerciseLogs.sorted { $0.setNumber < $1.setNumber }
-            
-            let sharedSets = sortedLogs.map { log in
+        for group in session.exerciseGroups() {
+            guard let firstLog = group.logs.first else { continue }
+            let sharedSets = group.logs.map { log in
                 SharedExerciseSet(
                     id: UUID(), // New ID for the shared set
                     setNumber: log.setNumber,
@@ -302,8 +294,8 @@ class WorkoutSharingService {
             
             let sharedExercise = SharedExercise(
                 id: UUID(),
-                name: name,
-                order: firstLog.exerciseOrder,
+                name: group.id.name,
+                order: group.id.order,
                 type: firstLog.exerciseType ?? "strength",
                 sets: sharedSets,
                 muscleGroup: firstLog.exerciseDefinition?.muscleGroup
@@ -311,9 +303,6 @@ class WorkoutSharingService {
             
             sharedExercises.append(sharedExercise)
         }
-        
-        // Sort exercises by order
-        sharedExercises.sort { $0.order < $1.order }
         
         return SharedWorkoutSession(
             id: session.id,

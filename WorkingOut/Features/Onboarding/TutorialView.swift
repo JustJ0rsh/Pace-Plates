@@ -19,8 +19,9 @@ struct TutorialView: View {
     @State private var showHeightPicker: Bool = false
     @State private var saveError: String?
 
-    @FocusState private var ageFocused: Bool
-    @FocusState private var goalWeightFocused: Bool
+    private enum Field { case age, goalWeight }
+    @FocusState private var focusedField: Field?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(onFinish: (() -> Void)? = nil) {
         self.onFinish = onFinish
@@ -72,7 +73,9 @@ struct TutorialView: View {
             }
             .foregroundStyle(AppTheme.textColor)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                actionBar
+                if focusedField == nil || !typeSize.isAccessibilitySize {
+                    actionBar
+                }
             }
             .sheet(isPresented: $showHeightPicker) {
                 HeightPickerSheet(
@@ -84,34 +87,22 @@ struct TutorialView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Button {
-                        if goalWeightFocused {
-                            goalWeightFocused = false
-                            ageFocused = true
-                        }
-                    } label: {
-                        Label("Previous field", systemImage: "chevron.up")
-                    }
-                    .disabled(ageFocused)
-
-                    Button {
-                        if ageFocused {
-                            ageFocused = false
-                            goalWeightFocused = true
-                        }
-                    } label: {
-                        Label("Next field", systemImage: "chevron.down")
-                    }
-                    .disabled(goalWeightFocused)
-
-                    Spacer()
-
-                    Button("Done") {
-                        dismissKeyboard()
-                    }
+            .keyboardBar(isFocused: focusedField != nil) {
+                Button { focusedField = .age } label: {
+                    Label("Previous field", systemImage: "chevron.up").labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
+                .disabled(focusedField != .goalWeight)
+                Button { focusedField = .goalWeight } label: {
+                    Label("Next field", systemImage: "chevron.down").labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .disabled(focusedField != .age)
+                Spacer()
+                Button(action: dismissKeyboard) {
+                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("keyboard.dismiss")
             }
         }
     }
@@ -270,7 +261,7 @@ struct TutorialView: View {
                 TextField("Not set", text: $ageText)
                     .keyboardType(.numberPad)
                     .textFieldStyle(.roundedBorder)
-                    .focused($ageFocused)
+                    .focused($focusedField, equals: .age)
                     .tint(AppTheme.accentColor)
                     .onChange(of: ageText) { _, newValue in
                         let sanitized = sanitizeDigits(newValue)
@@ -326,7 +317,7 @@ struct TutorialView: View {
                     TextField("Not set", text: $goalWeightText)
                         .keyboardType(.decimalPad)
                         .textFieldStyle(.roundedBorder)
-                        .focused($goalWeightFocused)
+                        .focused($focusedField, equals: .goalWeight)
                         .tint(AppTheme.accentColor)
                         .onChange(of: goalWeightText) { _, newValue in
                             let sanitized = sanitizeDecimal(newValue)
@@ -640,8 +631,7 @@ struct TutorialView: View {
     }
 
     private func dismissKeyboard() {
-        ageFocused = false
-        goalWeightFocused = false
+        focusedField = nil
     }
 
     private static func formatDecimal(_ value: Double) -> String {

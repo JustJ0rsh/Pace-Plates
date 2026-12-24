@@ -232,26 +232,44 @@ final class WorkingOutUITests: XCTestCase {
     func testCoachInvalidImportPreservesTextAndCanBeCorrected() {
         let app = launchApp(startTab: "ai", fixture: nil)
         defer { app.terminate() }
+        revealCoach(app.buttons["coach.add_plan"], in: app)
         app.buttons["coach.add_plan"].tap()
+        revealCoach(app.buttons["coach.add_plan.paste"], in: app)
         app.buttons["coach.add_plan.paste"].tap()
         let input = app.textViews["coach.import.paste"]
-        waitForElement(input)
+        revealCoach(input, in: app)
         XCTAssertFalse(app.buttons["coach.import.review"].isEnabled)
-        input.tap(); input.typeText("{\"broken\":true}")
+        let invalidJSON = "{\"x\":0}"
+        input.tap()
+        input.typeText(invalidJSON)
+        let hide = app.buttons["keyboard.dismiss"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, invalidJSON)
         app.buttons["coach.import.review"].tap()
         let error = app.staticTexts["coach.import.error"]
         revealCoach(error, in: app)
         XCTAssertFalse(app.navigationBars["Review Program"].exists)
-        // The error list may scroll the lazy form's editor out of its accessibility tree.
-        for _ in 0..<6 {
-            if input.exists && input.isHittable { break }
-            app.collectionViews.firstMatch.swipeDown()
+        // Bring the first line back below the title without flicking past it at large text sizes.
+        let top = app.navigationBars.firstMatch.frame.maxY
+        let bottom = app.buttons["coach.import.review"].frame.minY
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<10 {
+            if input.exists && input.frame.minY >= top && input.frame.minY + 40 < bottom { break }
+            let start = origin.withOffset(CGVector(dx: 20, dy: top + 32))
+            let end = origin.withOffset(CGVector(dx: 20, dy: min(top + 185, bottom - 30)))
+            if input.exists && input.frame.minY >= top { end.press(forDuration: 0.1, thenDragTo: start) }
+            else { start.press(forDuration: 0.1, thenDragTo: end) }
         }
         XCTAssertTrue(input.exists && input.isHittable, "The original JSON must remain reachable for correction")
-        XCTAssertEqual(input.value as? String, "{\"broken\":true}")
-        input.tap()
-        input.typeKey("a", modifierFlags: .command)
+        XCTAssertEqual(input.value as? String, invalidJSON)
+        // Tap past the short first line so UIKit places the caret at the end.
+        input.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.1)).tap()
         input.typeText(XCUIKeyboardKey.delete.rawValue)
+        let remaining = String(invalidJSON.dropLast())
+        XCTAssertEqual(input.value as? String, remaining, "Refocusing must leave the JSON editable one character at a time")
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.count))
         XCTAssertTrue((input.value as? String ?? "").isEmpty, "Correcting JSON first clears the previous text: \(input.value ?? "")")
         input.typeText(Self.coachRecoveryFixture)
         app.buttons["coach.import.review"].tap()
@@ -366,20 +384,36 @@ final class WorkingOutUITests: XCTestCase {
         waitForElement(set); set.tap()
         let reps = app.textFields["Reps, optional"]
         waitForElement(reps); reps.tap(); reps.typeText("2")
+        XCTAssertEqual(reps.value as? String, "2")
+        let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
+        if hide.exists && hide.isHittable { hide.tap() }
         let save = app.buttons["coach.set.save"]
-        revealCoach(save, in: app); save.tap()
-        XCTAssertTrue(set.waitForExistence(timeout: 5))
+        // Anchor gestures inside the Log Set sheet even in a short iPad window.
+        let header = app.navigationBars["Log Set"]
+        for _ in 0..<8 {
+            if save.exists && save.isHittable { break }
+            let top = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+            top.withOffset(CGVector(dx: 0, dy: 160)).press(
+                forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 12))
+            )
+        }
+        XCTAssertTrue(save.isHittable)
+        save.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 5), "Recording must close the editor")
+        // The prescription also contains “2 reps”. Only the completed result proves a save.
+        let recorded = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "coach.set.press.one", "Completed: 2 reps"
+        )).firstMatch
+        XCTAssertTrue(recorded.waitForExistence(timeout: 5))
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(set.waitForExistence(timeout: 10))
-        XCTAssertTrue(set.label.contains("2 reps"), "Returning to the active workout must preserve its recorded set")
+        XCTAssertTrue(recorded.waitForExistence(timeout: 10), "Returning to the active workout must preserve its recorded set")
         app.terminate()
         app.launchEnvironment["UITEST_RESET_STATE"] = "0"
         app.launch()
         let recovered = app.buttons[occurrenceID]
         revealCoach(recovered, in: app); recovered.tap()
-        XCTAssertTrue(set.waitForExistence(timeout: 10))
-        XCTAssertTrue(set.label.contains("2 reps"), "The recorded actual must survive a new app process")
+        XCTAssertTrue(recorded.waitForExistence(timeout: 10), "The recorded actual must survive a new app process")
         XCTAssertFalse(set.label.contains("Not recorded"))
         let finish = app.buttons["coach.workout.finish"]
         revealCoach(finish, in: app); finish.tap()
@@ -517,6 +551,16 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("settings.ready", in: app, timeout: 5)
     }
 
+    func testHomeOpensTheLinkedCustomWorkoutTemplate() {
+        let app = launchApp(startTab: "home", fixture: "home_planned_template")
+        defer { app.terminate() }
+        let start = app.buttons["home.today.plan.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(app.navigationBars["Acrobatics"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Back Flip Hold"].waitForExistence(timeout: 5))
+    }
+
     func testHomeQuickActionContextMenusStayScopedToPressedButton() {
         let app = launchApp(startTab: "home")
 
@@ -568,6 +612,68 @@ final class WorkingOutUITests: XCTestCase {
         app.buttons["Done"].tap()
         waitForElement(app.buttons["home.activeActivity.resume"])
         snapshot("07_home_resume_after", waitForLoadingIndicator: false)
+    }
+
+    func testWorkoutVolumeChartSurvivesMeasurementSystemChanges() {
+        let app = launchApp(startTab: "home", fixture: "picker_history", disk: true)
+        defer { app.terminate() }
+        checkHomeChartUnits("Volume", imperial: "You lifted 6,640 lbs this week.",
+                            metric: "You lifted 3,012 kg this week.", in: app)
+    }
+
+    func testHomeRunAndWeightChartsSurviveMeasurementSystemChanges() {
+        let app = launchApp(startTab: "home")
+        defer { app.terminate() }
+        checkHomeChartUnits("Runs", imperial: "Longest activity: 4.1 mi.",
+                            metric: "Longest activity: 6.6 km.", in: app)
+        checkHomeChartUnits("Weight", imperial: "Down 2.0 lbs over 7 days.",
+                            metric: "Down 0.9 kg over 7 days.", in: app)
+    }
+
+    func testWorkoutAndRunChartsRefreshAfterReturningFromSettings() {
+        let app = launchApp(startTab: "workouts")
+        defer { app.terminate() }
+        func checkTrends(weight: String, distance: String) {
+            app.selectAppTab("Workouts")
+            waitForElement(app.staticTexts["You lifted \(weight) in the last 7 days."])
+            app.selectAppTab("Runs")
+            waitForElement(app.staticTexts["Longest activity: \(distance)."])
+        }
+        checkTrends(weight: "38,880 lbs", distance: "4.1 mi")
+        app.selectAppTab("Home")
+        selectMeasurementSystem("Metric", in: app)
+        checkTrends(weight: "17,636 kg", distance: "6.6 km")
+        app.selectAppTab("Home")
+        selectMeasurementSystem("Imperial", in: app)
+        checkTrends(weight: "38,880 lbs", distance: "4.1 mi")
+    }
+
+    private func selectMeasurementSystem(_ system: String, in app: XCUIApplication) {
+        openSettingsRoot(in: app)
+        let toggle = app.segmentedControls.buttons[system]
+        waitForElement(toggle)
+        toggle.tap()
+        XCTAssertTrue(toggle.isSelected)
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
+    }
+
+    private func checkHomeChartUnits(_ name: String, imperial: String, metric: String, in app: XCUIApplication) {
+        let chart = app.segmentedControls.buttons[name]
+        // The entire chart should be on screen while the settings sheet changes its unit.
+        waitForElement(app.buttons["home.settings.button"])
+        app.swipeUp()
+        reveal(chart, in: app)
+        if !chart.isSelected { chart.tap() }
+        waitForElement(app.staticTexts[imperial])
+        for (system, summary) in [("Metric", metric), ("Imperial", imperial)] {
+            selectMeasurementSystem(system, in: app)
+            waitForElement(app.staticTexts[summary])
+            XCTAssertTrue(chart.isSelected)
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "home-\(name)-\(system)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
     }
 
     func testWorkoutsScreenshot() {
@@ -656,6 +762,24 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Exercise Breakdown"].exists)
         XCTAssertEqual(app.staticTexts.matching(identifier: "1860 lbs").count, 2)
         XCTAssertTrue(app.staticTexts["900 lbs"].exists)
+    }
+
+    func testRunChartSelectionFollowsFingerAndStaysAfterRelease() {
+        let app = launchApp(startTab: "runs")
+        defer { app.terminate() }
+        let summary = app.staticTexts["Longest activity: 4.1 mi."]
+        waitForElement(summary)
+        // The seven-day plot sits directly below the summary. Aim inside each day's interval.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let middle = origin.withOffset(CGVector(dx: app.frame.width * 0.47, dy: summary.frame.maxY + 100))
+        let yesterday = origin.withOffset(CGVector(dx: app.frame.width * 0.73, dy: summary.frame.maxY + 100))
+        middle.tap()
+        waitForElement(app.staticTexts["Total Distance"])
+        waitForElement(app.staticTexts["4.10 mi"].firstMatch)
+        middle.press(forDuration: 0.4, thenDragTo: yesterday)
+        waitForElement(app.staticTexts["2.40 mi"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Total Distance"].exists)
+        XCTAssertFalse(app.staticTexts["4.10 mi"].firstMatch.exists)
     }
 
     func testStairClimbingChartIncludesOlderStepperRecords() {
@@ -1139,6 +1263,29 @@ final class WorkingOutUITests: XCTestCase {
         weight.terminate()
     }
 
+    func testCoachRestDayAndChangingRecordedMeasurements() {
+        let app = launchApp(startTab: "home", fixture: "coach_progress", disk: true)
+        defer { app.terminate() }
+        let badge = app.staticTexts["home.today.badge"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 10))
+        let plan = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Plan'"), object: badge)
+        XCTAssertEqual(XCTWaiter.wait(for: [plan], timeout: 8), .completed)
+        app.selectAppTab("Coach")
+        let progress = app.buttons["coach.progress.open"]
+        revealCoach(progress, in: app)
+        progress.tap()
+        let metric = app.buttons["coach.progress.metric"]
+        revealCoach(metric, in: app)
+        for (index, label) in ["Load", "Reps", "Time", "Load"].enumerated() {
+            if index > 0 {
+                metric.tap()
+                app.buttons[label].firstMatch.tap()
+            }
+            let values = app.buttons["Values · Actual " + label.lowercased()]
+            XCTAssertTrue(values.waitForExistence(timeout: 5), app.debugDescription)
+        }
+    }
+
     func testCoachSurfaceAndHistoryNavigation() {
         let app = launchApp(startTab: "ai")
 
@@ -1247,6 +1394,28 @@ final class WorkingOutUITests: XCTestCase {
         weight.terminate()
     }
 
+    func testPastRunKeyboardDismissalKeepsTheFormOpen() {
+        let app = launchApp(startTab: "runs", fixture: nil)
+        defer { app.terminate() }
+        let log = app.buttons["Log Past Run"]
+        waitForElement(log)
+        log.tap()
+        let hide = app.buttons["keyboard.dismiss"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        let calories = app.textFields["kcal"]
+        reveal(calories, in: app)
+        calories.tap()
+        calories.typeText("120")
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(calories.value as? String, "120")
+        app.navigationBars["Log Past Run"].buttons["Cancel"].tap()
+        XCTAssertTrue(log.waitForExistence(timeout: 5))
+    }
+
     func testCancellingWeightEntryKeepsPreferredUnit() {
         let app = launchApp(startTab: "home", fixture: nil)
         defer { app.terminate() }
@@ -1255,6 +1424,10 @@ final class WorkingOutUITests: XCTestCase {
         log.tap()
         let unit = app.buttons["weight.log.unit"]
         XCTAssertTrue(unit.waitForExistence(timeout: 5), app.debugDescription)
+        let hide = app.buttons["keyboard.dismiss"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
         XCTAssertTrue(unit.label.contains("Pounds (lbs)"), unit.label)
         unit.tap()
         app.buttons["Kilograms (kg)"].tap()
@@ -1295,8 +1468,22 @@ final class WorkingOutUITests: XCTestCase {
 
     private func openLegacyCoach(in app: XCUIApplication) {
         let ask = app.buttons["coach.ask"]
-        waitForElement(ask)
-        ask.tap()
+        if ask.waitForExistence(timeout: 3), ask.isHittable {
+            ask.tap()
+            return
+        }
+
+        // At accessibility sizes iPad can move the action into the toolbar menu.
+        let more = app.navigationBars.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'More'")
+        ).firstMatch
+        waitForElement(more)
+        more.tap()
+        let menuItem = app.buttons.matching(
+            NSPredicate(format: "identifier == 'coach.ask' OR label == 'Ask Coach'")
+        ).firstMatch
+        waitForElement(menuItem)
+        menuItem.tap()
     }
 
     private func openAIAsk(in app: XCUIApplication) {
@@ -1308,6 +1495,7 @@ final class WorkingOutUITests: XCTestCase {
 
         let askAI = app.buttons["Ask AI"]
         waitForElement(askAI)
+        if !askAI.isHittable { app.swipeUp() }
         askAI.tap()
 
         XCTAssertTrue(app.navigationBars["AI Assistant"].waitForExistence(timeout: 5))

@@ -297,21 +297,36 @@ struct CoachPlanImportView: View {
         .navigationDestination(isPresented: $showingReview) {
             if let validated { CoachPlanReviewView(validated: validated) }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if CoachPersistence.isLocal(context), source == .paste || !text.isEmpty {
-                Button { editingJSON = false; validate() } label: {
-                    Label("Review Schedule", systemImage: "calendar.badge.checkmark").frame(maxWidth: .infinity)
+                HStack {
+                    Button { editingJSON = false; validate() } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Label("Review Schedule", systemImage: "calendar.badge.checkmark").fixedSize()
+                            Text("Review Schedule").fixedSize()
+                            Text("Review")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(editingJSON ? .regular : .large)
+                    .disabled(operation != nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Review Schedule")
+                    .accessibilityIdentifier("coach.import.review")
+
+                    if editingJSON {
+                        Button { editingJSON = false } label: {
+                            Label("Hide Keyboard", systemImage: "keyboard.chevron.compact.down")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("keyboard.dismiss")
+                    }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(operation != nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("coach.import.review")
-                .padding().background(.bar)
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Hide Keyboard") { editingJSON = false }
+                .padding(.horizontal)
+                .padding(.vertical, editingJSON ? 4 : 16)
+                .background(.bar)
             }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.coachProgram, .json, .plainText]) { result in

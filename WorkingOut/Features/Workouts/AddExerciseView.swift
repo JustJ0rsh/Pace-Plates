@@ -51,17 +51,11 @@ struct AddExerciseView: View {
         var created: [ExerciseLog] = []
         for (selection, exercise) in zip(selections, resolved) {
             let allLogs = workoutSession.exerciseLogs ?? []
-            let nextSetNumber = (allLogs
-                .filter { ($0.exerciseName ?? "") == exercise.name }
-                .map(\.setNumber)
-                .max() ?? 0) + 1
-
-            let exerciseOrder: Int
-            if let existingLog = allLogs.first(where: { ($0.exerciseName ?? "") == exercise.name }) {
-                exerciseOrder = existingLog.exerciseOrder
-            } else {
-                exerciseOrder = (allLogs.map(\.exerciseOrder).max() ?? -1) + 1
-            }
+            let matching = allLogs.filter { $0.exerciseName == exercise.name }
+            let exerciseOrder = matching.map(\.exerciseOrder).max()
+                ?? ((allLogs.map(\.exerciseOrder).max() ?? -1) + 1)
+            let nextSetNumber = (matching.filter { $0.exerciseOrder == exerciseOrder }
+                .map(\.setNumber).max() ?? 0) + 1
 
             // The selection carries the display group (catalog group for legacy "Other" rows) and
             // the resolved equipment including this device's equipment tag.

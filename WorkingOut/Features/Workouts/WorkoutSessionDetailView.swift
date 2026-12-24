@@ -386,24 +386,26 @@ struct WorkoutSessionDetailView: View {
     }
     
     private func deleteExerciseLog(_ log: ExerciseLog) {
-        let name = log.exerciseName
+        let remaining = exerciseBlock(containing: log).filter { $0 !== log }
         modelContext.delete(log)
-        renumberSets(for: name)
+        for (index, item) in remaining.enumerated() { item.setNumber = index + 1 }
         _ = PersistenceSave.commit(modelContext, action: "save changes")
     }
     
+    private func exerciseBlock(containing log: ExerciseLog) -> [ExerciseLog] {
+        session.exerciseGroups().first { $0.logs.contains { $0 === log } }?.logs ?? [log]
+    }
+
     private func duplicateExerciseLog(_ log: ExerciseLog) {
-        let nextSetNumber = ((session.exerciseLogs ?? [])
-            .filter { $0.exerciseName == log.exerciseName }
-            .map(\.setNumber)
-            .max() ?? 0) + 1
+        let block = exerciseBlock(containing: log)
+        let nextSetNumber = (block.map(\.setNumber).max() ?? 0) + 1
         let copy = ExerciseLog(
             reps: log.reps,
             weight: log.weight,
             weightUnit: log.weightUnit,
             setNumber: nextSetNumber,
             exerciseName: log.exerciseName,
-            exerciseOrder: log.exerciseOrder,
+            exerciseOrder: block.last?.exerciseOrder ?? log.exerciseOrder,
             exerciseType: log.exerciseType,
             durationSeconds: log.durationSeconds,
             distance: log.distance,
@@ -420,14 +422,6 @@ struct WorkoutSessionDetailView: View {
         _ = PersistenceSave.commit(modelContext, action: "save changes")
     }
 
-    // Renumber setNumber for an exercise so they stay 1..N in order
-    private func renumberSets(for exerciseName: String?) {
-        guard let exerciseName else { return }
-        var group = (session.exerciseLogs ?? []).filter { ($0.exerciseName ?? "") == exerciseName }
-        group.sort { $0.setNumber < $1.setNumber }
-        for (idx, item) in group.enumerated() { item.setNumber = idx + 1 }
-    }
-    
     private func saveNotes(_ newValue: String) {
         if session.notes != newValue {
             session.notes = newValue
@@ -435,13 +429,6 @@ struct WorkoutSessionDetailView: View {
         }
     }
     
-    private func deleteExerciseByName(_ name: String) {
-        let toDelete = (session.exerciseLogs ?? []).filter { ($0.exerciseName ?? "") == name }
-        for item in toDelete { modelContext.delete(item) }
-        if var arr = session.exerciseLogs { arr.removeAll { ($0.exerciseName ?? "") == name }; session.exerciseLogs = arr }
-        _ = PersistenceSave.commit(modelContext, action: "save changes")
-    }
-
     private func generateShareText(includeData: Bool) -> String {
         var text = ""
         
@@ -456,28 +443,9 @@ struct WorkoutSessionDetailView: View {
         
         text += "\n"
         
-        // Exercises
-        let logs = session.exerciseLogs ?? []
-        let groups = Dictionary(grouping: logs) { $0.exerciseName ?? "Exercise" }
-        
-        // Sort by exerciseOrder
-        let sortedNames = groups.keys.sorted { name1, name2 in
-            let order1 = groups[name1]?.map { $0.exerciseOrder }.min() ?? Int.min
-            let order2 = groups[name2]?.map { $0.exerciseOrder }.min() ?? Int.min
-            // Same sort logic as view: higher order first (reversed in view logic? wait, let's check view logic)
-            // View logic: return order1 > order2. So higher order is first.
-            if order1 != order2 {
-                return order1 > order2
-            } else {
-                return name1 < name2
-            }
-        }
-        
-        for name in sortedNames {
-            text += "• \(name)\n"
-            let exerciseLogs = (groups[name] ?? []).sorted { $0.setNumber < $1.setNumber }
-            
-            for log in exerciseLogs {
+        for group in session.exerciseGroups() {
+            text += "• \(group.id.name)\n"
+            for log in group.logs {
                 text += "  Set \(log.setNumber): "
                 
                 if includeData {

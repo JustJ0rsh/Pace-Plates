@@ -28,7 +28,7 @@ streak = (source / "StreakService.swift").read_text()
 assert score.count("import GameKit") == 1 and score.count("import UIKit") == 1
 score = score.replace("import GameKit\n", "").replace("import UIKit\n", "")
 start = streak.index("private extension StreakService {")
-thresholds = re.findall(r"^    static let (?:daily|weekly)Thresholds:.*$", streak, re.MULTILINE)
+thresholds = re.findall(r"^    (?:nonisolated )?static let (?:daily|weekly)Thresholds:.*$", streak, re.MULTILINE)
 assert len(thresholds) == 2
 report = "import Foundation\nenum StreakService {\n" + "\n".join(thresholds) + "\n}\n"
 report += streak[start:].replace("private extension StreakService {", "extension StreakService {", 1)

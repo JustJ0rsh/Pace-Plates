@@ -217,7 +217,7 @@ struct ExerciseCatalogSheet: View {
             name: entry.name,
             muscleGroup: entry.muscleGroup,
             equipment: override ?? entry.equipment,
-            illustration: entry.illustration,
+            illustration: entry.illustration.adapted(to: override, name: entry.name),
             definition: nil,
             isUserDefined: false
         )
@@ -357,8 +357,6 @@ struct ExerciseCatalogSheet: View {
         }
         .sheet(item: $previewingItem) { item in
             formPreviewSheet(for: item)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingFormPreviewIntro) {
             formPreviewIntroSheet
@@ -594,72 +592,72 @@ struct ExerciseCatalogSheet: View {
     private func exerciseListContent(sections: [PickerSection]) -> some View {
         let groups = sections.map(\.title)
         return ScrollViewReader { proxy in
-            Group {
-                if sections.isEmpty {
-                    emptyStateView
-                } else {
-                    ScrollView(.vertical) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if showsSaveHint {
-                                saveHintBanner
-                                    .geometryGroup()
-                                    .padding(.bottom, 16)
-                            }
-
-                            ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
-                                Text(section.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.secondaryTextColor)
-                                    .padding(.leading, 8)
-                                    .padding(.top, sectionIndex == 0 ? 4 : 18)
-                                    .padding(.bottom, 8)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .id(section.title)
-
-                                ForEach(Array(section.items.enumerated()), id: \.element.id) { rowIndex, item in
-                                    groupedExerciseRow(
-                                        item,
-                                        isFirst: rowIndex == 0,
-                                        isLast: rowIndex == section.items.count - 1
-                                    )
-                                    .geometryGroup()
-                                    .id("\(section.title)::\(item.id)")
-                                }
-                            }
-
-                            if !preferences.hiddenNames.isEmpty {
-                                hiddenFooterButton
-                                    .padding(.top, 20)
-                            }
-                        }
-                        .scrollTargetLayout()
-                        // The viewport sets the width before lazy rows and history badges load.
-                        .padding(.horizontal, 16)
-                        .containerRelativeFrame(.horizontal)
+            // Preserve the viewport and its horizontal insets when a search has no matches.
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if showsSaveHint, !sections.isEmpty {
+                        saveHintBanner
+                            .padding(.horizontal, 16)
+                            .geometryGroup()
+                            .padding(.bottom, 16)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .defaultScrollAnchor(.top, for: .initialOffset)
-                    .contentMargins(.top, 4, for: .scrollContent)
-                    .contentMargins(.bottom, 24, for: .scrollContent)
-                    .id(filterScrollIdentity)
-                    .scrollPosition($scrollPosition)
-                    .scrollEdgeEffectStyle(.soft, for: .top)
-                    .scrollDismissesKeyboard(.interactively)
-                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { visibleIDs in
-                        let visibleSections = Set(visibleIDs.map { id in
-                            if let range = id.range(of: "::") {
-                                return String(id[..<range.lowerBound])
-                            }
-                            return id
-                        })
-                        if let firstVisible = groups.first(where: { visibleSections.contains($0) }) {
-                            activeSection = firstVisible
+
+                    ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
+                        Text(section.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondaryTextColor)
+                            .padding(.leading, 24)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, sectionIndex == 0 ? 4 : 18)
+                            .padding(.bottom, 8)
+                            .accessibilityAddTraits(.isHeader)
+                            .id(section.title)
+
+                        ForEach(Array(section.items.enumerated()), id: \.element.id) { rowIndex, item in
+                            groupedExerciseRow(
+                                item,
+                                isFirst: rowIndex == 0,
+                                isLast: rowIndex == section.items.count - 1
+                            )
+                            // Give each scroll target the full viewport. An inset target can
+                            // shift 16 points left when a tab or search restores its position.
+                            .padding(.horizontal, 16)
+                            .geometryGroup()
+                            .id("\(section.title)::\(item.id)")
                         }
+                    }
+
+                    if !sections.isEmpty, !preferences.hiddenNames.isEmpty {
+                        hiddenFooterButton
+                            .padding(.horizontal, 16)
+                            .padding(.top, 20)
                     }
                 }
+                .scrollTargetLayout()
+                .containerRelativeFrame(.horizontal)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Keep observing while the empty state replaces the scroll view.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .defaultScrollAnchor(.top, for: .initialOffset)
+            .contentMargins(.top, 4, for: .scrollContent)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .id(filterScrollIdentity)
+            .scrollPosition($scrollPosition)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { visibleIDs in
+                let visibleSections = Set(visibleIDs.map { id in
+                    if let range = id.range(of: "::") {
+                        return String(id[..<range.lowerBound])
+                    }
+                    return id
+                })
+                if let firstVisible = groups.first(where: { visibleSections.contains($0) }) {
+                    activeSection = firstVisible
+                }
+            }
+            .overlay {
+                if sections.isEmpty { emptyStateView }
+            }
             .onChange(of: searchText) { _, _ in
                 activeSection = groups.first
                 scrollPosition.scrollTo(edge: .top)
@@ -753,7 +751,7 @@ struct ExerciseCatalogSheet: View {
                 Text("Preview Form Instantly")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(AppTheme.textColor)
-                Text("Every exercise includes a clean form demo without cluttering your list.")
+                Text("Tap a thumbnail in a workout or template to see the movement.")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondaryTextColor)
                     .multilineTextAlignment(.center)
@@ -771,7 +769,7 @@ struct ExerciseCatalogSheet: View {
                         Text("Press & hold any exercise")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.textColor)
-                        Text("Watch the animated movement preview, view history, or edit tags.")
+                        Text("Preview available demos, view history, or edit tags.")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondaryTextColor)
                             .fixedSize(horizontal: false, vertical: true)
@@ -841,6 +839,12 @@ struct ExerciseCatalogSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondaryTextColor)
 
+                if !item.illustration.hasFormPreview {
+                    Text("No form demo available")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryTextColor)
+                }
+
                 if let strengthSummary {
                     strengthBadges(for: strengthSummary, alignment: .center)
                         .padding(.top, 2)
@@ -853,38 +857,15 @@ struct ExerciseCatalogSheet: View {
     }
 
     private func formPreviewSheet(for item: PickerExerciseItem) -> some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                ExerciseThumbnailView(
-                    illustration: item.illustration,
-                    equipment: item.equipment,
-                    size: 204,
-                    animated: true
-                )
-                VStack(spacing: 4) {
-                    Text(item.name)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(AppTheme.textColor)
-                        .multilineTextAlignment(.center)
-                    Text("\(item.muscleGroup) • \(item.equipment.displayName)")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondaryTextColor)
-                    if let strengthSummary = displayedStrengthSummary(for: item) {
-                        strengthBadges(for: strengthSummary, alignment: .center)
-                            .padding(.top, 4)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(sheetBackground.ignoresSafeArea())
-            .navigationTitle("Form Preview")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { previewingItem = nil }
-                }
+        ExerciseFormPreview(
+            name: item.name, illustration: item.illustration, equipment: item.equipment, background: sheetBackground
+        ) {
+            Text("\(item.muscleGroup) • \(item.equipment.displayName)")
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondaryTextColor)
+            if let strengthSummary = displayedStrengthSummary(for: item) {
+                strengthBadges(for: strengthSummary, alignment: .center)
+                    .padding(.top, 4)
             }
         }
     }
@@ -954,13 +935,7 @@ struct ExerciseCatalogSheet: View {
         let isBookmarked = preferences.isSaved(normalizedName: item.normalizedName)
         let isPicked = isMultiSelect && pickedKeys.contains(item.normalizedName)
 
-        return Button {
-            if isMultiSelect {
-                togglePicked(item)
-            } else {
-                commit([item])
-            }
-        } label: {
+        func rowLabel() -> some View {
             HStack(spacing: 14) {
                 ExerciseThumbnailView(illustration: item.illustration, equipment: item.equipment, size: 48)
 
@@ -1017,10 +992,20 @@ struct ExerciseCatalogSheet: View {
             .padding(.vertical, 9)
             .contentShape(Rectangle())
         }
+
+        let row = Button {
+            if isMultiSelect {
+                togglePicked(item)
+            } else {
+                commit([item])
+            }
+        } label: {
+            rowLabel()
+        }
         .buttonStyle(.plain)
         .disabled(isCommittingSelection)
         .accessibilityAddTraits(isPicked ? [.isSelected] : [])
-        .accessibilityAction(named: "Preview Form") {
+        .accessibilityAction(named: item.illustration.hasFormPreview ? "Preview Form" : "Exercise Details") {
             previewingItem = item
         }
         .accessibilityAction(named: isBookmarked ? "Remove from Saved" : "Save Exercise") {
@@ -1035,7 +1020,16 @@ struct ExerciseCatalogSheet: View {
         .accessibilityAction(named: "Hide from Picker") {
             hideFromPicker(item)
         }
-        .contextMenu {
+
+        return row.contextMenu {
+            if item.illustration.hasFormPreview {
+                Button {
+                    previewingItem = item
+                } label: {
+                    Label("Preview Form", systemImage: "figure.strengthtraining.traditional")
+                }
+            }
+
             Button {
                 preferences.toggleSaved(normalizedName: item.normalizedName)
             } label: {
@@ -1256,18 +1250,17 @@ struct ExerciseCatalogSheet: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(AppTheme.secondaryTextColor)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .contentShape(Circle())
                 .accessibilityLabel("Clear search")
                 .accessibilityIdentifier("exercise_picker.search.clear")
             }
         }
         .padding(.leading, 16)
-        .padding(.trailing, searchText.isEmpty ? 16 : 8)
-        .padding(.vertical, 8)
+        .padding(.trailing, searchText.isEmpty ? 16 : 2)
+        .padding(.vertical, 2)
         .frame(minHeight: 48)
         .glassEffect(.regular, in: .capsule)
     }
@@ -1293,6 +1286,16 @@ struct ExerciseCatalogSheet: View {
     /// plurals (not merely an alias): submitting it must reuse `item`, never create a duplicate.
     private func isSameExercise(_ candidate: ExerciseCatalogMetadata.NameKey, as item: PickerExerciseItem) -> Bool {
         candidate.normalized == item.normalizedName || candidate.canonical == item.searchKeys.name.canonical
+    }
+
+    // The preview and Add must receive the same complete value during rapid input.
+    // Use the workout title's editingChanged binding for both creation and rename.
+    @ScaledMetric(relativeTo: .body) private var nameFontSize: CGFloat = 17
+    private func exerciseNameField(_ text: Binding<String>) -> some View {
+        let font = UIFont.systemFont(ofSize: nameFontSize)
+        return NoToolbarTextField(text: text, placeholder: "Exercise Name", font: font)
+            .frame(height: max(44, ceil(font.lineHeight) + 24))
+            .tint(AppTheme.accentColor)
     }
 
     private var customExerciseSheet: some View {
@@ -1352,7 +1355,7 @@ struct ExerciseCatalogSheet: View {
                 }
 
                 Section("Exercise Details") {
-                    TextField("Exercise Name", text: $newExerciseName)
+                    exerciseNameField($newExerciseName)
                         .accessibilityIdentifier("exercise_picker.custom.name")
 
                     Picker("Muscle Group", selection: $selectedMuscleGroup) {
@@ -1393,7 +1396,7 @@ struct ExerciseCatalogSheet: View {
                 Section {
                     Text(reusesExisting
                          ? "This name matches an existing exercise, so Add uses it instead of creating a duplicate."
-                         : "Equipment tags are saved locally on this iPhone and do not modify synced workout history.")
+                         : "Equipment tags are saved locally on this device and do not modify synced workout history.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1569,7 +1572,7 @@ struct ExerciseCatalogSheet: View {
                             }
                         }
                     } footer: {
-                        Text("Hidden status is stored locally on this iPhone and never deletes workout history. Saved exercises keep their bookmark when restored.")
+                        Text("Hidden status is stored locally on this device and never deletes workout history. Saved exercises keep their bookmark when restored.")
                     }
                 }
             }
@@ -1752,7 +1755,7 @@ struct ExerciseCatalogSheet: View {
 
                 Section("Exercise Name") {
                     if editingRenameAllowed {
-                        TextField("Exercise Name", text: $editingName)
+                        exerciseNameField($editingName)
                             .accessibilityIdentifier("exercise_picker.edit.name")
                         if let renameError {
                             Text(renameError)
@@ -1785,7 +1788,7 @@ struct ExerciseCatalogSheet: View {
                     }
                 }
 
-                Section("Equipment (This iPhone)") {
+                Section("Equipment (This Device)") {
                     Picker("Equipment", selection: $editingEquipment) {
                         ForEach(ExerciseEquipment.allCases) { eq in
                             Text(eq.displayName).tag(eq)
@@ -1804,7 +1807,7 @@ struct ExerciseCatalogSheet: View {
                 }
 
                 Section {
-                    Text("Changing the category updates this exercise for past and future workouts. Equipment tags stay local to this iPhone.")
+                    Text("Changing the category updates this exercise for past and future workouts. Equipment tags stay local to this device.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

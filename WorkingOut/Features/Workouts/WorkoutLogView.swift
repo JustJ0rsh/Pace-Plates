@@ -1,6 +1,5 @@
 // MARK: - WorkoutLogView
 
-import Charts
 import SwiftData
 import SwiftUI
 
@@ -14,7 +13,6 @@ struct WorkoutLogView: View {
     @Query(sort: [SortDescriptor<WorkoutSession>(\.date, order: .reverse)]) private var workoutSessions: [WorkoutSession]
     @Query private var plannedSessions: [PlannedSession]
     @Query private var trainingPlans: [TrainingPlan]
-    @Query(sort: [SortDescriptor<ExerciseDefinition>(\.name)]) private var exerciseDefinitions: [ExerciseDefinition]
     @State private var newSessionToOpen: WorkoutSession? = nil
     @State private var pastSessionID: UUID? = nil
     @State private var newlyCreatedSessionID: UUID? = nil
@@ -102,18 +100,11 @@ struct WorkoutLogView: View {
                     }
                     // Total Weight Lifted per Day Chart Tile
                     if !workoutSessions.isEmpty {
-                        let data = chartData
-                        let dailyVolume = data.dailyVolume
-                        let groupedVolume = data.groupedVolume
-
                         VStack(alignment: .leading, spacing: 8) {
                             // Filters above the chart
                             HStack(spacing: 8) {
                                 Menu {
-                                    Button("All") { selectedCategory = "All" }
-                                    ForEach(availableCategories(), id: \.self) { cat in
-                                        Button(cat) { selectedCategory = cat }
-                                    }
+                                    WorkoutCategoryOptions(selection: $selectedCategory)
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "line.3.horizontal.decrease.circle")
@@ -141,14 +132,11 @@ struct WorkoutLogView: View {
                             Text("Total Weight Lifted per Day")
                                 .font(.headline)
                                 .foregroundStyle(AppTheme.textColor)
-                            Text(workoutVolumeSummary(dailyVolume: dailyVolume))
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.secondaryTextColor)
                             WorkoutVolumeChartSection(
-                                dailyVolume: dailyVolume,
-                                groupedVolume: groupedVolume,
                                 preferredWeightUnit: preferredWeightUnit,
                                 xDomain: last7DaysDomain,
+                                selectedCategory: selectedCategory,
+                                rangeDescription: rangeDescription,
                                 selectedChartDate: $selectedChartDate,
                                 lockedChartDate: $lockedChartDate,
                                 workoutSessions: workoutSessions
@@ -183,56 +171,13 @@ struct WorkoutLogView: View {
                                     clearFilters: clearWorkoutHistoryFilters
                                 )
                             } else {
-                                LazyVStack(spacing: 0) {
-                                    ForEach(historySessions) { session in
-                                        Group {
-                                            if isEditing {
-                                                WorkoutSessionRowContent(
-                                                    session: session,
-                                                    isEditing: true,
-                                                    onDelete: {
-                                                        pendingDeleteSession = session
-                                                        showDeleteConfirm = true
-                                                    }
-                                                )
-                                            } else {
-                                                NavigationLink {
-                                                    WorkoutSessionDetailView(session: session)
-                                                } label: {
-                                                    WorkoutSessionRowContent(
-                                                        session: session,
-                                                        isEditing: false,
-                                                        onDelete: {
-                                                            pendingDeleteSession = session
-                                                            showDeleteConfirm = true
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        .padding(.vertical, 8)
-                                        .contextMenu {
-                                            Button {
-                                                quickViewSession = session
-                                            } label: {
-                                                Label("Quick View", systemImage: "eye")
-                                            }
-
-                                            Button(role: .destructive) {
-                                                pendingDeleteSession = session
-                                                showDeleteConfirm = true
-                                            } label: {
-                                                Label("Delete", systemImage: "trash")
-                                            }
-                                        }
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            Button(role: .destructive) {
-                                                pendingDeleteSession = session
-                                                showDeleteConfirm = true
-                                            } label: {
-                                                Label("Delete", systemImage: "trash")
-                                            }
-                                        }
+                                // Keep the first swipe from faulting in exercise logs during layout.
+                                // Only the first screenful is eager, even with years of history.
+                                let firstPage = historySessions.prefix(12)
+                                VStack(spacing: 0) {
+                                    historyRows(firstPage)
+                                    LazyVStack(spacing: 0) {
+                                        historyRows(historySessions.dropFirst(firstPage.count))
                                     }
                                 }
                             }
@@ -341,6 +286,9 @@ struct WorkoutLogView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
+            .navigationDestination(for: WorkoutSession.self) { session in
+                WorkoutSessionDetailView(session: session)
+            }
             .navigationDestination(item: $newSessionToOpen) { session in
                 WorkoutSessionDetailView(
                     session: session,
@@ -437,6 +385,45 @@ struct WorkoutLogView: View {
 
     // MARK: Helpers
 
+    private func historyRows(_ sessions: ArraySlice<WorkoutSession>) -> some View {
+        ForEach(sessions) { session in
+            let row = WorkoutSessionRowContent(session: session, isEditing: isEditing) {
+                pendingDeleteSession = session
+                showDeleteConfirm = true
+            }
+            Group {
+                if isEditing {
+                    row
+                } else {
+                    NavigationLink(value: session) { row }
+                }
+            }
+            .padding(.vertical, 8)
+            .contextMenu {
+                Button {
+                    quickViewSession = session
+                } label: {
+                    Label("Quick View", systemImage: "eye")
+                }
+
+                Button(role: .destructive) {
+                    pendingDeleteSession = session
+                    showDeleteConfirm = true
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                    pendingDeleteSession = session
+                    showDeleteConfirm = true
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+        }
+    }
+
     private var filteredWorkoutSessions: [WorkoutSession] {
         let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if query.isEmpty && historyRange == .all {
@@ -467,41 +454,6 @@ struct WorkoutLogView: View {
         historyCategory = nil
     }
 
-    private var chartData: (dailyVolume: [(date: Date, value: Double)], groupedVolume: [Date: Double]) {
-        let calendar = Calendar.current
-        let domain = last7DaysDomain
-        let startOfWindow = domain.lowerBound
-        
-        // Optimize: Only process sessions within the window (plus a buffer if needed, but exact is fine for daily sum)
-        // workoutSessions is sorted by date descending
-        let relevantSessions = workoutSessions.prefix { $0.date >= startOfWindow }.filter { WorkoutStatistics.hasActivity($0) }
-        
-        let perSession: [(date: Date, volume: Double)] = relevantSessions.map { session in
-            let total = WorkoutStatistics.volume(for: session, unit: preferredWeightUnit,
-                category: selectedCategory == "All" ? nil : selectedCategory)
-            return (date: session.date, volume: total)
-        }
-        
-        let groupedVolume: [Date: Double] = Dictionary(grouping: perSession, by: { item in
-            calendar.startOfDay(for: item.date)
-        }).mapValues { dayItems in
-            WorkoutStatistics.sumFiniteVolumes(dayItems.map(\.volume))
-        }
-        
-        let dailyVolume: [(date: Date, value: Double)] = groupedVolume.keys.sorted().map { day in
-            (date: day, value: groupedVolume[day] ?? 0)
-        }
-        
-        return (dailyVolume, groupedVolume)
-    }
-
-    private func workoutVolumeSummary(dailyVolume: [(date: Date, value: Double)]) -> String {
-        let total = WorkoutStatistics.sumFiniteVolumes(dailyVolume.map(\.value))
-        guard total > 0 else { return "Log a workout to see your volume trend." }
-        let formatted = total.formatted(.number.precision(.fractionLength(0)).grouping(.automatic))
-        return "You lifted \(formatted) \(preferredWeightUnit) in \(rangeDescription)."
-    }
-
     private var rangeDescription: String {
         switch selectedRange {
         case .days7: return "the last 7 days"
@@ -510,10 +462,19 @@ struct WorkoutLogView: View {
         case .year1: return "the last year"
         }
     }
+}
 
-    private func availableCategories() -> [String] {
+// Catalog changes only affect the menu. Its labels are sorted after deduplication.
+private struct WorkoutCategoryOptions: View {
+    @Query private var exerciseDefinitions: [ExerciseDefinition]
+    @Binding var selection: String
+
+    var body: some View {
         let groups = Set(exerciseDefinitions.map { $0.muscleGroup.trimmingCharacters(in: .whitespacesAndNewlines) })
-        return groups.filter { !$0.isEmpty }.sorted()
+        Button("All") { selection = "All" }
+        ForEach(groups.filter { !$0.isEmpty }.sorted(), id: \.self) { group in
+            Button(group) { selection = group }
+        }
     }
 }
 
@@ -552,22 +513,8 @@ private struct WorkoutSessionRowContent: View {
     let isEditing: Bool
     let onDelete: () -> Void
 
-    private var exerciseCount: Int {
-        let names = (session.exerciseLogs ?? []).compactMap { log -> String? in
-            let snapshot = (log.exerciseName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !snapshot.isEmpty { return snapshot }
-
-            let definition = (log.exerciseDefinition?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return definition.isEmpty ? nil : definition
-        }
-        return Set(names).count
-    }
-
-    private var setCount: Int {
-        session.exerciseLogs?.count ?? 0
-    }
-    
     var body: some View {
+        let (exerciseCount, setCount) = WorkoutStatistics.historyCounts(in: session)
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.title.isEmpty ? "Workout" : session.title)
@@ -687,17 +634,36 @@ private struct WorkoutQuickViewSheet: View {
 
 // MARK: - Extracted subview to lower type-checking complexity
 private struct WorkoutVolumeChartSection: View {
-    let dailyVolume: [(date: Date, value: Double)]
-    let groupedVolume: [Date: Double]
     let preferredWeightUnit: String
     let xDomain: ClosedRange<Date>
+    let selectedCategory: String
+    let rangeDescription: String
     @Binding var selectedChartDate: Date?
     @Binding var lockedChartDate: Date?
     let workoutSessions: [WorkoutSession]
 
+    private var chartData: (dailyVolume: [(date: Date, value: Double)], groupedVolume: [Date: Double]) {
+        let groupedVolume = WorkoutStatistics.dailyVolume(
+            newestFirst: workoutSessions, since: xDomain.lowerBound,
+            unit: preferredWeightUnit, category: selectedCategory == "All" ? nil : selectedCategory
+        )
+        let dailyVolume = groupedVolume.map { (date: $0.key, value: $0.value) }.sorted { $0.date < $1.date }
+        return (dailyVolume, groupedVolume)
+    }
+
+    private func workoutVolumeSummary(dailyVolume: [(date: Date, value: Double)]) -> String {
+        let total = WorkoutStatistics.sumFiniteVolumes(dailyVolume.map(\.value))
+        guard total > 0 else { return "Log a workout to see your volume trend." }
+        let formatted = total.formatted(.number.precision(.fractionLength(0)).grouping(.automatic))
+        return "You lifted \(formatted) \(preferredWeightUnit) in \(rangeDescription)."
+    }
+
     var body: some View {
-        let minV = dailyVolume.map { $0.value }.min() ?? 0
-        let maxV = dailyVolume.map { $0.value }.max() ?? 0
+        let data = chartData
+        let dailyVolume = data.dailyVolume
+        let groupedVolume = data.groupedVolume
+        let minV = dailyVolume.lazy.map { $0.value }.min() ?? 0
+        let maxV = dailyVolume.lazy.map { $0.value }.max() ?? 0
         let spanV = max(1.0, maxV - minV)
         let padV = max(0.1, spanV * 0.15)
         let yLowerV = max(0, minV - padV)
@@ -705,10 +671,15 @@ private struct WorkoutVolumeChartSection: View {
         let yDomain: ClosedRange<Double> = (yLowerV <= yUpperV) ? (yLowerV...yUpperV) : (0...1)
         let calendar = Calendar.current
         let labelUnit = "Total (\(preferredWeightUnit))"
-        let points: [VolumePoint] = dailyVolume.map { .init(date: $0.date, value: $0.value) }
+        let points = dailyVolume.map { DailyActivityPoint(date: $0.date, value: $0.value) }
 
         VStack(alignment: .leading, spacing: 8) {
-            VolumeChart(points: points, labelUnit: labelUnit, xDomain: xDomain, yDomain: yDomain, selectedChartDate: $selectedChartDate, lockedChartDate: $lockedChartDate)
+            Text(workoutVolumeSummary(dailyVolume: dailyVolume))
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondaryTextColor)
+            ActivityTrendChart(points: points, labelUnit: labelUnit, xDomain: xDomain, yDomain: yDomain,
+                               selectedChartDate: $selectedChartDate, lockedChartDate: $lockedChartDate)
+                .frame(height: 180)
 
             // Use locked date to keep summary open until X is clicked
             if let lockedDate = lockedChartDate,
@@ -758,81 +729,6 @@ private struct WorkoutVolumeChartSection: View {
             setCount += logs.count
         }
         return (exerciseCount, setCount)
-    }
-}
-
-// Lightweight model to reduce generic tuple complexity in Chart
-private struct VolumePoint: Identifiable {
-    var id: Date { date }
-    let date: Date
-    let value: Double
-}
-
-// Minimal chart-only view to isolate Chart DSL generics
-private struct VolumeChart: View {
-    let points: [VolumePoint]
-    let labelUnit: String
-    let xDomain: ClosedRange<Date>
-    let yDomain: ClosedRange<Double>
-    @Binding var selectedChartDate: Date?
-    @Binding var lockedChartDate: Date?
-
-    var body: some View {
-        Chart(points) { item in
-            LineMark(
-                x: .value("Date", item.date),
-                y: .value(labelUnit, item.value)
-            )
-            .interpolationMethod(.linear)
-            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-            .foregroundStyle(AppTheme.accentColor)
-
-            PointMark(
-                x: .value("Date", item.date),
-                y: .value(labelUnit, item.value)
-            )
-            .symbol(Circle())
-            .symbolSize(40)
-            .foregroundStyle(AppTheme.accentColor)
-
-            // Use locked date for persistent highlight
-            if let displayDate = lockedChartDate ?? selectedChartDate,
-               Calendar.current.isDate(item.date, inSameDayAs: displayDate) {
-                RuleMark(x: .value("Selected", item.date))
-                    .foregroundStyle(AppTheme.accentColor.opacity(0.3))
-                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 5]))
-
-                PointMark(
-                    x: .value("Date", item.date),
-                    y: .value(labelUnit, item.value)
-                )
-                .symbol(Circle())
-                .symbolSize(100)
-                .foregroundStyle(AppTheme.accentColor)
-            }
-        }
-        .chartYScale(domain: yDomain)
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                AxisGridLine()
-                AxisTick()
-                AxisValueLabel(format: .dateTime.month().day())
-            }
-        }
-        .chartXScale(domain: xDomain)
-        .chartYAxis { AxisMarks(position: .leading) }
-        .chartPlotStyle { plot in plot.background(.clear) }
-        .chartXSelection(value: $selectedChartDate)
-        .onChange(of: selectedChartDate) { _, newDate in
-            // When user taps a new point, lock it
-            if let newDate = newDate {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    lockedChartDate = newDate
-                }
-            }
-        }
-        .frame(height: 180)
-        .foregroundColor(AppTheme.textColor)
     }
 }
 

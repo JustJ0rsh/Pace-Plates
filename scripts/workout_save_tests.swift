@@ -62,7 +62,7 @@ struct WorkoutSaveTests {
         let store = WorkoutSaveRecoveryStore()
         let firstID = UUID(), secondID = UUID()
         var held: HeldDraft? = HeldDraft(draft)
-        weak var weakDraft = held
+        let currentDraft = { [weak held] in held }
         var maySave = false
         var recovered: Draft?
         var first: WorkoutSaveRecovery? = WorkoutSaveRecovery(id: firstID, title: "First", message: "Disk full") { [retained = held!] in
@@ -76,12 +76,12 @@ struct WorkoutSaveTests {
         var alertID: UUID? = firstID
         alertID = nil // Later, swipe-dismissed alert, or a different alert.
         check(alertID == nil && store.pending.count == 1, "postponing does not remove pending recovery")
-        check(weakDraft != nil, "store keeps full draft alive after editor and alert go away")
+        check(currentDraft() != nil, "store keeps full draft alive after editor and alert go away")
         store.enqueue(WorkoutSaveRecovery(id: secondID, title: "Second", message: "Validation failed") { false })
         check(store.pending.count == 2, "multiple failed drafts coexist")
         check(!store.retry(id: firstID), "retry failure reported")
         check(store.pending.count == 2, "retry failure removes nothing")
-        check(weakDraft?.value == draft, "all fields retained after retry failure")
+        check(currentDraft()?.value == draft, "all fields retained after retry failure")
         // Retrying may synchronously publish another failure for the same draft.
         store.enqueue(WorkoutSaveRecovery(id: secondID, title: "Second", message: "Still invalid") {
             store.enqueue(WorkoutSaveRecovery(id: secondID, title: "Second", message: "Still invalid") { false })
@@ -93,7 +93,7 @@ struct WorkoutSaveTests {
         maySave = true
         check(store.retry(id: firstID), "successful retry reported")
         check(recovered == draft, "successful retry persists full original draft")
-        check(weakDraft == nil, "successful recovery releases retained editor draft")
+        check(currentDraft() == nil, "successful recovery releases retained editor draft")
         check(store.pending.count == 1 && store.pending.first?.id == secondID, "success removes only saved draft")
         check(store.recovery(id: firstID) == nil, "saved recovery no longer pending")
         check(store.recovery(id: secondID)?.message == "Still invalid", "other draft remains available later")

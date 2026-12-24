@@ -3,7 +3,6 @@ import SwiftData
 
 struct WorkoutImportView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
     
     let sharedSession: SharedWorkoutSession
     
@@ -120,224 +119,118 @@ struct WorkoutImportView: View {
         isSaving = true
         
         Task { @MainActor in
+            defer { isSaving = false }
             do {
-                // CRITICAL: Use the shared persistence controller's context
-                let persistentContext = PersistenceController.shared.container.mainContext
-                
-                // Verify we have the correct database by checking built-in templates
-                let builtInCheck = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
-                    predicate: #Predicate { $0.isBuiltIn == true }
-                ))
-                print("🔍 Database verification: Found \(builtInCheck.count) built-in templates")
-                
-                if builtInCheck.isEmpty {
-                    print("⚠️  WARNING: Database appears empty. This context might not be connected properly.")
-                }
-                
-                // Keep the original name but add (Imported) suffix (only once)
-                let baseTitle = sharedSession.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let importedTitle = baseTitle.hasSuffix("(Imported)") ? baseTitle : "\(baseTitle) (Imported)"
-                let sourceSessionID: UUID? = sharedSession.id
-
-                // Prevent duplicates on re-import (by stable shared session id)
-                do {
-                    let bySource = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
-                        predicate: #Predicate { t in
-                            t.isBuiltIn == false &&
-                            t.experienceLevel == "Imported" &&
-                            t.importSourceSessionID == sourceSessionID
-                        }
-                    ))
-                    if let existing = bySource.first {
-                        print("✅ Import skipped (already imported): '\(existing.title)'")
-                        Haptics.notify(.success)
-                        isSaving = false
-                        dismiss()
-                        return
-                    }
-                }
-
-                // Backward-compatibility: prevent duplicates for older imports that didn't store source ids
-                // by comparing against an import-derived content key.
-                let candidates = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
-                    predicate: #Predicate { t in
-                        t.isBuiltIn == false &&
-                        t.experienceLevel == "Imported" &&
-                        (t.title == importedTitle || t.importSourceSessionID == nil)
-                    }
-                ))
-                let unidentified = candidates.filter { template in
-                    guard template.importSourceSessionID == nil else { return false }
-                    if template.title == importedTitle { return true }
-                    let prefix = importedTitle + " "
-                    guard template.title.hasPrefix(prefix),
-                          let number = Int(template.title.dropFirst(prefix.count)), number >= 2 else { return false }
-                    return template.title == prefix + String(number)
-                }
-                if !unidentified.isEmpty {
-                    let importKey = makeImportedTemplateKey(from: sharedSession)
-                    // Old notes rounded secondary loads and distances. Never discard more precise incoming data.
-                    let legacyKey = sharedSession.exercises.allSatisfy(\.fitsLegacyPrecision)
-                        ? makeImportedTemplateKey(from: sharedSession, legacy: true) : nil
-                    if unidentified.contains(where: {
-                        let key = makeImportedTemplateKey(from: $0)
-                        return key == importKey || key == legacyKey
-                    }) {
-                        print("✅ Import skipped (duplicate content): '\(importedTitle)'")
-                        Haptics.notify(.success)
-                        isSaving = false
-                        dismiss()
-                        return
-                    }
-                }
-
-                // If the title is already taken by a different import, create a unique title.
-                let uniqueTitle: String = {
-                    guard candidates.contains(where: { $0.title == importedTitle }) else { return importedTitle }
-                    var i = 2
-                    while true {
-                        let candidate = "\(importedTitle) \(i)"
-                        let existing = (try? persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
-                            predicate: #Predicate { $0.title == candidate }
-                        ))) ?? []
-                        if existing.isEmpty { return candidate }
-                        i += 1
-                    }
-                }()
-                
-                print("📝 Creating imported template: '\(uniqueTitle)'")
-                print("   Source has \(sharedSession.exercises.count) exercises:")
-                for (idx, ex) in sharedSession.exercises.enumerated() {
-                    print("   [\(idx)] \(ex.name) - order: \(ex.order), sets: \(ex.sets.count)")
-                }
-                
-                // Create a new WorkoutTemplate with explicit UUID and properties
-                let templateID = UUID()
-                let newTemplate = WorkoutTemplate(
-                    id: templateID,
-                    title: uniqueTitle,
-                    notes: sharedSession.notes,
-                    isBuiltIn: false, // CRITICAL: Must be false for imported templates
-                    experienceLevel: "Imported",
-                    goal: "Imported"
-                )
-                newTemplate.importSourceSessionID = sharedSession.id
-                
-                // Insert template first
-                persistentContext.insert(newTemplate)
-                
-                // Add exercises to the template
-                var exerciseCount = 0
-                for sharedExercise in sharedSession.exercises {
-                    // Skip if already processed (prevent duplicates)
-                    if exerciseCount > 0 && sharedSession.exercises.filter({ $0.name == sharedExercise.name }).count > 1 {
-                        // Check if we already added this exercise
-                        let alreadyAdded = (0..<exerciseCount).contains { idx in
-                            sharedSession.exercises[idx].name == sharedExercise.name && 
-                            sharedSession.exercises[idx].order == sharedExercise.order
-                        }
-                        if alreadyAdded {
-                            print("⚠️  Skipping duplicate exercise: \(sharedExercise.name)")
-                            continue
-                        }
-                    }
-                    
-                    // Find or create ExerciseDefinition
-                    _ = try findOrCreateExerciseDefinition(name: sharedExercise.name, type: sharedExercise.type, muscleGroup: sharedExercise.muscleGroup, context: persistentContext)
-                    
-                    let fields = sharedExercise.templateFields()
-                    let templateExercise = TemplateExercise(
-                        name: sharedExercise.name,
-                        order: sharedExercise.order,
-                        sets: sharedExercise.sets.count,
-                        reps: fields.reps,
-                        suggestedWeight: sharedExercise.sets.first?.weight,
-                        weightUnit: sharedExercise.sets.first?.weightUnit ?? "lbs",
-                        notes: fields.notes
-                    )
-                    templateExercise.template = newTemplate
-                    
-                    persistentContext.insert(templateExercise)
-                    exerciseCount += 1
-                    print("   Added exercise \(exerciseCount): \(sharedExercise.name) (\(sharedExercise.sets.count) sets)")
-                }
-
-                newTemplate.exerciseCount = exerciseCount
-                
-                // Explicitly save to catch any errors immediately
-                print("💾 Saving template to database...")
-                do {
-                    try persistentContext.save()
-                    print("✅ Save completed successfully")
-                } catch {
-                    print("❌ Save failed with error: \(error)")
-                    print("   Error details: \(error.localizedDescription)")
-                    throw error
-                }
-                
-                // Give CloudKit a moment to process
-                try await Task.sleep(nanoseconds: 300_000_000) // 0.3 seconds
-                
-                // Verify with ID-based fetch (more reliable than title)
-                print("🔍 Verifying template with ID: \(templateID)")
-                let verifyDescriptor = FetchDescriptor<WorkoutTemplate>(
-                    predicate: #Predicate<WorkoutTemplate> { template in
-                        template.id == templateID
-                    }
-                )
-                let verified = try persistentContext.fetch(verifyDescriptor)
-                print("   Found \(verified.count) templates with matching ID")
-                
-                // Also check by title as a fallback
-                let allTemplates = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>())
-                print("   Total templates in DB: \(allTemplates.count)")
-                let byTitle = allTemplates.filter { $0.title == uniqueTitle }
-                print("   Templates with title '\(uniqueTitle)': \(byTitle.count)")
-                
-                if let found = verified.first {
-                    print("✅ Verified template in database:")
-                    print("   - ID: \(found.id)")
-                    print("   - Title: \(found.title)")
-                    print("   - Experience Level: \(found.experienceLevel ?? "nil")")
-                    print("   - Goal: \(found.goal ?? "nil")")
-                    print("   - Is Built-in: \(found.isBuiltIn)")
-                    print("   - Exercises: \(found.exercises?.count ?? 0)")
-                    
-                    // Success feedback
-                    Haptics.notify(.success)
-                    isSaving = false
-                    dismiss()
-                } else if let foundByTitle = byTitle.first {
-                    print("⚠️  Found template by title but not by ID")
-                    print("   - Actual ID: \(foundByTitle.id)")
-                    print("   - Expected ID: \(templateID)")
-                    print("   - This suggests the template was modified after save")
-                    
-                    // Still count as success since it exists
-                    Haptics.notify(.success)
-                    isSaving = false
-                    dismiss()
-                } else {
-                    print("❌ Template not found by ID or title")
-                    print("   Checking if ANY non-built-in templates exist...")
-                    let imported = allTemplates.filter { !$0.isBuiltIn }
-                    print("   Non-built-in templates: \(imported.count)")
-                    for t in imported.prefix(5) {
-                        print("      - \(t.title) (id: \(t.id))")
-                    }
-                    
-                    throw NSError(domain: "WorkoutImport", code: -1, 
-                                userInfo: [NSLocalizedDescriptionKey: "Template failed to persist. This may be a CloudKit sync issue. Try disabling iCloud sync in Settings > Apple ID > iCloud > Pace & Plates and try again."])
-                }
+                try WorkoutTemplateImport.save(sharedSession, in: PersistenceController.shared.container)
+                Haptics.notify(.success)
+                dismiss()
             } catch {
-                print("❌ Failed to save template: \(error)")
-                isSaving = false
                 saveError = "Failed to save template: \(error.localizedDescription)"
             }
         }
     }
+}
 
-    private func makeImportedTemplateKey(from session: SharedWorkoutSession, legacy: Bool = false) -> String {
+@MainActor
+enum WorkoutTemplateImport {
+    private struct ExerciseKey: Hashable {
+        let name: String
+        let order: Int
+    }
+
+    static func save(_ session: SharedWorkoutSession, in container: ModelContainer,
+                     commit: (ModelContext) throws -> Void = { try $0.save() }) throws {
+        // Never autosave partial imports or roll back unrelated edits on the main context.
+        let persistentContext = ModelContext(container)
+        persistentContext.autosaveEnabled = false
+        var sharedSession = session
+        var seen = Set<ExerciseKey>()
+        sharedSession.exercises = session.exercises.filter {
+            seen.insert(ExerciseKey(name: $0.name, order: $0.order)).inserted
+        }
+        // Keep the original name but add (Imported) suffix (only once)
+        let baseTitle = sharedSession.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let importedTitle = baseTitle.hasSuffix("(Imported)") ? baseTitle : "\(baseTitle) (Imported)"
+        let sourceSessionID: UUID? = sharedSession.id
+
+        // Prevent duplicates on re-import (by stable shared session id)
+        do {
+            let bySource = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
+                predicate: #Predicate { t in
+                    t.isBuiltIn == false &&
+                    t.experienceLevel == "Imported" &&
+                    t.importSourceSessionID == sourceSessionID
+                }
+            ))
+            if !bySource.isEmpty { return }
+        }
+
+        // Backward-compatibility: prevent duplicates for older imports that didn't store source ids
+        // by comparing against an import-derived content key.
+        let candidates = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
+            predicate: #Predicate { t in
+                t.isBuiltIn == false &&
+                t.experienceLevel == "Imported" &&
+                (t.title == importedTitle || t.importSourceSessionID == nil)
+            }
+        ))
+        let unidentified = candidates.filter { template in
+            guard template.importSourceSessionID == nil else { return false }
+            if template.title == importedTitle { return true }
+            let prefix = importedTitle + " "
+            guard template.title.hasPrefix(prefix),
+                  let number = Int(template.title.dropFirst(prefix.count)), number >= 2 else { return false }
+            return template.title == prefix + String(number)
+        }
+        if !unidentified.isEmpty {
+            let importKey = makeImportedTemplateKey(from: sharedSession)
+            // Old notes rounded secondary loads and distances. Never discard more precise incoming data.
+            let legacyKey = sharedSession.exercises.allSatisfy(\.fitsLegacyPrecision)
+                ? makeImportedTemplateKey(from: sharedSession, legacy: true) : nil
+            if unidentified.contains(where: {
+                let key = makeImportedTemplateKey(from: $0)
+                return key == importKey || key == legacyKey
+            }) {
+                return
+            }
+        }
+
+        // If the title is already taken by a different import, create a unique title.
+        let uniqueTitle: String = try {
+            guard candidates.contains(where: { $0.title == importedTitle }) else { return importedTitle }
+            var i = 2
+            while true {
+                let candidate = "\(importedTitle) \(i)"
+                let existing = try persistentContext.fetch(FetchDescriptor<WorkoutTemplate>(
+                    predicate: #Predicate { $0.title == candidate }
+                ))
+                if existing.isEmpty { return candidate }
+                i += 1
+            }
+        }()
+
+
+        let template = WorkoutTemplate(id: UUID(), title: uniqueTitle, notes: sharedSession.notes,
+                                       isBuiltIn: false, experienceLevel: "Imported", goal: "Imported")
+        template.importSourceSessionID = sharedSession.id
+        persistentContext.insert(template)
+        for exercise in sharedSession.exercises {
+            _ = try ExerciseCatalogResolver.findOrCreateThrowing(
+                name: exercise.name, muscleGroup: exercise.muscleGroup ?? "Other",
+                isUserDefined: true, in: persistentContext, policy: .firstFetched
+            )
+            let fields = exercise.templateFields()
+            let row = TemplateExercise(name: exercise.name, order: exercise.order, sets: exercise.sets.count,
+                reps: fields.reps, suggestedWeight: exercise.sets.first?.weight,
+                weightUnit: exercise.sets.first?.weightUnit ?? "lbs", notes: fields.notes)
+            row.template = template
+            persistentContext.insert(row)
+        }
+        template.exerciseCount = sharedSession.exercises.count
+        try commit(persistentContext)
+    }
+
+    private static func makeImportedTemplateKey(from session: SharedWorkoutSession, legacy: Bool = false) -> String {
         func normalize(_ s: String) -> String {
             var t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             t = t.replacingOccurrences(of: "\u{2019}", with: "'")
@@ -368,7 +261,7 @@ struct WorkoutImportView: View {
         return parts.sorted().joined(separator: "||")
     }
 
-    private func makeImportedTemplateKey(from template: WorkoutTemplate) -> String {
+    private static func makeImportedTemplateKey(from template: WorkoutTemplate) -> String {
         func normalize(_ s: String) -> String {
             var t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             t = t.replacingOccurrences(of: "\u{2019}", with: "'")
@@ -393,18 +286,6 @@ struct WorkoutImportView: View {
             ].joined(separator: "|"))
         }
         return parts.sorted().joined(separator: "||")
-    }
-    
-    private func findOrCreateExerciseDefinition(name: String, type: String, muscleGroup: String?, context: ModelContext) throws -> ExerciseDefinition {
-        // Shared normalized find-or-create (case/spacing/punctuation-insensitive). `.firstFetched`
-        // keeps the importer's historical first-match choice and verbatim name/"Other" defaults.
-        try ExerciseCatalogResolver.findOrCreateThrowing(
-            name: name,
-            muscleGroup: muscleGroup ?? "Other",
-            isUserDefined: true,
-            in: context,
-            policy: .firstFetched
-        )
     }
 }
 

@@ -34,11 +34,36 @@ enum DebugDataGenerator {
                 context.insert(log)
             }
             _ = PersistenceSave.commit(context, action: "seed exercise picker history")
+        case "coach_progress":
+            let plan = TrainingPlan(title: "Rest day", goal: "Practice", source: "coach_import", status: "active", startDate: Date())
+            plan.currentRevisionID = UUID()
+            context.insert(plan)
+            let execution = CoachSessionExecution()
+            execution.statusRaw = "completed"
+            execution.startedAt = Date()
+            var snapshot = CoachExecutionSnapshot()
+            snapshot.setResults = [.init(id: "press/one", exerciseID: "press", setID: "one", performedExerciseID: "press",
+                performedExerciseName: "Press", reps: 8, load: 30, loadUnit: "kg", durationSeconds: 45, state: .completed)]
+            execution.snapshotData = try? JSONEncoder().encode(snapshot)
+            context.insert(execution)
+            _ = PersistenceSave.commit(context, action: "seed Coach chart and rest day")
         case "stair_history":
             for (type, miles) in [("stairStepper", 2.0), ("stairClimbing", 1.0), ("running", 3.0)] {
                 context.insert(RunningSession(distance: miles, distanceUnit: "mi", duration: 1200, activityType: type))
             }
             _ = PersistenceSave.commit(context, action: "seed stair climbing history")
+        case "home_planned_template":
+            let plan = TrainingPlan(title: "Active plan", goal: "Practice", source: "ai", startDate: Date())
+            context.insert(plan)
+            let template = WorkoutTemplate(title: "Acrobatics", exerciseCount: 1)
+            context.insert(WorkoutTemplate(title: "Other workout"))
+            context.insert(template)
+            let exercise = TemplateExercise(name: "Back Flip Hold", order: 0, sets: 2, reps: 3)
+            exercise.template = template
+            context.insert(exercise)
+            context.insert(PlannedSession(plan: plan, title: "Today’s practice", activityType: "strength",
+                scheduledDate: Date(), weekIndex: 0, dayIndex: 0, workoutTemplateID: template.id))
+            _ = PersistenceSave.commit(context, action: "seed Home template verification")
         case "coach_missing_local_details":
             let plan = TrainingPlan(title: "Restored Coach plan", goal: "Synthetic recovery check",
                 source: "coach_import", status: "paused", startDate: Date())
