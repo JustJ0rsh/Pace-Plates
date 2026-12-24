@@ -111,8 +111,14 @@ enum ReminderService {
         }
         weeklyQueue.async {
             requestAuthorization { granted in
-                guard granted else { return }
-                weeklyQueue.async { addWeeklyRequestFromPreferences() }
+                weeklyQueue.async {
+                    if granted {
+                        addWeeklyRequestFromPreferences()
+                    } else {
+                        UserDefaults.standard.set(false, forKey: "enableWeeklyWeightReminder")
+                        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [weightReminderID])
+                    }
+                }
             }
         }
     }

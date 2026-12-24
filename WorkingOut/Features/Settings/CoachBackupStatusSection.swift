@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// Says plainly that Coach data is on this iPhone only and when it was last
+/// Says plainly that Coach data is on this device only and when it was last
 /// exported. Shown on the Backup & Data page.
 struct CoachBackupStatusSection: View {
     @Environment(\.modelContext) private var modelContext
@@ -12,7 +12,7 @@ struct CoachBackupStatusSection: View {
 
     var body: some View {
         Section {
-            Label("Stored on this iPhone only", systemImage: "iphone")
+            Label("Stored on this device only", systemImage: "internaldrive")
                 .font(.headline)
             Text(CoachBackupReminder.onDeviceOnlyNotice)
                 .font(.callout).foregroundStyle(.secondary)

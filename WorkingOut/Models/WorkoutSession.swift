@@ -48,4 +48,36 @@ final class WorkoutSession {
         self.shouldSaveAsTemplate = shouldSaveAsTemplate
         self.sourceTemplateID = sourceTemplateID
     }
-} 
+}
+
+extension WorkoutSession {
+    struct ExerciseGroup: Identifiable {
+        struct ID: Hashable {
+            let order: Int
+            let name: String
+        }
+
+        let id: ID
+        let logs: [ExerciseLog]
+    }
+
+    /// A template can prescribe the same exercise at several distinct positions.
+    func exerciseGroups(newestFirst: Bool = false) -> [ExerciseGroup] {
+        let groups = Dictionary(grouping: exerciseLogs ?? []) {
+            ExerciseGroup.ID(order: $0.exerciseOrder, name: $0.exerciseName ?? "Exercise")
+        }
+        return groups.map { id, logs in
+            ExerciseGroup(id: id, logs: logs.sorted {
+                if $0.setNumber != $1.setNumber { return $0.setNumber < $1.setNumber }
+                return $0.id.uuidString < $1.id.uuidString
+            })
+        }.sorted {
+            if $0.id.order == $1.id.order { return $0.id.name < $1.id.name }
+            return newestFirst ? $0.id.order > $1.id.order : $0.id.order < $1.id.order
+        }
+    }
+
+    var displayedExerciseGroups: [ExerciseGroup] {
+        exerciseGroups(newestFirst: sourceTemplateID == nil && plannedSessionID == nil && coachExecutionID == nil)
+    }
+}

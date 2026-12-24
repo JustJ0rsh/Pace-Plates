@@ -189,29 +189,14 @@ struct WorkoutExercisesTile: View {
                 .accessibilityIdentifier("workout.addExercise")
             }
 
-            // Group logs by exercise name
-            let logs = session.exerciseLogs ?? []
-            let groups = Dictionary(grouping: logs) { $0.exerciseName ?? "Exercise" }
-            
-            // Sort by exerciseOrder (most recently added first), then by name
-            let sortedNames = groups.keys.sorted { name1, name2 in
-                let order1 = groups[name1]?.map { $0.exerciseOrder }.min() ?? Int.min
-                let order2 = groups[name2]?.map { $0.exerciseOrder }.min() ?? Int.min
-                
-                if order1 != order2 {
-                    return order1 > order2
-                } else {
-                    return name1 < name2
-                }
-            }
-
             if (session.exerciseLogs?.isEmpty ?? true) {
                 Text("No exercises yet. Tap Add Exercise to begin.")
                     .foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 14) {
-                    ForEach(sortedNames, id: \.self) { name in
-                        let logs = (groups[name] ?? []).sorted { $0.setNumber < $1.setNumber }
+                    ForEach(session.displayedExerciseGroups) { group in
+                        let name = group.id.name
+                        let logs = group.logs
                         VStack(alignment: .leading, spacing: 10) {
                             // Header row: Exercise title + Add Set
                             HStack(alignment: .center, spacing: 8) {
@@ -225,7 +210,7 @@ struct WorkoutExercisesTile: View {
                                     .font(.headline)
                                 Spacer()
                                 Button {
-                                    if let base = logs.last ?? groups[name]?.first {
+                                    if let base = logs.last {
                                         let next = ExerciseLog(
                                             reps: base.reps,
                                             weight: base.weight,

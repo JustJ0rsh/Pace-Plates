@@ -1468,8 +1468,22 @@ final class WorkingOutUITests: XCTestCase {
 
     private func openLegacyCoach(in app: XCUIApplication) {
         let ask = app.buttons["coach.ask"]
-        waitForElement(ask)
-        ask.tap()
+        if ask.waitForExistence(timeout: 3), ask.isHittable {
+            ask.tap()
+            return
+        }
+
+        // At accessibility sizes iPad can move the action into the toolbar menu.
+        let more = app.navigationBars.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'More'")
+        ).firstMatch
+        waitForElement(more)
+        more.tap()
+        let menuItem = app.buttons.matching(
+            NSPredicate(format: "identifier == 'coach.ask' OR label == 'Ask Coach'")
+        ).firstMatch
+        waitForElement(menuItem)
+        menuItem.tap()
     }
 
     private func openAIAsk(in app: XCUIApplication) {
@@ -1481,6 +1495,7 @@ final class WorkingOutUITests: XCTestCase {
 
         let askAI = app.buttons["Ask AI"]
         waitForElement(askAI)
+        if !askAI.isHittable { app.swipeUp() }
         askAI.tap()
 
         XCTAssertTrue(app.navigationBars["AI Assistant"].waitForExistence(timeout: 5))

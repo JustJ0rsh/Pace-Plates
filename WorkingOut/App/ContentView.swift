@@ -205,7 +205,6 @@ struct ContentView: View {
         .toolbarBackground(AppTheme.backgroundColor, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .tabBar)
-        .modelContainer(persistenceController.container)
         .id(persistenceController.storageGeneration)
         .onReceive(NotificationCenter.default.publisher(for: WorkoutSaveRecovery.notification)) { notification in
             if let recovery = notification.object as? WorkoutSaveRecovery {
@@ -377,7 +376,7 @@ struct ContentView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { importedCoachProgram = nil } } }
             }
         }
-
+        .modelContainer(persistenceController.container)
     }
 }
 

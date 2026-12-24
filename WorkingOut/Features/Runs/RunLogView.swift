@@ -8,6 +8,7 @@ import Combine
 import CoreData
 
 struct RunLogView: View {
+    @Query(CardioCalories.latestWeight) private var latestWeight: [WeightEntry]
     private static let pendingForcedEnrichmentDefaultsKey =
         "healthKit.pendingForcedRunEnrichmentUUIDs"
 
@@ -380,6 +381,7 @@ struct RunLogView: View {
                                             if isEditing {
                                                 RunSessionRowContent(
                                                     session: session,
+                                                    calories: CardioCalories.total(for: session, weight: latestWeight.first),
                                                     preferredDistanceUnit: preferredDistanceUnit,
                                                     locationName: locationCache[session.persistentModelID],
                                                     isEditing: true,
@@ -394,6 +396,7 @@ struct RunLogView: View {
                                                 } label: {
                                                     RunSessionRowContent(
                                                         session: session,
+                                                        calories: CardioCalories.total(for: session, weight: latestWeight.first),
                                                         preferredDistanceUnit: preferredDistanceUnit,
                                                         locationName: locationCache[session.persistentModelID],
                                                         isEditing: false,
@@ -673,6 +676,7 @@ struct RunLogView: View {
             .sheet(item: $quickViewSession) { session in
                 RunQuickViewSheet(
                     session: session,
+                    calories: CardioCalories.total(for: session, weight: latestWeight.first),
                     preferredDistanceUnit: preferredDistanceUnit,
                     locationName: locationCache[session.persistentModelID]
                 )
@@ -936,70 +940,6 @@ struct RunLogView: View {
                 stepsToday = nil
             }
         }
-    }
-
-    private func latestWeightKg() -> Double? {
-        // Fetch latest weight entry from SwiftData; convert to kg
-        var fd = FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        fd.fetchLimit = 1
-        if let entry = try? modelContext.fetch(fd).first {
-            if entry.weightUnit == "kg" { return entry.weight }
-            return entry.weight / 2.20462
-        }
-        return nil
-    }
-
-    private func estimatedCalories(for session: RunningSession) -> Double {
-        // Estimate calories using MET based on modality & speed with simple heuristics.
-        let hours = max(session.duration / 3600.0, 0.0001)
-        let miles = (session.distanceUnit == "mi") ? session.distance : session.distance / 1.60934
-        let mph = miles / hours
-        let met: Double = {
-            switch session.activityType {
-            case "cycling":
-                switch mph {
-                case ..<10: return 4.0
-                case 10..<12: return 6.0
-                case 12..<14: return 8.0
-                case 14..<16: return 10.0
-                case 16..<19: return 12.0
-                default: return 16.0
-                }
-            case "rowing":
-                switch mph { // mph proxy for intensity; rowing usually slower speeds
-                case ..<3: return 4.0
-                case 3..<4.5: return 7.0
-                default: return 10.0
-                }
-            case "elliptical":
-                return 5.5 // moderate effort constant when distance may be 0
-            case "stairStepper", "stairClimbing":
-                return 8.0 // vigorous effort constant when distance may be 0
-            default: // running/walking/hiking
-                switch mph {
-                case ..<2.5: return 2.5
-                case 2.5..<3.0: return 3.3
-                case 3.0..<3.5: return 3.8
-                case 3.5..<4.0: return 4.3
-                case 4.0..<5.0: return 5.0
-                case 5.0..<5.5: return 8.3
-                case 5.5..<6.0: return 9.0
-                case 6.0..<7.0: return 9.8
-                case 7.0..<8.0: return 11.0
-                case 8.0..<9.0: return 11.8
-                case 9.0..<10.0: return 12.8
-                default: return 14.5
-                }
-            }
-        }()
-        let kg = latestWeightKg() ?? 70.0
-        let minutes = session.duration / 60.0
-        return max(met * 3.5 * kg / 200.0 * minutes, 0)
-    }
-    
-    private func caloriesFor(_ session: RunningSession) -> Double {
-        if let c = session.calories, c > 0 { return c }
-        return estimatedCalories(for: session)
     }
 
     // MARK: - HealthKit import
@@ -1932,6 +1872,7 @@ private struct RunEnrichmentNeeds {
 // MARK: - Optimized Run Session Row Content
 private struct RunSessionRowContent: View {
     let session: RunningSession
+    let calories: Double
     let preferredDistanceUnit: String
     let locationName: String?
     let isEditing: Bool
@@ -1947,7 +1888,7 @@ private struct RunSessionRowContent: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.date.formatted(date: .abbreviated, time: .shortened))
                     .font(.headline)
-                Text("\(String(format: "%.1f", displayDistance)) \(preferredDistanceUnit) • \(String(format: "%.0f", estimatedCalories)) kcal")
+                Text("\(String(format: "%.1f", displayDistance)) \(preferredDistanceUnit) • \(String(format: "%.0f", calories)) kcal")
                     .font(.subheadline)
                 HStack(spacing: 4) {
                     Text(formattedDuration)
@@ -1995,51 +1936,6 @@ private struct RunSessionRowContent: View {
         UnitConverter.distance(session.distance, from: session.distanceUnit, to: preferredDistanceUnit)
     }
     
-    private var estimatedCalories: Double {
-        if let c = session.calories, c > 0 { return c }
-        let hours = max(session.duration / 3600.0, 0.0001)
-        let miles = (session.distanceUnit == "mi") ? session.distance : session.distance / 1.60934
-        let mph = miles / hours
-        let met: Double = {
-            switch session.activityType {
-            case "cycling":
-                switch mph {
-                case ..<10: return 4.0
-                case 10..<12: return 6.0
-                case 12..<14: return 8.0
-                case 14..<16: return 10.0
-                case 16..<19: return 12.0
-                default: return 16.0
-                }
-            case "rowing":
-                switch mph {
-                case ..<3: return 4.0
-                case 3..<4.5: return 7.0
-                default: return 10.0
-                }
-            case "elliptical": return 5.5
-            case "stairStepper", "stairClimbing": return 8.0
-            default:
-                switch mph {
-                case ..<2.5: return 2.5
-                case 2.5..<3.0: return 3.3
-                case 3.0..<3.5: return 3.8
-                case 3.5..<4.0: return 4.3
-                case 4.0..<5.0: return 5.0
-                case 5.0..<5.5: return 8.3
-                case 5.5..<6.0: return 9.0
-                case 6.0..<7.0: return 9.8
-                case 7.0..<8.0: return 11.0
-                case 8.0..<9.0: return 11.8
-                case 9.0..<10.0: return 12.8
-                default: return 14.5
-                }
-            }
-        }()
-        let minutes = session.duration / 60.0
-        return max(met * 3.5 * 70.0 / 200.0 * minutes, 0)
-    }
-    
     private func activityIcon(for type: String) -> String {
         switch type {
         case "walking": return "figure.walk"
@@ -2055,60 +1951,12 @@ private struct RunSessionRowContent: View {
 
 private struct RunQuickViewSheet: View {
     let session: RunningSession
+    let calories: Double
     let preferredDistanceUnit: String
     let locationName: String?
 
     private var displayDistance: Double {
         UnitConverter.distance(session.distance, from: session.distanceUnit, to: preferredDistanceUnit)
-    }
-
-    private var estimatedCalories: Double {
-        if let calories = session.calories, calories > 0 {
-            return calories
-        }
-
-        let hours = max(session.duration / 3600.0, 0.0001)
-        let miles = (session.distanceUnit == "mi") ? session.distance : session.distance / 1.60934
-        let mph = miles / hours
-        let met: Double = {
-            switch session.activityType {
-            case "cycling":
-                switch mph {
-                case ..<10: return 4.0
-                case 10..<12: return 6.0
-                case 12..<14: return 8.0
-                case 14..<16: return 10.0
-                case 16..<19: return 12.0
-                default: return 16.0
-                }
-            case "rowing":
-                switch mph {
-                case ..<3: return 4.0
-                case 3..<4.5: return 7.0
-                default: return 10.0
-                }
-            case "elliptical": return 5.5
-            case "stairStepper", "stairClimbing": return 8.0
-            default:
-                switch mph {
-                case ..<2.5: return 2.5
-                case 2.5..<3.0: return 3.3
-                case 3.0..<3.5: return 3.8
-                case 3.5..<4.0: return 4.3
-                case 4.0..<5.0: return 5.0
-                case 5.0..<5.5: return 8.3
-                case 5.5..<6.0: return 9.0
-                case 6.0..<7.0: return 9.8
-                case 7.0..<8.0: return 11.0
-                case 8.0..<9.0: return 11.8
-                case 9.0..<10.0: return 12.8
-                default: return 14.5
-                }
-            }
-        }()
-
-        let minutes = session.duration / 60.0
-        return max(met * 3.5 * 70.0 / 200.0 * minutes, 0)
     }
 
     private var formattedDuration: String {
@@ -2154,7 +2002,7 @@ private struct RunQuickViewSheet: View {
 
                 HStack(spacing: 12) {
                     quickMetric(title: "Pace", value: formattedPace)
-                    quickMetric(title: "Calories", value: "\(Int(estimatedCalories.rounded())) kcal")
+                    quickMetric(title: "Calories", value: "\(String(format: "%.0f", calories)) kcal")
                 }
 
                 if let locationName, !locationName.isEmpty {
@@ -2254,11 +2102,12 @@ struct ElevationCalculator {
 }
 
 struct RunSessionDetailView: View {
+    @Query(CardioCalories.latestWeight) private var latestWeight: [WeightEntry]
     @Environment(\.modelContext) private var modelContext
     let session: RunningSession
     @State private var selectedTab: Int = 0
 
-    private var hasActual: Bool { (session.calories ?? 0) > 0 }
+    private var calories: Double { CardioCalories.total(for: session, weight: latestWeight.first) }
     private let routeDecodePrefix = "⏱️ Run detail"
 
     // Build map region around the route
@@ -2268,7 +2117,7 @@ struct RunSessionDetailView: View {
     private struct Segment: Identifiable {
         let id = UUID()
         let points: [CLLocationCoordinate2D]
-        let color: Color
+        let pace: RoutePaceClass
     }
     
     @State private var decodedCoordinates: [RunCoordinate] = []
@@ -2289,12 +2138,17 @@ struct RunSessionDetailView: View {
         _isPreparingRoute = State(initialValue: !session.locations.isEmpty)
     }
 
+    @AppStorage("measurementSystem") private var measurementSystem = "imperial"
+    private var speedScale: RouteSpeedScale {
+        RouteSpeedScale(activity: session.activityType, metric: measurementSystem == "metric")
+    }
+
     private static func color(for pace: RoutePaceClass) -> Color {
         switch pace {
         case .unknown: return .gray
-        case .walk: return .blue
-        case .jog: return .orange
-        case .run: return .red
+        case .low: return .blue
+        case .medium: return .orange
+        case .high: return .red
         }
     }
 
@@ -2352,11 +2206,11 @@ struct RunSessionDetailView: View {
                         Text("Details")
                             .font(.headline)
                         Text("Date: \(session.date.formatted())")
-                        if hasActual {
-                            Text("Calories: \(String(format: "%.0f", session.calories ?? 0)) kcal")
+                        if CardioCalories.hasRecordedValue(session) {
+                            Text("Calories: \(String(format: "%.0f", calories)) kcal")
                         } else {
-                            Text("Calories (est.): \(String(format: "%.0f", estimatedCalories()) ) kcal")
-                            Text("Estimated calories are based on speed and your latest weight. Actual burn varies.")
+                            Text("Calories (est.): \(String(format: "%.0f", calories)) kcal")
+                            Text("Estimates use activity, duration and your latest weight, or 70 kg if unavailable. Actual burn varies.")
                                 .font(.footnote)
                                 .foregroundStyle(AppTheme.secondaryTextColor)
                         }
@@ -2382,7 +2236,7 @@ struct RunSessionDetailView: View {
                                 Map(position: $camera) {
                                     ForEach(cachedSegments) { seg in
                                         MapPolyline(coordinates: seg.points, contourStyle: .geodesic)
-                                            .stroke(seg.color, lineWidth: 4)
+                                            .stroke(Self.color(for: seg.pace), lineWidth: 4)
                                     }
                                     if let start = decodedCoordinates.first?.cl {
                                         Annotation("Start", coordinate: start) { Circle().fill(Color.green).frame(width: 10, height: 10) }
@@ -2393,16 +2247,18 @@ struct RunSessionDetailView: View {
                                 }
                                 .frame(height: 260)
                                 .overlay(alignment: .bottomLeading) {
-                                    // Pace color legend
-                                    HStack(spacing: 8) {
-                                        paceLegendItem(color: .blue, label: "Walk")
-                                        paceLegendItem(color: .orange, label: "Jog")
-                                        paceLegendItem(color: .red, label: "Run")
+                                    if cachedSegments.contains(where: { $0.pace != .unknown }) {
+                                        let labels = speedScale.labels
+                                        HStack(spacing: 8) {
+                                            paceLegendItem(color: Self.color(for: .low), label: labels.low)
+                                            paceLegendItem(color: Self.color(for: .medium), label: labels.medium)
+                                            paceLegendItem(color: Self.color(for: .high), label: labels.high)
+                                        }
+                                        .font(.caption2)
+                                        .padding(8)
+                                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                                        .padding(8)
                                     }
-                                    .font(.caption2)
-                                    .padding(8)
-                                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                                    .padding(8)
                                 }
                                 .onAppear {
                                     zoomToRoute()
@@ -2412,7 +2268,7 @@ struct RunSessionDetailView: View {
                                 ProgressView().frame(height: 260)
                             }
                         } else {
-                            ContentUnavailableView("No Route Recorded", systemImage: "map", description: Text("This run doesn't include route data."))
+                            ContentUnavailableView("No Route Recorded", systemImage: "map", description: Text("This activity doesn't include route data."))
                                 .frame(maxWidth: .infinity, minHeight: 180)
                         }
                     }
@@ -2425,6 +2281,7 @@ struct RunSessionDetailView: View {
                 // Stats Tab
                 RunStatsView(
                     session: session,
+                    calories: calories,
                     fullCoordinates: decodedCoordinates,
                     heartRateSamples: heartRateSamples,
                     isLoadingHeartRate: isLoadingHeartRate
@@ -2435,7 +2292,7 @@ struct RunSessionDetailView: View {
         }
         .appBackground(AppTheme.gradientRuns)
         .foregroundColor(AppTheme.textColor)
-        .navigationTitle("Run Details")
+        .navigationTitle(session.activityType == "cycling" ? "Ride Details" : session.activityType == "rowing" ? "Row Details" : "Run Details")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
@@ -2485,6 +2342,9 @@ struct RunSessionDetailView: View {
                 }
             }
         }
+        .onChange(of: speedScale) { _, _ in
+            refreshDecodedRouteCaches()
+        }
         .onChange(of: session.locations) { _, _ in
             refreshDecodedRouteCaches()
         }
@@ -2525,14 +2385,15 @@ struct RunSessionDetailView: View {
 
         isPreparingRoute = true
         let startedAt = Date()
+        let parameters = RouteRenderParameters(scale: speedScale)
         routePreparationTask = Task { @MainActor in
             let prepared = await Task.detached(priority: .userInitiated) {
-                RouteRenderPreparation.make(from: locations, duration: duration)
+                RouteRenderPreparation.make(from: locations, duration: duration, parameters: parameters)
             }.value
             guard !Task.isCancelled else { return }
 
             decodedCoordinates = prepared.decoded
-            cachedSegments = prepared.segments.map { Segment(points: $0.points, color: Self.color(for: $0.pace)) }
+            cachedSegments = prepared.segments.map { Segment(points: $0.points, pace: $0.pace) }
             isPreparingRoute = false
 
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
@@ -2587,47 +2448,13 @@ struct RunSessionDetailView: View {
         else { return String(format: "%02d:%02d", minutes, seconds) }
     }
 
-    // MARK: - Calories estimate (detail view helpers)
-    private func latestWeightKgDetail() -> Double? {
-        var fd = FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        fd.fetchLimit = 1
-        if let entry = try? modelContext.fetch(fd).first {
-            return entry.weightUnit == "kg" ? entry.weight : (entry.weight / 2.20462)
-        }
-        return nil
-    }
-
-    private func estimatedCalories() -> Double {
-        let hours = max(session.duration / 3600.0, 0.0001)
-        let miles = (session.distanceUnit == "mi") ? session.distance : session.distance / 1.60934
-        let mph = miles / hours
-        let met: Double = {
-            switch mph {
-            case ..<2.5: return 2.5
-            case 2.5..<3.0: return 3.3
-            case 3.0..<3.5: return 3.8
-            case 3.5..<4.0: return 4.3
-            case 4.0..<5.0: return 5.0
-            case 5.0..<5.5: return 8.3
-            case 5.5..<6.0: return 9.0
-            case 6.0..<7.0: return 9.8
-            case 7.0..<8.0: return 11.0
-            case 8.0..<9.0: return 11.8
-            case 9.0..<10.0: return 12.8
-            default: return 14.5
-            }
-        }()
-        let kg = latestWeightKgDetail() ?? 70.0
-        let minutes = session.duration / 60.0
-        return max(met * 3.5 * kg / 200.0 * minutes, 0)
-    }
 }
 
 // MARK: - Run Stats View
 struct RunStatsView: View {
-    @Environment(\.modelContext) private var modelContext
     @AppStorage("measurementSystem") private var measurementSystem: String = "imperial"
     let session: RunningSession
+    let calories: Double
     let fullCoordinates: [RunCoordinate]
     let heartRateSamples: [(timestamp: Date, bpm: Double)]
     let isLoadingHeartRate: Bool
@@ -2885,7 +2712,6 @@ struct RunStatsView: View {
     // Calories per mile/km
     private var caloriesPerUnit: String {
         guard session.hasMeasuredDistance, session.distance > 0 else { return "N/A" }
-        let calories = session.calories ?? estimatedCalories()
         let perUnit = calories / session.distance
         return String(format: "%.0f kcal/%@", perUnit, session.distanceUnit)
     }
@@ -2894,44 +2720,6 @@ struct RunStatsView: View {
     private var totalElevation: String {
         // TODO: Calculate from altitude in coordinates if available
         return "N/A"
-    }
-    
-    // Get latest weight for calorie calculation
-    private func latestWeightKg() -> Double? {
-        var fd = FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        fd.fetchLimit = 1
-        if let entry = try? modelContext.fetch(fd).first {
-            return entry.weightUnit == "kg" ? entry.weight : (entry.weight / 2.20462)
-        }
-        return nil
-    }
-    
-    private func estimatedCalories() -> Double {
-        let hours = max(session.duration / 3600.0, 0.0001)
-        let miles = (session.distanceUnit == "mi") ? session.distance : session.distance / 1.60934
-        let mph = miles / hours
-        let met: Double = {
-            switch mph {
-            case ..<2.5: return 2.5
-            case 2.5..<3.0: return 3.3
-            case 3.0..<3.5: return 3.8
-            case 3.5..<4.0: return 4.3
-            case 4.0..<5.0: return 5.0
-            case 5.0..<5.5: return 8.3
-            case 5.5..<6.0: return 9.0
-            case 6.0..<6.5: return 9.8
-            case 6.5..<7.0: return 10.5
-            case 7.0..<7.5: return 11.0
-            case 7.5..<8.0: return 11.5
-            case 8.0..<9.0: return 11.8
-            case 9.0..<10.0: return 12.3
-            case 10.0..<11.0: return 12.8
-            default: return 14.5
-            }
-        }()
-        let kg = latestWeightKg() ?? 70.0
-        let minutes = session.duration / 60.0
-        return max(met * 3.5 * kg / 200.0 * minutes, 0)
     }
     
     var body: some View {
@@ -2975,7 +2763,7 @@ struct RunStatsView: View {
                         StatCard(title: "Avg Pace", value: averagePace, subtitle: "per \(session.distanceUnit)")
                         StatCard(title: "Avg Speed", value: averageSpeed, subtitle: "")
                         StatCard(title: "Calories/Unit", value: caloriesPerUnit, subtitle: "")
-                        StatCard(title: "Total Calories", value: String(format: "%.0f kcal", session.calories ?? estimatedCalories()), subtitle: "")
+                        StatCard(title: "Total Calories", value: String(format: "%.0f kcal", calories), subtitle: "")
                     }
                 }
                 .floatingTile()

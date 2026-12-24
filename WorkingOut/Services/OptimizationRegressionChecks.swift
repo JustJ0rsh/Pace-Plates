@@ -25,6 +25,8 @@ struct OptimizationRegressionChecksView: View {
 
     private func runChecks() async throws {
         try checkWorkoutTemplateImport()
+        try checkSharedWorkoutOrder()
+        try checkCardioPresentation()
         _ = try await RestoredRecordConsumerRegressionChecks.run()
         let source = PersistenceController(inMemory: true, cloudKitMode: .none)
         let context = source.container.mainContext
@@ -84,7 +86,17 @@ struct OptimizationRegressionChecksView: View {
         let added = RunHistoryStore.locationCandidates(next.sessions.dropFirst(30), cached: [:])
         try require(added.map(\.id) == [next.sessions[32].id], "expanded page finds the new outdoor run")
         let route = RouteRenderPreparation.make(from: routeData, duration: 101)
-        try require(route.segments.map(\.pace) == [.run, .walk], "route speed uses irregular timestamps")
+        try require(route.segments.map(\.pace) == [.high, .low], "route speed uses irregular timestamps")
+        let cycling = RouteSpeedScale(activity: "cycling")
+        try require(cycling.labels == ("≤10", "10–15", ">15 mph"), "imperial ride legend")
+        let metricRide = RouteSpeedScale(activity: "cycling", metric: true)
+        try require(metricRide.labels == ("≤16", "16–24", ">24 km/h"), "metric ride legend")
+        try require([4.0, 5.0, 7.0].map { cycling.classify(metersPerSecond: $0) } == [.low, .medium, .high],
+                    "cycling colors use riding speeds")
+        try require(metricRide.classify(metersPerSecond: 16 / 3.6) == .low &&
+                    metricRide.classify(metersPerSecond: 24 / 3.6) == .medium, "metric ride boundaries")
+        try require(RouteSpeedScale(activity: "rowing").labels.high == ">5 mph", "rowing legend")
+        try require(RouteSpeedScale().labels == ("Walk", "Jog", "Run"), "running legend")
         let legacy = coordinates.map { RunCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
         let neutral = RouteRenderPreparation.make(from: try JSONEncoder().encode(legacy), duration: 101)
         try require(neutral.segments.allSatisfy { $0.pace == .unknown }, "legacy route does not invent pace")
@@ -109,6 +121,60 @@ struct OptimizationRegressionChecksView: View {
         try checkWeightWindowsAndBackupOrder(context: context)
         try checkPendingWorkoutCount(context: context)
         try checkCardioSuggestions(context: context)
+    }
+
+    private func checkCardioPresentation() throws {
+        let ride = RunningSession(date: Date(), distance: 5, distanceUnit: "mi", duration: 1800, activityType: "cycling")
+        try require(abs(CardioCalories.total(for: ride, weight: nil) - 220.5) < 0.001, "cycling estimate without weight")
+        ride.distance = UnitConverter.distance(ride.distance, from: "mi", to: "km")
+        ride.distanceUnit = "km"
+        try require(abs(CardioCalories.total(for: ride, weight: nil) - 220.5) < 0.001, "metric cycling estimate at 10 mph")
+        ride.distance = 5 * 1.60934
+        try require(abs(CardioCalories.total(for: ride, weight: nil) - 220.5) < 0.001, "legacy conversion at 10 mph")
+        ride.distance = 4.99
+        ride.distanceUnit = "mi"
+        try require(abs(CardioCalories.total(for: ride, weight: nil) - 147) < 0.001, "cycling estimate below 10 mph")
+        ride.distance = 5
+        let weight = WeightEntry(weight: 80, weightUnit: "kg")
+        ride.calories = 0
+        try require(CardioCalories.total(for: ride, weight: weight) == 252, "ignore empty health value and use latest kg")
+        ride.calories = 315
+        try require(CardioCalories.total(for: ride, weight: weight) == 315, "prefer recorded energy")
+        for (type, title, symbol) in [("cycling", "Active Ride", "bicycle"), ("rowing", "Active Row", "figure.rower"),
+                                     ("running", "Active Run", "figure.run"), ("walking", "Active Walk", "figure.walk"),
+                                     ("hiking", "Active Hike", "figure.hiking")] {
+            let attributes = RunningActivityAttributes(activityType: type)
+            let decoded = try JSONDecoder().decode(RunningActivityAttributes.self, from: JSONEncoder().encode(attributes))
+            try require(decoded.title == title && decoded.presentation.symbol == symbol, "activity display for \(type)")
+        }
+    }
+
+    private func checkSharedWorkoutOrder() throws {
+        let store = PersistenceController(inMemory: true, cloudKitMode: .none)
+        let workout = WorkoutSession(title: "Repeat block")
+        let names = ["Squat", "Bench Press", "Squat"]
+        workout.exerciseLogs = [(2, 1), (0, 2), (1, 1), (0, 1)].map { order, number in
+            ExerciseLog(reps: 8 - order, weight: 100, setNumber: number, exerciseName: names[order],
+                        exerciseOrder: order, isCompleted: true)
+        }
+        let shared = WorkoutSharingService.shared.convertToShared(workout)
+        let decoded = try SharedWorkoutSession.decodeUntrusted(JSONEncoder().encode(shared))
+        try require(decoded.exercises.map(\.name) == names && decoded.exercises.map(\.order) == [0, 1, 2] &&
+                    decoded.exercises.map { $0.sets.map(\.setNumber) } == [[1, 2], [1], [1]], "shared exercise sequence")
+        try WorkoutTemplateImport.save(decoded, in: store.container)
+        let context = ModelContext(store.container)
+        let templates = try context.fetch(FetchDescriptor<WorkoutTemplate>())
+        guard let imported = templates.first(where: { $0.importSourceSessionID == workout.id }) else {
+            return try require(false, "missing round-trip template")
+        }
+        let service = WorkoutTemplateService.shared
+        let restored = service.createWorkoutFromTemplate(template: imported, context: context)
+        try require(restored.displayedExerciseGroups.map { $0.id.name } == names &&
+                    restored.displayedExerciseGroups.map { $0.logs.map(\.reps) } == [[8, 8], [7], [6]], "template start order and reps")
+        let copy = service.createTemplateFromWorkout(session: restored, context: context)
+        try require(copy.exerciseCount == 3, "creating template retains repeated exercise")
+        service.updateTemplate(template: copy, from: restored, context: context)
+        try require(copy.exercises?.sorted { $0.order < $1.order }.map(\.name) == names, "updating template keeps position")
     }
 
     private func checkWorkoutTemplateImport() throws {

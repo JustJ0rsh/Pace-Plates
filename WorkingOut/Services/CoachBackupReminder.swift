@@ -43,5 +43,5 @@ enum CoachBackupReminder {
         return "Last backup exported \(formatter.localizedString(for: lastExport, relativeTo: now))."
     }
 
-    static let onDeviceOnlyNotice = "Coach plans, results, nutrition, check-ins, measurements, and photos are on this iPhone only. They’re not in iCloud or iPhone backups. Export a backup to keep them."
+    static let onDeviceOnlyNotice = "Coach plans, results, nutrition, check-ins, measurements, and photos are on this device only. They’re not in iCloud or device backups. Export a backup to keep them."
 }

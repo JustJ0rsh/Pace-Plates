@@ -6,9 +6,9 @@ import MapKit
 /// preparation work can run off the main actor and the view decides the colors.
 enum RoutePaceClass: Sendable {
     case unknown
-    case walk
-    case jog
-    case run
+    case low
+    case medium
+    case high
 }
 
 struct RouteRenderSegment: Sendable {
@@ -19,9 +19,42 @@ struct RouteRenderSegment: Sendable {
 struct RouteRenderParameters: Sendable {
     var mapSimplifyMaxPoints: Int = 700
     var mapSimplifyMinDistanceMeters: Double = 6
-    /// Speed thresholds in m/s.
-    var walkMaxSpeed: Double = 1.5
-    var jogMaxSpeed: Double = 3.0
+    var scale = RouteSpeedScale()
+}
+
+struct RouteSpeedScale: Sendable, Equatable {
+    private let lower: Double
+    private let upper: Double
+    private let unit: String?
+    private let metersPerSecond: Double
+
+    init(activity: String = "running", metric: Bool = false) {
+        switch activity {
+        case "cycling":
+            (lower, upper) = metric ? (16, 24) : (10, 15)
+        case "rowing":
+            (lower, upper) = metric ? (5, 8) : (3, 5)
+        default:
+            (lower, upper) = (1.5, 3)
+            unit = nil
+            metersPerSecond = 1
+            return
+        }
+        unit = metric ? "km/h" : "mph"
+        metersPerSecond = metric ? 1 / 3.6 : 1609.344 / 3600
+    }
+
+    var labels: (low: String, medium: String, high: String) {
+        guard let unit else { return ("Walk", "Jog", "Run") }
+        let a = Int(lower), b = Int(upper)
+        return ("≤\(a)", "\(a)–\(b)", ">\(b) \(unit)")
+    }
+
+    func classify(metersPerSecond speed: Double) -> RoutePaceClass {
+        if speed <= lower * metersPerSecond { return .low }
+        if speed <= upper * metersPerSecond { return .medium }
+        return .high
+    }
 }
 
 /// Everything the run detail map needs, computed from a session's stored route
@@ -103,12 +136,6 @@ struct RouteRenderPreparation: Sendable {
         parameters: RouteRenderParameters
     ) -> [RouteRenderSegment] {
         guard points.count > 1 else { return [] }
-        func paceClass(forSpeed v: Double) -> RoutePaceClass {
-            if v <= parameters.walkMaxSpeed { return .walk }
-            if v <= parameters.jogMaxSpeed { return .jog }
-            return .run
-        }
-
         var segments: [RouteRenderSegment] = []
         var currentPace: RoutePaceClass? = nil
         var currentPoints: [CLLocationCoordinate2D] = []
@@ -120,7 +147,7 @@ struct RouteRenderPreparation: Sendable {
             let pace: RoutePaceClass
             if let start = points[i].timestamp, let end = points[i + 1].timestamp,
                end > start, end.timeIntervalSince(start).isFinite {
-                pace = paceClass(forSpeed: distance / end.timeIntervalSince(start))
+                pace = parameters.scale.classify(metersPerSecond: distance / end.timeIntervalSince(start))
             } else {
                 // Legacy or invalid timing cannot establish a segment's speed.
                 pace = .unknown

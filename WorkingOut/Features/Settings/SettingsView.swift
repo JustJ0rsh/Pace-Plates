@@ -44,6 +44,10 @@ struct SettingsView: View {
     }
     @AppStorage("experienceLevel") private var experienceLevel: String = "beginner" // "beginner" or "experienced"
     @AppStorage("useStructuredPlanView") private var useStructuredPlanView: Bool = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var notificationsDenied = false
+    @State private var triedNotificationSettings = false
+    @State private var settingsUnavailable = false
     @AppStorage("enableWeeklyWeightReminder") private var enableWeeklyWeightReminder: Bool = false
     @AppStorage("showVitalsOnHome") private var showVitalsOnHome: Bool = true
     @AppStorage(WearableDevicePreference.storageKey) private var preferredWearableRaw = WearableDevicePreference.none.rawValue
@@ -292,9 +296,52 @@ struct SettingsView: View {
                 updateWeeklyWeightReminder(isEnabled: newValue)
             }
 
-            if enableWeeklyWeightReminder {
+            if notificationsDenied {
+                Text("In Settings, open Apps → Pace & Plates → Notifications and turn on Allow Notifications. Then return here to enable the weekly reminder.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button(triedNotificationSettings ? "Open App Settings" : "Open Notification Settings") {
+                    Task { await openReminderSettings() }
+                }
+                .accessibilityIdentifier("reminders.openSettings")
+                if settingsUnavailable {
+                    Text("Couldn’t open Settings. Follow the steps above to allow notifications.")
+                        .font(.footnote)
+                }
+            } else if enableWeeklyWeightReminder {
                 reminderScheduleControls
             }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await refreshNotificationPermission()
+        }
+    }
+
+    @MainActor
+    private func openReminderSettings() async {
+        settingsUnavailable = false
+        // Settings can accept a link without displaying the requested pane.
+        // On return with permission still denied, offer the app page instead.
+        if !triedNotificationSettings {
+            triedNotificationSettings = true
+            if let notifications = URL(string: UIApplication.openNotificationSettingsURLString),
+               await UIApplication.shared.open(notifications) { return }
+        }
+        if let app = URL(string: UIApplication.openSettingsURLString),
+           await UIApplication.shared.open(app) { return }
+        settingsUnavailable = true
+    }
+
+    private func refreshNotificationPermission() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        guard !Task.isCancelled else { return }
+        notificationsDenied = settings.authorizationStatus == .denied
+        if notificationsDenied {
+            if enableWeeklyWeightReminder { enableWeeklyWeightReminder = false }
+        } else {
+            triedNotificationSettings = false
+            settingsUnavailable = false
         }
     }
 
@@ -393,6 +440,7 @@ struct SettingsView: View {
             ReminderService.scheduleIfEnabled()
         } else {
             ReminderService.cancelWeeklyWeightReminder()
+            Task { await refreshNotificationPermission() }
         }
     }
 
@@ -1351,10 +1399,10 @@ extension SettingsView {
         if let runs: [RunningSession] = try? modelContext.fetch(FetchDescriptor<RunningSession>()) {
             for run in runs {
                 if system == "imperial", run.distanceUnit == "km" {
-                    run.distance = run.distance / 1.60934 // km -> mi
+                    run.distance = UnitConverter.distance(run.distance, from: "km", to: "mi")
                     run.distanceUnit = "mi"
                 } else if system == "metric", run.distanceUnit == "mi" {
-                    run.distance = run.distance * 1.60934 // mi -> km
+                    run.distance = UnitConverter.distance(run.distance, from: "mi", to: "km")
                     run.distanceUnit = "km"
                 }
             }

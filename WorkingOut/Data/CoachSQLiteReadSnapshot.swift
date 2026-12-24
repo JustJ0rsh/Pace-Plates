@@ -36,15 +36,18 @@ enum CoachSQLiteReadSnapshot {
 
     #if DEBUG
     static func withColdSnapshotForTesting<T>(_ url: URL,
+        afterDescriptorStat: (() throws -> Void)? = nil,
         onPhase: @escaping (TestPhase, URL) throws -> Void,
         _ body: (OpaquePointer) throws -> T) throws -> T {
-        try withColdSnapshot(Source(url), hooks: Hooks(callback: onPhase), body)
+        let hooks = Hooks(callback: onPhase, afterDescriptorStat: afterDescriptorStat)
+        return try withColdSnapshot(Source(url, hooks: hooks), hooks: hooks, body)
     }
     #endif
 
     private struct Hooks {
         #if DEBUG
         var callback: ((TestPhase, URL) throws -> Void)? = nil
+        var afterDescriptorStat: (() throws -> Void)? = nil
         #endif
         func reached(_ phase: TestPhase, directory: URL) throws {
             try Task.checkCancellation()
@@ -288,21 +291,42 @@ enum CoachSQLiteReadSnapshot {
     private final class Source {
         let url: URL
         let descriptor: Int32
-        init(_ url: URL) throws {
+        init(_ url: URL, hooks: Hooks = Hooks()) throws {
             // Resolve the existing parent only; never resolve the file tail.
             self.url = try canonicalFileURL(url)
             let opened = Darwin.open(self.url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard opened >= 0 else { throw failure("The retained SQLite file could not be opened without following links (OS \(errno)).") }
             do {
-                var held = stat(), named = stat()
-                guard fstat(opened, &held) == 0, lstat(self.url.path, &named) == 0,
-                      try FileIdentity(held) == FileIdentity(named) else {
-                    throw failure("The retained SQLite pathname changed while being opened.")
-                }
+                try Self.verifyOpening(opened, path: self.url.path, hooks: hooks)
             } catch { Darwin.close(opened); throw error }
             descriptor = opened
         }
         deinit { Darwin.close(descriptor) }
+
+        private static func verifyOpening(_ descriptor: Int32, path: String, hooks: Hooks) throws {
+            // A finishing checkpoint may change file metadata between the two stats.
+            // Only resample the same open file, before reading any bytes.
+            for _ in 0..<3 {
+                try Task.checkCancellation()
+                var held = stat(), named = stat()
+                guard fstat(descriptor, &held) == 0 else {
+                    throw failure("The open SQLite file could not be inspected (OS \(errno)).")
+                }
+                #if DEBUG
+                try hooks.afterDescriptorStat?()
+                #endif
+                guard lstat(path, &named) == 0 else {
+                    throw failure("The retained SQLite pathname could not be inspected (OS \(errno)).")
+                }
+                let opened = try FileIdentity(held)
+                let current = try FileIdentity(named)
+                guard opened.device == current.device, opened.inode == current.inode else {
+                    throw failure("The retained SQLite pathname changed while being opened.")
+                }
+                if opened == current { return }
+            }
+            throw failure("The retained SQLite file is still changing. Retry after other activity has finished.")
+        }
 
         func identity() throws -> FileIdentity {
             var value = stat()

@@ -169,7 +169,7 @@ struct CoachTodayView: View {
                                                newRecordsSinceExport: backupActivity.newSinceExport) {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Back up your Coach data", systemImage: "externaldrive.badge.exclamationmark").font(.headline)
-                Text("Your Coach data is on this iPhone only. Export a backup in Settings → Backup & Data to keep it.")
+                Text("Your Coach data is on this device only. Export a backup in Settings → Backup & Data to keep it.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -238,7 +238,7 @@ struct CoachTodayView: View {
                     Text("Your workouts, ready to follow").font(.title2.bold())
                     Text("Add a plan to schedule workouts and runs, then check them off as you go.")
                         .foregroundStyle(.secondary)
-                    Text("Coach data is on this iPhone only, not in iCloud or iPhone backups. Export a backup in Settings → Backup & Data to keep it.")
+                    Text("Coach data is on this device only, not in iCloud or device backups. Export a backup in Settings → Backup & Data to keep it.")
                         .font(.caption).foregroundStyle(.secondary)
                     NavigationLink { CoachAddPlanView() } label: { Label("Add Plan", systemImage: "plus") }
                         .buttonStyle(.borderedProminent).accessibilityIdentifier("coach.add_plan")

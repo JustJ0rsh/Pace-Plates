@@ -526,7 +526,7 @@ struct AIPlannerView: View {
 
             if providerStatus.needsSystemSettings {
                 Button(action: openSettings) {
-                    Label("Open iPhone Settings", systemImage: "gear")
+                    Label("Open Settings", systemImage: "gear")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)

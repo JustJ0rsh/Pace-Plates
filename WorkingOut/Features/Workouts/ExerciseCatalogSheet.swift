@@ -1396,7 +1396,7 @@ struct ExerciseCatalogSheet: View {
                 Section {
                     Text(reusesExisting
                          ? "This name matches an existing exercise, so Add uses it instead of creating a duplicate."
-                         : "Equipment tags are saved locally on this iPhone and do not modify synced workout history.")
+                         : "Equipment tags are saved locally on this device and do not modify synced workout history.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1572,7 +1572,7 @@ struct ExerciseCatalogSheet: View {
                             }
                         }
                     } footer: {
-                        Text("Hidden status is stored locally on this iPhone and never deletes workout history. Saved exercises keep their bookmark when restored.")
+                        Text("Hidden status is stored locally on this device and never deletes workout history. Saved exercises keep their bookmark when restored.")
                     }
                 }
             }
@@ -1788,7 +1788,7 @@ struct ExerciseCatalogSheet: View {
                     }
                 }
 
-                Section("Equipment (This iPhone)") {
+                Section("Equipment (This Device)") {
                     Picker("Equipment", selection: $editingEquipment) {
                         ForEach(ExerciseEquipment.allCases) { eq in
                             Text(eq.displayName).tag(eq)
@@ -1807,7 +1807,7 @@ struct ExerciseCatalogSheet: View {
                 }
 
                 Section {
-                    Text("Changing the category updates this exercise for past and future workouts. Equipment tags stay local to this iPhone.")
+                    Text("Changing the category updates this exercise for past and future workouts. Equipment tags stay local to this device.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

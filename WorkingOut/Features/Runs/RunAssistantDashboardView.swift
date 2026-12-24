@@ -528,7 +528,7 @@ struct RunAssistantDashboardView: View {
                 Button {
                     openSettings()
                 } label: {
-                    Label("Open iPhone Settings", systemImage: "gear")
+                    Label("Open Settings", systemImage: "gear")
                 }
                 .buttonStyle(.borderedProminent)
             }

@@ -89,6 +89,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		E31F43CA50B94961AA8A32E3 /* SharedActivity */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SharedActivity;
+			sourceTree = "<group>";
+		};
 		420B3EED2EB3E28400F73922 /* RunningWidget */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -165,6 +170,7 @@
 				42B50D232D9DE5670082A9FA /* WorkingOut */,
 				42B50D4D2D9DE5690082A9FA /* WorkingOutUITests */,
 				420B3EED2EB3E28400F73922 /* RunningWidget */,
+				E31F43CA50B94961AA8A32E3 /* SharedActivity */,
 				42B50D222D9DE5670082A9FA /* Products */,
 				43A000062EFF000100000006 /* WorkoutThumbnailExtension */,
 				42FCE14F2EA875FA00334FD2 /* Frameworks */,
@@ -209,6 +215,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				420B3EED2EB3E28400F73922 /* RunningWidget */,
+				E31F43CA50B94961AA8A32E3 /* SharedActivity */,
 			);
 			name = RunningWidgetExtension;
 			packageProductDependencies = (
@@ -234,6 +241,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				42B50D232D9DE5670082A9FA /* WorkingOut */,
+				E31F43CA50B94961AA8A32E3 /* SharedActivity */,
 			);
 			name = "Pace & Plates";
 			packageProductDependencies = (
