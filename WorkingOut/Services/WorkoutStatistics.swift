@@ -151,7 +151,9 @@ enum WorkoutStatistics {
         guard !target.isEmpty else { return nil }
         for session in sessions {
             guard let rules = SessionRules(session) else { continue }
-            var bestSetNumber = Int.min
+            // An exercise can appear more than once in a workout, and set numbers restart
+            // each time. Compare the exercise's position first so the last block wins.
+            var latestPosition = (Int.min, Int.min)
             var latestInSession: LatestStrengthSet?
             for log in session.exerciseLogs ?? [] {
                 if let excludingLogID, log.id == excludingLogID { continue }
@@ -159,8 +161,9 @@ enum WorkoutStatistics {
                 guard normalizeExerciseName(candidate) == target else { continue }
                 guard case let .strength(reps, weight) = rules.measurement(log),
                       reps > 0, weight.isFinite, weight >= 0 else { continue }
-                if latestInSession == nil || log.setNumber >= bestSetNumber {
-                    bestSetNumber = log.setNumber
+                let position = (log.exerciseOrder, log.setNumber)
+                if latestInSession == nil || position >= latestPosition {
+                    latestPosition = position
                     latestInSession = LatestStrengthSet(
                         reps: reps,
                         weight: weight,
@@ -460,6 +463,65 @@ enum WorkoutStatistics {
         if unit == "kg" || unit == "lbs" || unit == "lb" { return true }
         return ["kg", "kgs", "kilogram", "kilograms", "lb", "lbs", "pound", "pounds"]
             .contains(unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+}
+
+/// Saves the copied set behind "Add Set" only once the user taps Done. Until then the draft
+/// belongs to no context, so closing the app mid-edit leaves nothing in history.
+struct NewSetDraft {
+    let log: ExerciseLog
+    let definition: ExerciseDefinition?
+    let session: WorkoutSession
+
+    @MainActor
+    init?(following logs: [ExerciseLog], in session: WorkoutSession) {
+        guard let base = logs.last else { return nil }
+        log = Self.copy(base, setNumber: (logs.map(\.setNumber).max() ?? 0) + 1)
+        definition = base.exerciseDefinition
+        self.session = session
+    }
+
+    private static func copy(_ source: ExerciseLog, setNumber: Int) -> ExerciseLog {
+        let copy = ExerciseLog(
+            reps: source.reps,
+            weight: source.weight,
+            weightUnit: source.weightUnit,
+            setNumber: setNumber,
+            exerciseName: source.exerciseName,
+            exerciseOrder: source.exerciseOrder,
+            exerciseType: source.exerciseType,
+            durationSeconds: source.durationSeconds,
+            distance: source.distance,
+            distanceUnit: source.distanceUnit,
+            caloriesBurned: source.caloriesBurned,
+            avgHeartRate: source.avgHeartRate,
+            notes: source.notes,
+            isCompleted: false
+        )
+        copy.isIsolated = source.isIsolated
+        return copy
+    }
+
+    /// Inserts a fresh record each time, so a failed save can be retried from the same draft.
+    @MainActor
+    func save(in context: ModelContext, save: (ModelContext) -> Bool) -> Bool {
+        let record = Self.copy(log, setNumber: log.setNumber)
+        context.insert(record)
+        record.exerciseDefinition = definition
+        record.workoutSession = session
+        if var logs = session.exerciseLogs {
+            if !logs.contains(where: { $0.id == record.id }) { logs.append(record) }
+            session.exerciseLogs = logs
+        } else {
+            session.exerciseLogs = [record]
+        }
+        guard save(context) else {
+            session.exerciseLogs?.removeAll { $0.id == record.id }
+            record.workoutSession = nil
+            context.delete(record)
+            return false
+        }
+        return true
     }
 }
 

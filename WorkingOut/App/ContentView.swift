@@ -160,22 +160,23 @@ struct ContentView: View {
                             }
                         }
                 }
+                .healthSaveNotice()
             }
 
             Tab("Workouts", systemImage: "figure.strengthtraining.traditional", value: 1) {
-                NavigationStack { WorkoutLogView() }
+                NavigationStack { WorkoutLogView() }.healthSaveNotice()
             }
 
             Tab("Coach", systemImage: "sparkles.rectangle.stack.fill", value: 2) {
-                NavigationStack { CoachHomeView() }
+                NavigationStack { CoachHomeView() }.healthSaveNotice()
             }
 
             Tab("Runs", systemImage: "figure.run", value: 3) {
-                NavigationStack { RunLogView() }
+                NavigationStack { RunLogView() }.healthSaveNotice()
             }
 
             Tab("Weight", systemImage: "scalemass.fill", value: 4) {
-                NavigationStack { WeightLogView() }
+                NavigationStack { WeightLogView() }.healthSaveNotice()
             }
         }
         #if DEBUG

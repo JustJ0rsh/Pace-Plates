@@ -47,6 +47,8 @@ enum DebugDataGenerator {
             execution.snapshotData = try? JSONEncoder().encode(snapshot)
             context.insert(execution)
             _ = PersistenceSave.commit(context, action: "seed Coach chart and rest day")
+        case "health_save_failure":
+            HealthSaveNotice.shared.reportFailure("Your activity is saved in Pace & Plates, but it couldn’t be added to Apple Health.")
         case "stair_history":
             for (type, miles) in [("stairStepper", 2.0), ("stairClimbing", 1.0), ("running", 3.0)] {
                 context.insert(RunningSession(distance: miles, distanceUnit: "mi", duration: 1200, activityType: type))

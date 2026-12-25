@@ -7,6 +7,8 @@ struct EditExerciseLogView: View {
 
     let log: ExerciseLog
     let isNew: Bool
+    /// Set while adding a set that isn't saved yet. `log` then belongs to no context.
+    private let draft: NewSetDraft?
 
     // Strength fields
     @State private var repsText: String
@@ -33,9 +35,10 @@ struct EditExerciseLogView: View {
     private enum Field { case reps, weight, distance, calories, heartRate, notes }
     @FocusState private var focusedField: Field?
 
-    init(log: ExerciseLog, isNew: Bool = false) {
+    init(log: ExerciseLog, isNew: Bool = false, draft: NewSetDraft? = nil) {
         self.log = log
         self.isNew = isNew
+        self.draft = draft
         
         // Leave unset strength values empty so the previous set can appear as a placeholder.
         _repsText = State(initialValue: log.reps > 0 ? String(log.reps) : "")
@@ -91,7 +94,7 @@ struct EditExerciseLogView: View {
         let name = log.exerciseName ?? log.exerciseDefinition?.name ?? ""
         let group = ExerciseCatalogMetadata.displayMuscleGroup(
             name: name,
-            storedGroup: log.exerciseDefinition?.muscleGroup ?? ""
+            storedGroup: (draft?.definition ?? log.exerciseDefinition)?.muscleGroup ?? ""
         )
         let override = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: ExerciseCatalogMetadata.normalize(name))
         return ExerciseCatalogMetadata.usesBodyweightPrefill(name: name, muscleGroup: group, equipmentOverride: override)
@@ -408,6 +411,10 @@ struct EditExerciseLogView: View {
 
     @discardableResult
     private func removeLogFromSessionAndDelete(action: String) -> Bool {
+        if draft != nil {
+            didDeleteNewDraft = true // Nothing was saved yet.
+            return true
+        }
         let removed = ExerciseLogRemoval.remove(log, in: modelContext) { context in
             PersistenceSave.commit(context, action: action) { message in
                 saveErrorMessage = message
@@ -545,9 +552,12 @@ struct EditExerciseLogView: View {
 
         let snapshot = LogFieldSnapshot(log)
         applyDraftFields()
-        let saved = PersistenceSave.commit(modelContext, action: "save changes") { message in
-            saveErrorMessage = message
+        let commit = { (context: ModelContext) in
+            PersistenceSave.commit(context, action: "save changes") { message in
+                saveErrorMessage = message
+            }
         }
+        let saved = draft?.save(in: modelContext, save: commit) ?? commit(modelContext)
         guard saved else {
             snapshot.restore(to: log)
             return
@@ -583,7 +593,7 @@ struct EditExerciseLogView: View {
     private func showHistoryForExercise(name: String) { historyExerciseName = name }
 
     private func fetchLatestStrengthSet() -> WorkoutStatistics.LatestStrengthSet? {
-        let rawName = log.exerciseDefinition?.name ?? log.exerciseName ?? ""
+        let rawName = (draft?.definition ?? log.exerciseDefinition)?.name ?? log.exerciseName ?? ""
         guard !WorkoutStatistics.normalizeExerciseName(rawName).isEmpty else { return nil }
         let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         let sessions = (try? modelContext.fetch(descriptor)) ?? []

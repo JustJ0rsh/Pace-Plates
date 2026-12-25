@@ -25,6 +25,7 @@ struct WorkoutSessionDetailView: View {
         let id: UUID
         let log: ExerciseLog
         let isNew: Bool
+        var draft: NewSetDraft? = nil
     }
 
     @State private var presentedLogEdit: PresentedLogEdit? = nil
@@ -123,6 +124,9 @@ struct WorkoutSessionDetailView: View {
                             }
                         }
                     ),
+                    onAddSet: { draft in
+                        presentedLogEdit = PresentedLogEdit(id: draft.log.id, log: draft.log, isNew: true, draft: draft)
+                    },
                     onStartPlan: startPlannedWorkout,
                     onDeleteLog: deleteExerciseLog,
                     onDuplicateLog: duplicateExerciseLog
@@ -211,7 +215,7 @@ struct WorkoutSessionDetailView: View {
             .presentationDragIndicator(.hidden)
         }
         .fullScreenCover(item: $presentedLogEdit) { presentation in
-            EditExerciseLogView(log: presentation.log, isNew: presentation.isNew)
+            EditExerciseLogView(log: presentation.log, isNew: presentation.isNew, draft: presentation.draft)
         }
         .fullScreenCover(item: $plannedSessionToOpen) { planned in
             NavigationStack {
@@ -220,7 +224,7 @@ struct WorkoutSessionDetailView: View {
         }
         .onAppear {
             closeSave.beginPresentation()
-            if let current = presentedLogEdit,
+            if let current = presentedLogEdit, current.draft == nil,
                !((session.exerciseLogs ?? []).contains { $0.id == current.id }) {
                 presentedLogEdit = nil
             }

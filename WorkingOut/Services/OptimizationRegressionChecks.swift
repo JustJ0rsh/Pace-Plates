@@ -27,6 +27,8 @@ struct OptimizationRegressionChecksView: View {
         try checkWorkoutTemplateImport()
         try checkSharedWorkoutOrder()
         try checkCardioPresentation()
+        try checkRunLeaderboardEligibility()
+        try checkHealthSaveNotice()
         _ = try await RestoredRecordConsumerRegressionChecks.run()
         let source = PersistenceController(inMemory: true, cloudKitMode: .none)
         let context = source.container.mainContext
@@ -188,6 +190,32 @@ struct OptimizationRegressionChecksView: View {
         try require(copy.exerciseCount == 3, "creating template retains repeated exercise")
         service.updateTemplate(template: copy, from: restored, context: context)
         try require(copy.exercises?.sorted { $0.order < $1.order }.map(\.name) == names, "updating template keeps position")
+    }
+
+    private func checkRunLeaderboardEligibility() throws {
+        try require(GameCenterService.countsTowardRunLeaderboards("running"), "runs reach the run leaderboards")
+        for activity in ["cycling", "walking", "hiking", "rowing", "swimming", "elliptical", "stairStepper", "other", ""] {
+            try require(!GameCenterService.countsTowardRunLeaderboards(activity), "\(activity) stays off the run leaderboards")
+        }
+    }
+
+    private func checkHealthSaveNotice() throws {
+        let suite = "HealthSaveNoticeChecks"
+        guard let defaults = UserDefaults(suiteName: suite) else { return try require(false, "notice test defaults") }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notice = HealthSaveNotice(defaults: defaults)
+        notice.reportFailure("first")
+        try require(notice.message == "first", "a failed Health save is shown")
+        notice.dismiss()
+        notice.reportFailure("second")
+        try require(notice.message == nil, "a dismissed notice stays quiet for repeat failures")
+        let relaunched = HealthSaveNotice(defaults: defaults)
+        relaunched.reportFailure("third")
+        try require(relaunched.message == nil, "the notice stays quiet after relaunch")
+        relaunched.reportSuccess()
+        relaunched.reportFailure("fourth")
+        try require(relaunched.message == "fourth", "a new failure is shown once Health has worked again")
     }
 
     private func checkWorkoutTemplateImport() throws {

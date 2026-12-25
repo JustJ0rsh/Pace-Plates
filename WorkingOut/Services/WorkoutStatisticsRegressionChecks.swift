@@ -778,6 +778,49 @@ enum WorkoutStatisticsRegressionChecks {
         try check(latestNeverDone == nil,
                   "latest strength set returns nil when an exercise has no prior confirmed sets")
 
+        // Set numbers restart when an exercise is repeated later in the same workout
+        let repeatedSession = session("Repeated Rows")
+        repeatedSession.date = Date(timeIntervalSince1970: 1_800_600_000)
+        for (order, number, weight) in [(0, 1, 100.0), (0, 2, 100), (0, 3, 100), (2, 1, 65), (2, 2, 65)] {
+            let row = log(repeatedSession, reps: 8, weight: weight, completed: false)
+            row.exerciseName = "Repeated Row"
+            row.weightUnit = "lbs"
+            row.exerciseOrder = order
+            row.setNumber = number
+        }
+        try check(WorkoutStatistics.latestStrengthSet(forExerciseName: "Repeated Row", in: [repeatedSession])
+                    == WorkoutStatistics.LatestStrengthSet(reps: 8, weight: 65, weightUnit: "lbs"),
+                  "latest strength set comes from the last block of a repeated exercise")
+
+        // Add Set stays out of storage until it is saved
+        let addSetSession = session("Add Set")
+        let addSetBase = log(addSetSession, reps: 5, weight: 80, completed: true)
+        addSetBase.exerciseName = "Paused Bench"
+        addSetBase.setNumber = 1
+        addSetBase.exerciseOrder = 3
+        addSetBase.durationSeconds = 20
+        addSetBase.isIsolated = true
+        try context.save()
+        let addSetRows = { try context.fetch(FetchDescriptor<ExerciseLog>()).filter { $0.exerciseName == "Paused Bench" } }
+        let addSetDraft = NewSetDraft(following: [addSetBase], in: addSetSession)
+        try check(addSetDraft != nil, "a set can be added after an existing one")
+        let draft = addSetDraft!
+        try context.save()
+        try check(try addSetRows().count == 1 && addSetSession.exerciseLogs?.count == 1 && draft.log.modelContext == nil,
+                  "an unfinished added set is never stored, even when something else saves")
+        draft.log.reps = 6
+        try check(!draft.save(in: context, save: { _ in false }), "a failed save is reported")
+        try context.save()
+        try check(try addSetRows().count == 1 && addSetSession.exerciseLogs?.count == 1,
+                  "a failed added set leaves nothing behind")
+        try check(draft.save(in: context, save: { (try? $0.save()) != nil }), "the same draft can be retried")
+        let addedSet = try addSetRows().first { $0.setNumber == 2 }
+        try check(try addSetRows().count == 2 && addSetSession.exerciseLogs?.count == 2
+                    && addedSet?.reps == 6 && addedSet?.weight == 80 && addedSet?.durationSeconds == 20
+                    && addedSet?.exerciseOrder == 3 && addedSet?.isIsolated == true && addedSet?.isCompleted == false
+                    && addedSet?.workoutSession?.id == addSetSession.id,
+                  "a saved added set keeps its edits and the copied details")
+
         // MARK: - @MainActor vs nonisolated background parity across every fixture above
         try context.save()
         let liveSessions = try context.fetch(FetchDescriptor<WorkoutSession>())

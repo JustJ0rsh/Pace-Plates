@@ -159,6 +159,7 @@ struct WorkoutExercisesTile: View {
     @Binding var showingAddExercise: Bool
     @Binding var editingLog: ExerciseLog?
     @Binding var editingLogIsNew: Bool
+    let onAddSet: (NewSetDraft) -> Void
     let onStartPlan: () -> Void
     
     let onDeleteLog: (ExerciseLog) -> Void
@@ -210,31 +211,7 @@ struct WorkoutExercisesTile: View {
                                     .font(.headline)
                                 Spacer()
                                 Button {
-                                    if let base = logs.last {
-                                        let next = ExerciseLog(
-                                            reps: base.reps,
-                                            weight: base.weight,
-                                            weightUnit: base.weightUnit,
-                                            setNumber: (logs.map { $0.setNumber }.max() ?? 0) + 1,
-                                            exerciseName: base.exerciseName,
-                                            exerciseOrder: base.exerciseOrder,
-                                            exerciseType: base.exerciseType,
-                                            durationSeconds: base.durationSeconds,
-                                            distance: base.distance,
-                                            distanceUnit: base.distanceUnit,
-                                            caloriesBurned: base.caloriesBurned,
-                                            avgHeartRate: base.avgHeartRate,
-                                            notes: base.notes,
-                                            isCompleted: false
-                                        )
-                                        next.exerciseDefinition = base.exerciseDefinition
-                                        next.workoutSession = session
-                                        next.isIsolated = base.isIsolated
-                                        if var arr = session.exerciseLogs { arr.append(next); session.exerciseLogs = arr } else { session.exerciseLogs = [next] }
-                                        _ = PersistenceSave.commit(modelContext, action: "save changes")
-                                        editingLog = next
-                                        editingLogIsNew = true
-                                    }
+                                    if let draft = NewSetDraft(following: logs, in: session) { onAddSet(draft) }
                                 } label: {
                                     Label("Add Set", systemImage: "plus")
                                 }

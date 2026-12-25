@@ -238,6 +238,17 @@ final class HealthKitManager: ObservableObject {
         return types
     }
 
+    /// False when Health was never connected or the user turned workout saving off.
+    var canSaveWorkouts: Bool {
+        HKHealthStore.isHealthDataAvailable()
+            && healthStore.authorizationStatus(for: HKObjectType.workoutType()) == .sharingAuthorized
+    }
+
+    var canSaveRoutes: Bool {
+        HKHealthStore.isHealthDataAvailable()
+            && healthStore.authorizationStatus(for: HKSeriesType.workoutRoute()) == .sharingAuthorized
+    }
+
     private func authorizationStatusOK() -> Bool {
         requiredWorkoutWriteTypes.allSatisfy { sampleType in
             healthStore.authorizationStatus(for: sampleType) == .sharingAuthorized

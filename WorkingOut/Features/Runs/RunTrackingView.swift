@@ -1522,20 +1522,23 @@ struct RunTrackingProView: View {
                     )
                     session.healthWorkoutUUID = workout.uuid.uuidString
                     if !PersistenceSave.commit(modelContext, action: "link saved run with Health workout UUID") {
-                        alertMessage = "Run saved locally, but the Apple Health link could not be persisted. The run may import again later as a duplicate."
-                        showingAlert = true
+                        HealthSaveNotice.shared.reportFailure("Your activity was saved here and in Apple Health, but the two couldn’t be linked. It may show up again as a duplicate.")
                         return
                     }
 
                     do {
                         try await HealthKitManager.shared.saveRunRoute(healthRouteSnapshot, for: workout)
+                    } catch where HealthKitManager.shared.canSaveRoutes {
+                        HealthSaveNotice.shared.reportFailure("Your activity was added to Apple Health without its route. The route is still saved in Pace & Plates.")
+                        return
                     } catch {
-                        alertMessage = "Run saved and linked to Apple Health, but route sync failed: \(error.localizedDescription)"
-                        showingAlert = true
+                        // Route saving is turned off in Health, so there is nothing to report.
                     }
+                    HealthSaveNotice.shared.reportSuccess()
+                } catch where HealthKitManager.shared.canSaveWorkouts {
+                    HealthSaveNotice.shared.reportFailure("Your activity is saved in Pace & Plates, but it couldn’t be added to Apple Health.")
                 } catch {
-                    alertMessage = "Run saved locally, but sync to Apple Health failed: \(error.localizedDescription)"
-                    showingAlert = true
+                    // Health isn't connected, so the user isn't expecting it there.
                 }
             }
 
@@ -1543,7 +1546,8 @@ struct RunTrackingProView: View {
             GameCenterService.shared.reportRunStats(
                 distance: session.distance,
                 distanceUnit: session.distanceUnit,
-                duration: session.duration
+                duration: session.duration,
+                activityType: activityType
             )
 
             // Update streak achievements (daily and weekly)

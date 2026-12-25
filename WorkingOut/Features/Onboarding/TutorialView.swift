@@ -509,15 +509,23 @@ struct TutorialView: View {
         selection: Binding<String>,
         options: [(value: String, label: String)]
     ) -> some View {
-        Picker(title, selection: selection) {
-            Text("Not set").tag("")
-            ForEach(options, id: \.value) { option in
-                Text(option.label).tag(option.value)
+        VStack(alignment: .leading, spacing: 6) {
+            // The menu style shows only the current value, so the title needs its own label.
+            Text("\(title) (optional)")
+                .font(.subheadline.weight(.medium))
+                .accessibilityHidden(true)
+
+            Picker(title, selection: selection) {
+                Text("Not set").tag("")
+                ForEach(options, id: \.value) { option in
+                    Text(option.label).tag(option.value)
+                }
             }
+            .pickerStyle(.menu)
+            .tint(AppTheme.accentColor)
+            .accessibilityLabel(title)
+            .accessibilityHint("Optional. Choose Not set to leave this unknown.")
         }
-        .pickerStyle(.menu)
-        .tint(AppTheme.accentColor)
-        .accessibilityHint("Optional. Choose Not set to leave this unknown.")
     }
 
     private var heightDisplayValue: String {

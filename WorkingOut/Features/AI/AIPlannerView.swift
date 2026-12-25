@@ -189,9 +189,15 @@ struct AIPlannerView: View {
     private var upcomingSession: PlannedSession? {
         guard let plan = activePlan else { return nil }
         return (plan.sessions ?? [])
-            .filter { $0.status == "pending" }
+            .filter { $0.status == "pending" || ($0.status == "in_progress" && isCoachProgram($0)) }
             .sorted { $0.scheduledDate < $1.scheduledDate }
             .first
+    }
+
+    /// Imported and authored Coach sessions carry their own exercises and record real results,
+    /// so they open on Coach's session screen instead of the older template actions.
+    private func isCoachProgram(_ session: PlannedSession) -> Bool {
+        session.revisionID != nil && session.prescriptionData != nil
     }
 
     @ViewBuilder
@@ -277,6 +283,38 @@ struct AIPlannerView: View {
             Spacer(minLength: 0)
         }
 
+        if isCoachProgram(session) {
+            VStack(spacing: 8) {
+                NavigationLink { CoachSessionDetailView(session: session) } label: {
+                    Label(coachProgramActionTitle(for: session), systemImage: "arrow.right.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("ask_coach.session.open")
+
+                if let plan = session.plan {
+                    NavigationLink { CoachProgramDetailView(plan: plan) } label: {
+                        Label("View Plan", systemImage: "calendar")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("ask_coach.plan.open")
+                }
+            }
+        } else {
+            templateSessionActions(session)
+        }
+    }
+
+    private func coachProgramActionTitle(for session: PlannedSession) -> String {
+        switch session.activityType {
+        case "run": return "Open Run"
+        case "strength": return "Open Workout"
+        default: return "Open Session"
+        }
+    }
+
+    private func templateSessionActions(_ session: PlannedSession) -> some View {
         VStack(spacing: 8) {
             Button {
                 start(session)

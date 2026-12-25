@@ -188,9 +188,14 @@ final class GameCenterService: NSObject {
         if sessionVolumeLbs > 0 { reportScore(Int64(sessionVolumeLbs.rounded()), to: Board.bestSessionVolume.rawValue) }
     }
 
+    /// The run boards compare running only. Rides, walks and other cardio are never submitted.
+    static func countsTowardRunLeaderboards(_ activityType: String) -> Bool {
+        ["run", "running"].contains(activityType.lowercased())
+    }
+
     // Submit run stats for a saved session
-    func reportRunStats(distance: Double, distanceUnit: String, duration: TimeInterval) {
-        guard distance > 0, duration > 0 else { return }
+    func reportRunStats(distance: Double, distanceUnit: String, duration: TimeInterval, activityType: String) {
+        guard Self.countsTowardRunLeaderboards(activityType), distance > 0, duration > 0 else { return }
 
         // Longest run leaderboard expects miles with 2 decimals (format DECIMAL_POINT_2_PLACE)
         let miles: Double = distanceUnit.lowercased() == "km" ? (distance / 1.60934) : distance

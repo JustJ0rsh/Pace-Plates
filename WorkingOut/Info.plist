@@ -64,7 +64,7 @@
 	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
 	<string>We add your training plan to your Calendar and set reminders for workouts.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Read workouts, body weight, sleep, steps, and running routes from Apple Health to display your chosen activity and recovery sources.</string>
+	<string>Pace &amp; Plates reads your workouts, routes, steps, energy, and running data to show your activity. It reads sleep, heart rate, heart rate variability, blood oxygen, body temperature, respiratory rate, and VO2 max to show your recovery and fitness, and your weight, height, sex, and date of birth to fill in your profile.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>We save your runs and logged body weight to Health so your fitness data stays in one place.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
