@@ -118,12 +118,12 @@ final class NaturalOnboardingUITests: XCTestCase {
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(age.frame.maxY, next.frame.minY, "The active age field must clear the keyboard controls")
         XCTAssertFalse(previous.isEnabled)
-        next.tap()
+        next.tapPastNumberPad { previous.isEnabled }
         XCTAssertTrue(previous.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertFalse(next.isEnabled)
-        previous.tap()
+        previous.tapPastNumberPad { next.isEnabled }
         XCTAssertTrue(next.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        app.buttons["keyboard.dismiss"].tap()
+        app.buttons["keyboard.dismiss"].tapPastNumberPad { !app.buttons["keyboard.dismiss"].exists }
         XCTAssertTrue(next.waitForNonExistence(timeout: 5))
 
         let height = app.descendants(matching: .any)
@@ -140,7 +140,7 @@ final class NaturalOnboardingUITests: XCTestCase {
         goal.tap()
         goal.typeText("165")
         XCTAssertEqual(goal.value as? String, "165")
-        app.buttons["keyboard.dismiss"].tap()
+        app.buttons["keyboard.dismiss"].tapPastNumberPad { !app.buttons["keyboard.dismiss"].exists }
         app.buttons["Save & Start"].tap()
 
         assertHome(app)

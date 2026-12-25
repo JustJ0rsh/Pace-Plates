@@ -146,8 +146,7 @@ final class CoachReadinessUITests: XCTestCase {
         for attempt in 0...8 {
             if element.exists && element.isHittable { return }
             guard attempt < 8 else { break }
-            let scrollers = app.collectionViews.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex
-            guard let scroller = scrollers.last(where: { $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }) else { continue }
+            guard let scroller = app.frontScroller else { continue }
             let frame = scroller.frame
             let keyboard = app.keyboards.firstMatch
             let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
@@ -158,10 +157,7 @@ final class CoachReadinessUITests: XCTestCase {
             let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.frame.maxY) - 24
             guard bottom > top + 30 else { break }
             let towardTop = element.exists && element.frame.maxY <= top
-            let origin = scroller.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: 35, dy: (towardTop ? top : bottom) - frame.minY))
-            let end = origin.withOffset(CGVector(dx: 35, dy: (towardTop ? bottom : top) - frame.minY))
-            start.press(forDuration: 0.05, thenDragTo: end)
+            scroller.scrollForm(from: top, to: bottom, towardTop: towardTop)
         }
         XCTFail("Expected readiness control to become visible: \(element)\n\(app.debugDescription)")
     }

@@ -124,12 +124,15 @@ final class WorkingOutUITests: XCTestCase {
         defer { app.terminate() }
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = system.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Full Access", "Allow"])).firstMatch
-        if allow.waitForExistence(timeout: 5) { allow.tap() }
         let result = app.staticTexts["coach.calendar.regression.result"]
-        XCTAssertTrue(result.waitForExistence(timeout: 10))
-        let finished = NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "Calendar checks passed:", "Calendar checks failed:")
-        expectation(for: finished, evaluatedWith: result)
-        waitForExpectations(timeout: 45)
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        // A busy simulator can take a while to show the permission prompt, so watch for it until the checks finish.
+        let finished = NSPredicate { _, _ in
+            if allow.exists && allow.isHittable { allow.tap() }
+            return result.label.hasPrefix("Calendar checks passed:") || result.label.hasPrefix("Calendar checks failed:")
+        }
+        expectation(for: finished, evaluatedWith: nil)
+        waitForExpectations(timeout: 60)
         print(result.label)
         XCTAssertTrue(result.label.hasPrefix("Calendar checks passed:"), result.label)
     }
@@ -176,7 +179,7 @@ final class WorkingOutUITests: XCTestCase {
         reps.tap(); reps.typeText("2")
         let saveSet = app.buttons["coach.set.save"]
         revealCoach(saveSet, in: app, attempts: 6)
-        saveSet.tap()
+        saveSet.tapPastNumberPad { !saveSet.exists }
         let finish = app.buttons["coach.workout.finish"]
         revealCoach(finish, in: app, attempts: 6)
         finish.tap()
@@ -203,7 +206,7 @@ final class WorkingOutUITests: XCTestCase {
         calories.tap(); calories.typeText("1800")
         let saveNutrition = app.buttons["coach.nutrition.save"]
         revealCoach(saveNutrition, in: app, attempts: 6)
-        saveNutrition.tap()
+        saveNutrition.tapPastNumberPad { app.staticTexts["coach.checkin.saved"].exists }
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         revealCoach(nutrition, in: app, attempts: 6); nutrition.tap()
@@ -216,7 +219,8 @@ final class WorkingOutUITests: XCTestCase {
         let soreness = app.textFields["Soreness"]
         revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeText("0")
         let saveRecovery = app.buttons["coach.recovery.save"]
-        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tap()
+        revealCoach(saveRecovery, in: app, attempts: 6)
+        saveRecovery.tapPastNumberPad { app.staticTexts["coach.checkin.saved"].exists }
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
@@ -398,7 +402,7 @@ final class WorkingOutUITests: XCTestCase {
             )
         }
         XCTAssertTrue(save.isHittable)
-        save.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        save.tapPastNumberPad(at: CGVector(dx: 0.2, dy: 0.5)) { !header.exists }
         XCTAssertTrue(header.waitForNonExistence(timeout: 5), "Recording must close the editor")
         // The prescription also contains “2 reps”. Only the completed result proves a save.
         let recorded = app.buttons.matching(NSPredicate(
@@ -1402,14 +1406,14 @@ final class WorkingOutUITests: XCTestCase {
         log.tap()
         let hide = app.buttons["keyboard.dismiss"]
         XCTAssertTrue(hide.waitForExistence(timeout: 5))
-        hide.tap()
+        hide.tapPastNumberPad { !hide.exists }
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
         let calories = app.textFields["kcal"]
         reveal(calories, in: app)
         calories.tap()
         calories.typeText("120")
         XCTAssertTrue(hide.waitForExistence(timeout: 5))
-        hide.tap()
+        hide.tapPastNumberPad { !hide.exists }
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
         XCTAssertEqual(calories.value as? String, "120")
         app.navigationBars["Log Past Run"].buttons["Cancel"].tap()
@@ -1426,7 +1430,7 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(unit.waitForExistence(timeout: 5), app.debugDescription)
         let hide = app.buttons["keyboard.dismiss"]
         XCTAssertTrue(hide.waitForExistence(timeout: 5))
-        hide.tap()
+        hide.tapPastNumberPad { !hide.exists }
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
         XCTAssertTrue(unit.label.contains("Pounds (lbs)"), unit.label)
         unit.tap()
@@ -1580,8 +1584,7 @@ final class WorkingOutUITests: XCTestCase {
             let clearsFooter = !element.exists || pinnedIDs.contains(element.identifier) || element.frame.midY < footerTop - 12
             if element.exists && element.isHittable && switchVisible && clearsFooter { return }
             guard attempt < attempts else { break }
-            if let scroller = (app.collectionViews.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex)
-                .last(where: { $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }) {
+            if let scroller = app.frontScroller {
                 let frame = scroller.frame
                 let keyboard = app.keyboards.firstMatch
                 let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
@@ -1592,10 +1595,7 @@ final class WorkingOutUITests: XCTestCase {
                 let top = max(frame.minY, app.frame.minY) + 40
                 guard bottom > top + 30 else { break }
                 let towardTop = element.exists && element.frame.maxY <= top
-                let origin = scroller.coordinate(withNormalizedOffset: .zero)
-                let start = origin.withOffset(CGVector(dx: 40, dy: (towardTop ? top : bottom) - frame.minY))
-                let end = origin.withOffset(CGVector(dx: 40, dy: (towardTop ? bottom : top) - frame.minY))
-                start.press(forDuration: 0.05, thenDragTo: end)
+                scroller.scrollForm(from: top, to: bottom, towardTop: towardTop)
             } else { app.swipeUp() }
         }
         XCTFail("Expected Coach control to become visible: \(element)\n\(app.debugDescription)")

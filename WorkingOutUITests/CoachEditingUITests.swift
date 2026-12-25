@@ -107,9 +107,8 @@ final class CoachEditingUITests: XCTestCase {
         openRecovery(app)
         enter("0", into: app.textFields["Soreness"], in: app)
         enter("0", into: app.textFields["Energy"], in: app)
-        tap(app.buttons["coach.recovery.save"], in: app)
+        saveCheckIn("coach.recovery.save", in: app, expecting: "coach.checkin.error")
         let error = app.staticTexts["coach.checkin.error"]
-        reveal(error, in: app)
         XCTAssertTrue(error.label.localizedCaseInsensitiveContains("energy"))
         enter("3", into: app.textFields["Energy"], in: app, replacing: true)
         saveCheckIn("coach.recovery.save", in: app)
@@ -265,15 +264,15 @@ final class CoachEditingUITests: XCTestCase {
         }
         XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
     }
-    private func saveCheckIn(_ identifier: String, in app: XCUIApplication) {
+    private func saveCheckIn(_ identifier: String, in app: XCUIApplication, expecting outcome: String = "coach.checkin.saved") {
         dismissKeyboard(in: app)
         let button = app.buttons[identifier]
         reveal(button, in: app)
         XCTAssertTrue(waitForStableControl(button, in: app))
-        button.tap()
-        let saved = app.staticTexts["coach.checkin.saved"]
-        reveal(saved, in: app)
-        XCTAssertTrue(saved.exists)
+        let result = app.staticTexts[outcome]
+        button.tapPastNumberPad { result.exists }
+        reveal(result, in: app)
+        XCTAssertTrue(result.exists)
     }
     private func frontTextField(_ title: String, in app: XCUIApplication) -> XCUIElement {
         let matches = app.textFields.matching(identifier: title)

@@ -202,9 +202,7 @@ final class CoachPhotoUITests: XCTestCase {
         if !element.exists { _ = element.waitForExistence(timeout: 2) }
         for _ in 0..<10 {
             if visible(element, in: app) { return }
-            let collections = app.collectionViews.allElementsBoundByIndex.filter { $0.frame.intersects(app.frame) && $0.frame.width > 50 && $0.frame.height > 50 }
-            let scrollViews = app.scrollViews.allElementsBoundByIndex.filter { $0.frame.intersects(app.frame) && $0.frame.width > 50 && $0.frame.height > 50 }
-            guard let scroller = collections.last ?? scrollViews.last else { _ = element.waitForExistence(timeout: 1); continue }
+            guard let scroller = app.frontScroller else { _ = element.waitForExistence(timeout: 1); continue }
             let frame = scroller.frame
             let keyboard = app.keyboards.firstMatch
             let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
@@ -213,9 +211,7 @@ final class CoachPhotoUITests: XCTestCase {
             let bottom = min(frame.maxY, keyboardTop, tabTop, app.frame.maxY) - 25
             guard bottom > top + 30 else { break }
             let up = element.exists && element.frame.maxY <= top
-            let origin = scroller.coordinate(withNormalizedOffset: .zero)
-            let x = min(frame.maxX - 25, frame.minX + 35)
-            origin.withOffset(CGVector(dx: x - frame.minX, dy: (up ? top : bottom) - frame.minY)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x - frame.minX, dy: (up ? bottom : top) - frame.minY)))
+            scroller.scrollForm(from: top, to: bottom, towardTop: up)
         }
         XCTFail("Expected reachable photo control: \(element)\n\(app.debugDescription)")
     }

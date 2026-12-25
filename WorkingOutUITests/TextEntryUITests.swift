@@ -132,7 +132,7 @@ final class TextEntryUITests: XCTestCase {
         XCTAssertEqual(weight.value as? String, "0")
         let hide = app.buttons["keyboard.dismiss"]
         XCTAssertTrue(hide.waitForExistence(timeout: 5))
-        hide.tap()
+        hide.tapPastNumberPad { !hide.exists }
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Edit Set"].buttons["Done"].exists)
     }

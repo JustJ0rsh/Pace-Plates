@@ -143,6 +143,16 @@ struct TutorialView: View {
     }
 
     private var profilePage: some View {
+        ScrollViewReader { scroller in
+            profileForm.onChange(of: focusedField) { _, field in
+                // iPad's number pad floats, so nothing else moves the field clear of the bars below it.
+                guard let field else { return }
+                withAnimation { scroller.scrollTo(field, anchor: .center) }
+            }
+        }
+    }
+
+    private var profileForm: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Button {
@@ -262,6 +272,7 @@ struct TutorialView: View {
                     .keyboardType(.numberPad)
                     .textFieldStyle(.roundedBorder)
                     .focused($focusedField, equals: .age)
+                    .id(Field.age)
                     .tint(AppTheme.accentColor)
                     .onChange(of: ageText) { _, newValue in
                         let sanitized = sanitizeDigits(newValue)
@@ -318,6 +329,7 @@ struct TutorialView: View {
                         .keyboardType(.decimalPad)
                         .textFieldStyle(.roundedBorder)
                         .focused($focusedField, equals: .goalWeight)
+                        .id(Field.goalWeight)
                         .tint(AppTheme.accentColor)
                         .onChange(of: goalWeightText) { _, newValue in
                             let sanitized = sanitizeDecimal(newValue)
