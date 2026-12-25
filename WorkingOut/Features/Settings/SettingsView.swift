@@ -505,20 +505,20 @@ struct SettingsView: View {
                 Toggle(isOn: $enableBackgroundRunTracking) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Background Run Tracking")
-                        Text("Keep tracking active when Pace & Plates is in the background for better locked-screen cardio accuracy. Requires \"Always\" location access.")
+                        Text("Keep recording an activity when your screen locks or you switch apps. Works with \"While Using\" or \"Always\" location access.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .onChange(of: enableBackgroundRunTracking) { _, isEnabled in
                     if isEnabled {
-                        requestAlwaysLocationIfNeeded()
+                        requestLocationIfNeeded()
                     }
                 }
 
-                if enableBackgroundRunTracking && locationAuthorizationStatus != .authorizedAlways {
-                    Button("Enable \"Always\" Location Access") {
-                        requestAlwaysLocationIfNeeded()
+                if enableBackgroundRunTracking && locationAuthorizationStatus == .notDetermined {
+                    Button("Allow Location Access") {
+                        requestLocationIfNeeded()
                     }
                     .foregroundStyle(AppTheme.accentColor)
                 }
@@ -748,7 +748,7 @@ struct SettingsView: View {
         case .authorizedAlways:
             return "Location access: Always (ready for background tracking)."
         case .authorizedWhenInUse:
-            return "Location access: While Using App. Switch to Always for background runs."
+            return "Location access: While Using App (ready for background tracking)."
         case .denied:
             return "Location access denied. Enable Location permissions in Settings."
         case .restricted:
@@ -764,14 +764,9 @@ struct SettingsView: View {
         locationAuthorizationStatus = locationManager.authorizationStatus
     }
     
-    private func requestAlwaysLocationIfNeeded() {
-        switch locationManager.authorizationStatus {
-        case .notDetermined:
+    private func requestLocationIfNeeded() {
+        if locationManager.authorizationStatus == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse:
-            locationManager.requestAlwaysAuthorization()
-        default:
-            break
         }
         refreshLocationAuthorizationStatus()
     }

@@ -1,4 +1,5 @@
 #if DEBUG
+import CoreLocation
 import SwiftUI
 import SwiftData
 
@@ -29,6 +30,7 @@ struct OptimizationRegressionChecksView: View {
         try checkCardioPresentation()
         try checkRunLeaderboardEligibility()
         try checkHealthSaveNotice()
+        try checkBackgroundTracking()
         _ = try await RestoredRecordConsumerRegressionChecks.run()
         let source = PersistenceController(inMemory: true, cloudKitMode: .none)
         let context = source.container.mainContext
@@ -196,6 +198,17 @@ struct OptimizationRegressionChecksView: View {
         try require(GameCenterService.countsTowardRunLeaderboards("running"), "runs reach the run leaderboards")
         for activity in ["cycling", "walking", "hiking", "rowing", "swimming", "elliptical", "stairStepper", "other", ""] {
             try require(!GameCenterService.countsTowardRunLeaderboards(activity), "\(activity) stays off the run leaderboards")
+        }
+    }
+
+    private func checkBackgroundTracking() throws {
+        for status in [CLAuthorizationStatus.authorizedWhenInUse, .authorizedAlways] {
+            try require(RunTracker.tracksInBackground(isActiveRun: true, isEnabled: true, status: status), "active runs continue in the background")
+            try require(!RunTracker.tracksInBackground(isActiveRun: false, isEnabled: true, status: status), "location stops when no run is active")
+            try require(!RunTracker.tracksInBackground(isActiveRun: true, isEnabled: false, status: status), "the background setting is respected")
+        }
+        for status in [CLAuthorizationStatus.notDetermined, .denied, .restricted] {
+            try require(!RunTracker.tracksInBackground(isActiveRun: true, isEnabled: true, status: status), "no background tracking without permission")
         }
     }
 

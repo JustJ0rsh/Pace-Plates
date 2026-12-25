@@ -247,12 +247,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         manager.allowsBackgroundLocationUpdates = false
         // Keep updates continuous during active cardio sessions, including when locked.
         manager.pausesLocationUpdatesAutomatically = false
-        
-        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" {
-            #if os(iOS)
-            // manager.showsBackgroundLocationIndicator = true // Enable if you want the blue banner in background
-            #endif
-        }
     }
     
     func requestAuthorization(startAfterAuth: Bool = false) {
@@ -588,8 +582,16 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     }
 
     private func updateBackgroundLocationMode(isActiveRun: Bool) {
-        let hasAlways = authorizationStatus == .authorizedAlways
-        manager.allowsBackgroundLocationUpdates = isActiveRun && enableBackgroundRunTracking && hasAlways
+        manager.allowsBackgroundLocationUpdates = Self.tracksInBackground(
+            isActiveRun: isActiveRun, isEnabled: enableBackgroundRunTracking, status: authorizationStatus
+        )
+    }
+
+    /// "While Using" is enough: activities start with the app open, and iOS then keeps delivering
+    /// locations after the screen locks. Without this, Core Location reports `.denied` in the
+    /// background and the activity pauses.
+    static func tracksInBackground(isActiveRun: Bool, isEnabled: Bool, status: CLAuthorizationStatus) -> Bool {
+        isActiveRun && isEnabled && (status == .authorizedAlways || status == .authorizedWhenInUse)
     }
     
     // CLLocationManagerDelegate Methods
