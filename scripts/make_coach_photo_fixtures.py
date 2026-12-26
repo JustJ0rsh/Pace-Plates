@@ -20,12 +20,20 @@ def chunk(kind: bytes, data: bytes) -> bytes:
 
 for name, color in [("coach-blue.png", (35, 105, 215)), ("coach-orange.png", (235, 125, 35))]:
     width, height = 640, 800
-    pixels = bytearray()
-    for y in range(height):
-        pixels.append(0)
-        for x in range(width):
-            inside = 160 <= x < 480 and 180 <= y < 620
-            pixels.extend((245, 245, 245) if inside and ((x // 40 + y // 40) % 2 == 0) else color)
+    # Each scanline is either plain or one of two checkerboard rows.
+    background = bytes(color)
+    plain = b"\0" + background * width
+    margin = background * 160
+    tile = background * 40
+    white = bytes((245, 245, 245)) * 40
+    checks = (
+        b"\0" + margin + (white + tile) * 4 + margin,
+        b"\0" + margin + (tile + white) * 4 + margin,
+    )
+    pixels = b"".join(
+        checks[(y // 40) % 2] if 180 <= y < 620 else plain
+        for y in range(height)
+    )
     encoded = b"\x89PNG\r\n\x1a\n"
     encoded += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
     encoded += chunk(b"tEXt", b"Description\0Synthetic Coach UI test image; no personal content")
