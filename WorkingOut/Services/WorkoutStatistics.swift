@@ -1,6 +1,34 @@
 import Foundation
 import SwiftData
 
+/// The saved fields that decide whether and how a set counts, from a model or a fetched row.
+protocol LoggedSet {
+    var exerciseName: String? { get }
+    var isCardio: Bool { get }
+    var isCompleted: Bool { get }
+    var reps: Int { get }
+    var weight: Double { get }
+    var weightUnit: String { get }
+    var loadBasis: String? { get }
+    var durationSeconds: Int? { get }
+    var distance: Double? { get }
+    var distanceUnit: String? { get }
+    var actualReps: Int? { get }
+    var actualWeight: Double? { get }
+    var actualDurationSeconds: Double? { get }
+}
+
+protocol LoggedSession {
+    var executionStatusRaw: String { get }
+    var sourceTemplateID: UUID? { get }
+    var coachExecutionID: UUID? { get }
+    var plannedSessionID: UUID? { get }
+    var completionProvenance: String? { get }
+}
+
+extension ExerciseLog: LoggedSet {}
+extension WorkoutSession: LoggedSession {}
+
 /// Read-only workout statistics. Manual entries are logged values; planned
 /// targets contribute only after their set is checked. No history is rewritten.
 @MainActor
@@ -14,7 +42,6 @@ enum WorkoutStatistics {
     /// Value snapshot of a confirmed strength set for read-only strength estimates (e.g. Est. 1RM).
     struct ConfirmedStrengthSet: Sendable {
         let normalizedExerciseName: String
-        let exerciseDefinitionID: UUID?
         let reps: Int
         let weight: Double
         let weightUnit: String
@@ -93,21 +120,23 @@ enum WorkoutStatistics {
         for log in session.exerciseLogs ?? [] {
             // These sets came from their own workout. Reading the parent back makes each hold the
             // other, so a background scan would never be freed.
-            guard case let .strength(reps, weight) = rules.memberMeasurement(log),
-                  reps > 0, weight.isFinite, weight > 0 else { continue }
-            guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
-            let normalized = normalizeExerciseName(rawName)
-            guard !normalized.isEmpty else { continue }
-            result.append(ConfirmedStrengthSet(
-                normalizedExerciseName: normalized,
-                exerciseDefinitionID: log.exerciseDefinition?.id,
-                reps: reps,
-                weight: weight,
-                weightUnit: log.weightUnit,
-                loadBasis: log.loadBasis
-            ))
+            if let set = confirmedStrengthSet(log, planned: rules.planned, definitionName: log.exerciseDefinition?.name) {
+                result.append(set)
+            }
         }
         return result
+    }
+
+    /// For a set already known to belong to a workout that `countsStatus` accepts.
+    nonisolated static func confirmedStrengthSet(_ log: some LoggedSet, planned: Bool,
+                                                 definitionName: @autoclosure () -> String?) -> ConfirmedStrengthSet? {
+        guard case let .strength(reps, weight) = measurement(log, planned: planned),
+              reps > 0, weight.isFinite, weight > 0 else { return nil }
+        guard let rawName = definitionName() ?? log.exerciseName else { return nil }
+        let normalized = normalizeExerciseName(rawName)
+        guard !normalized.isEmpty else { return nil }
+        return ConfirmedStrengthSet(normalizedExerciseName: normalized, reps: reps, weight: weight,
+                                    weightUnit: log.weightUnit, loadBasis: log.loadBasis)
     }
 
     /// Confirmed history rows for an exercise within a session using the exact same
@@ -257,9 +286,13 @@ enum WorkoutStatistics {
             .mapValues(\.estimatedOneRepMax)
     }
 
-    nonisolated static func isPlanned(_ session: WorkoutSession) -> Bool {
+    nonisolated static func isPlanned(_ session: some LoggedSession) -> Bool {
         session.sourceTemplateID != nil || session.coachExecutionID != nil
             || session.plannedSessionID != nil || session.completionProvenance == "planned_workout"
+    }
+
+    nonisolated static func countsStatus(_ status: String) -> Bool {
+        ["legacy_recorded", "in_progress", "completed", "partial"].contains(status)
     }
 
     /// Read session-wide rules once while walking its logs in the owning context.
@@ -268,27 +301,27 @@ enum WorkoutStatistics {
         let planned: Bool
 
         nonisolated init?(_ session: WorkoutSession) {
-            guard ["legacy_recorded", "in_progress", "completed", "partial"].contains(session.executionStatusRaw) else { return nil }
+            guard countsStatus(session.executionStatusRaw) else { return nil }
             id = session.id
             planned = isPlanned(session)
         }
 
         nonisolated func measurement(_ log: ExerciseLog) -> Measurement? {
             guard acceptsParentMembership(ownerID: log.workoutSession?.id, sessionID: id) else { return nil }
-            return memberMeasurement(log)
+            return WorkoutStatistics.measurement(log, planned: planned)
         }
+    }
 
-        nonisolated func memberMeasurement(_ log: ExerciseLog) -> Measurement? {
-            if planned {
-                guard log.isCompleted else { return nil }
-                // A zero or invalid actual must never fall back to a planned target.
-                if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
-                    return explicitMeasurement(log)
-                }
+    nonisolated private static func measurement(_ log: some LoggedSet, planned: Bool) -> Measurement? {
+        if planned {
+            guard log.isCompleted else { return nil }
+            // A zero or invalid actual must never fall back to a planned target.
+            if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
+                return explicitMeasurement(log)
             }
-            // Manual edits and older checked plans without actuals use the saved fields.
-            return savedMeasurement(log)
         }
+        // Manual edits and older checked plans without actuals use the saved fields.
+        return savedMeasurement(log)
     }
 
     static func confirmedLogs(in session: WorkoutSession) -> [ExerciseLog] {
@@ -420,7 +453,7 @@ enum WorkoutStatistics {
         }
     }
 
-    nonisolated private static func explicitMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func explicitMeasurement(_ log: some LoggedSet) -> Measurement? {
         if log.isCardio {
             return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)
         }
@@ -437,7 +470,7 @@ enum WorkoutStatistics {
         return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)
     }
 
-    nonisolated private static func savedMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func savedMeasurement(_ log: some LoggedSet) -> Measurement? {
         if log.isCardio {
             return savedCardioMeasurement(log)
         }
@@ -455,7 +488,7 @@ enum WorkoutStatistics {
         value.isFinite && value >= 0 && isWeightUnit(unit)
     }
 
-    nonisolated private static func savedCardioMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func savedCardioMeasurement(_ log: some LoggedSet) -> Measurement? {
         if let seconds = log.durationSeconds, seconds > 0 { return .duration(Double(seconds)) }
         guard let distance = log.distance, distance.isFinite, distance > 0,
               let unit = log.distanceUnit, unit == "mi" || unit == "km" else { return nil }

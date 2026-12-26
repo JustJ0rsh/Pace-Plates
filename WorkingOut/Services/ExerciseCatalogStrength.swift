@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import SwiftData
 
@@ -40,23 +41,11 @@ struct ExerciseCatalogStrength: Sendable {
     @concurrent
     static func load(in container: ModelContainer, targetUnit: String) async throws -> Self {
         try Task.checkCancellation()
-        let context = ModelContext(container)
-        context.autosaveEnabled = false
-        let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
-        try Task.checkCancellation()
-
-        var sets: [WorkoutStatistics.ConfirmedStrengthSet] = []
-        sets.reserveCapacity(sessions.count * 6)
+        let sets = try storedSets(in: container) ?? modelSets(in: container)
         var explicit: Set<String> = []
-        for session in sessions {
+        for set in sets where WorkoutStatistics.isRecognizedExternalLoadBasis(set.loadBasis) {
             try Task.checkCancellation()
-            for set in WorkoutStatistics.confirmedStrengthSets(in: session) {
-                try Task.checkCancellation()
-                sets.append(set)
-                if WorkoutStatistics.isRecognizedExternalLoadBasis(set.loadBasis) {
-                    explicit.insert(set.normalizedExerciseName)
-                }
-            }
+            explicit.insert(set.normalizedExerciseName)
         }
         try Task.checkCancellation()
         let summaries = try WorkoutStatistics.strengthSummaryByExercise(
@@ -64,5 +53,119 @@ struct ExerciseCatalogStrength: Sendable {
         )
         try Task.checkCancellation()
         return Self(unit: UnitConverter.canonicalWeightUnit(targetUnit), summaries: summaries, explicitLoadNames: explicit)
+    }
+
+    /// Confirmed sets as SwiftData models. Reads any store, including one kept in memory.
+    static func modelSets(in container: ModelContainer) throws -> [WorkoutStatistics.ConfirmedStrengthSet] {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+        var sets: [WorkoutStatistics.ConfirmedStrengthSet] = []
+        sets.reserveCapacity(sessions.count * 6)
+        for session in sessions {
+            try Task.checkCancellation()
+            sets += WorkoutStatistics.confirmedStrengthSets(in: session)
+        }
+        return sets
+    }
+
+    /// The same sets from a read-only query for just the columns the rules use, which avoids
+    /// building every workout and set as a model. Identical sets are returned once. Returns nil
+    /// when the store is in memory or cannot be opened this way.
+    static func storedSets(in container: ModelContainer) throws -> [WorkoutStatistics.ConfirmedStrengthSet]? {
+        let histories = container.configurations.filter {
+            ($0.schema ?? container.schema).entitiesByName["ExerciseLog"] != nil
+        }
+        guard histories.count == 1, let history = histories.first, !history.isStoredInMemoryOnly else { return nil }
+        // SwiftData stamps every store in a container with the whole container's schema.
+        let types = PersistenceController.legacyModelTypes
+            + (container.schema.entitiesByName["CoachPlanRevision"] == nil ? [] : CoachPersistence.modelTypes)
+        guard let model = NSManagedObjectModel.makeManagedObjectModel(for: types) else { return nil }
+        do {
+            return try autoreleasepool {
+                let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+                let store = try coordinator.addPersistentStore(
+                    ofType: NSSQLiteStoreType, configurationName: nil, at: history.url,
+                    options: [NSReadOnlyPersistentStoreOption: true, NSPersistentHistoryTrackingKey: true])
+                defer { try? coordinator.remove(store) }
+                let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+                context.persistentStoreCoordinator = coordinator
+                return try context.performAndWait {
+                    let request = NSFetchRequest<NSDictionary>(entityName: "ExerciseLog")
+                    request.resultType = .dictionaryResultType
+                    request.propertiesToFetch = StoredSet.columns
+                    request.returnsDistinctResults = true
+                    request.predicate = NSPredicate(format: "workoutSession != nil")
+                    return try context.fetch(request).compactMap {
+                        try Task.checkCancellation()
+                        let row = StoredSet($0)
+                        guard WorkoutStatistics.countsStatus(row.executionStatusRaw) else { return nil }
+                        return WorkoutStatistics.confirmedStrengthSet(
+                            row, planned: WorkoutStatistics.isPlanned(row), definitionName: row.definitionName)
+                    }
+                }
+            }
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            return nil
+        }
+    }
+
+    /// One fetched row. Missing numbers and flags read as SwiftData reads them: zero and false.
+    private struct StoredSet: LoggedSet, LoggedSession {
+        // Keys are built once: a Swift string would be bridged again for every value read.
+        static let columns: [NSString] = [
+            "exerciseName", "exerciseType", "isCompleted", "reps", "weight", "weightUnit", "loadBasis",
+            "durationSeconds", "distance", "distanceUnit", "actualReps", "actualWeight", "actualDurationSeconds",
+            "exerciseDefinition.name", "workoutSession.executionStatusRaw", "workoutSession.sourceTemplateID",
+            "workoutSession.coachExecutionID", "workoutSession.plannedSessionID", "workoutSession.completionProvenance"
+        ]
+
+        let exerciseName: String?
+        let isCardio: Bool
+        let isCompleted: Bool
+        let reps: Int
+        let weight: Double
+        let weightUnit: String
+        let loadBasis: String?
+        let durationSeconds: Int?
+        let distance: Double?
+        let distanceUnit: String?
+        let actualReps: Int?
+        let actualWeight: Double?
+        let actualDurationSeconds: Double?
+        let definitionName: String?
+        let executionStatusRaw: String
+        let sourceTemplateID: UUID?
+        let coachExecutionID: UUID?
+        let plannedSessionID: UUID?
+        let completionProvenance: String?
+
+        /// Reads the values in the order of `columns`.
+        init(_ row: NSDictionary) {
+            var next = Self.columns.makeIterator()
+            func value() -> Any? { next.next().flatMap { row.object(forKey: $0) } }
+            func number() -> NSNumber? { value() as? NSNumber }
+            exerciseName = value() as? String
+            isCardio = value() as? String == "cardio"
+            isCompleted = number()?.boolValue ?? false
+            reps = number()?.intValue ?? 0
+            weight = number()?.doubleValue ?? 0
+            weightUnit = value() as? String ?? ""
+            loadBasis = value() as? String
+            durationSeconds = number()?.intValue
+            distance = number()?.doubleValue
+            distanceUnit = value() as? String
+            actualReps = number()?.intValue
+            actualWeight = number()?.doubleValue
+            actualDurationSeconds = number()?.doubleValue
+            definitionName = value() as? String
+            executionStatusRaw = value() as? String ?? ""
+            sourceTemplateID = value() as? UUID
+            coachExecutionID = value() as? UUID
+            plannedSessionID = value() as? UUID
+            completionProvenance = value() as? String
+        }
     }
 }
