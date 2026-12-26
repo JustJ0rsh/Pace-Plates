@@ -2,16 +2,12 @@ import Foundation
 import SwiftData
 
 extension CoachRepository {
-    func nutritionLogs(from start: Date? = nil, through end: Date? = nil) throws -> [CoachNutritionLog] {
-        let lower = start.map { Self.civilDate($0) }, upper = end.map { Self.civilDate($0) }
-        return try context.fetch(FetchDescriptor<CoachNutritionLog>(sortBy: [SortDescriptor(\.civilDate, order: .reverse)]))
-            .filter { (lower == nil || $0.civilDate >= lower!) && (upper == nil || $0.civilDate <= upper!) }
+    func nutritionLogs() throws -> [CoachNutritionLog] {
+        try context.fetch(FetchDescriptor<CoachNutritionLog>(sortBy: [SortDescriptor(\.civilDate, order: .reverse)]))
     }
 
-    func recoveryLogs(from start: Date? = nil, through end: Date? = nil) throws -> [CoachRecoveryCheckIn] {
-        let lower = start.map { Self.civilDate($0) }, upper = end.map { Self.civilDate($0) }
-        return try context.fetch(FetchDescriptor<CoachRecoveryCheckIn>(sortBy: [SortDescriptor(\.civilDate, order: .reverse)]))
-            .filter { (lower == nil || $0.civilDate >= lower!) && (upper == nil || $0.civilDate <= upper!) }
+    func recoveryLogs() throws -> [CoachRecoveryCheckIn] {
+        try context.fetch(FetchDescriptor<CoachRecoveryCheckIn>(sortBy: [SortDescriptor(\.civilDate, order: .reverse)]))
     }
 
     func nutritionTarget(on date: Date) throws -> CoachNutritionTargetPeriod? {
@@ -30,13 +26,10 @@ extension CoachRepository {
         return try transaction { isolated in
             let key = Self.civilDate(date)
             let records = try isolated.fetch(FetchDescriptor<CoachNutritionLog>())
-            if let id {
-                guard let selected = records.first(where: { $0.id == id }) else { throw CoachRepositoryError.missingRecord }
-                guard selected.civilDate == key else { throw CoachRepositoryError.dateCollision }
-            }
             let sameDay = records.filter { $0.civilDate == key }
-            if id == nil && sameDay.count > 1 { throw CoachRepositoryError.dateCollision }
-            let record = id.flatMap { selected in records.first { $0.id == selected } } ?? sameDay.first ?? CoachNutritionLog()
+            guard sameDay.count <= 1 else { throw CoachRepositoryError.dateCollision }
+            if let id, sameDay.first?.id != id { throw CoachRepositoryError.missingRecord }
+            let record = sameDay.first ?? CoachNutritionLog()
             if record.modelContext == nil { isolated.insert(record); record.civilDate = key; record.timeZoneIdentifier = TimeZone.current.identifier; record.targetSnapshotData = targetData }
             record.calories = calories; record.protein = protein; record.carbs = carbs; record.fat = fat
             record.notes = notes; record.statusRaw = isFinal ? "final" : "draft"; record.updatedAt = Date()
@@ -54,13 +47,10 @@ extension CoachRepository {
         return try transaction { isolated in
             let key = Self.civilDate(date)
             let records = try isolated.fetch(FetchDescriptor<CoachRecoveryCheckIn>())
-            if let id {
-                guard let selected = records.first(where: { $0.id == id }) else { throw CoachRepositoryError.missingRecord }
-                guard selected.civilDate == key else { throw CoachRepositoryError.dateCollision }
-            }
             let sameDay = records.filter { $0.civilDate == key }
-            if id == nil && sameDay.count > 1 { throw CoachRepositoryError.dateCollision }
-            let record = id.flatMap { selected in records.first { $0.id == selected } } ?? sameDay.first ?? CoachRecoveryCheckIn()
+            guard sameDay.count <= 1 else { throw CoachRepositoryError.dateCollision }
+            if let id, sameDay.first?.id != id { throw CoachRepositoryError.missingRecord }
+            let record = sameDay.first ?? CoachRecoveryCheckIn()
             if record.modelContext == nil { isolated.insert(record); record.civilDate = key; record.timeZoneIdentifier = TimeZone.current.identifier }
             record.manualSleepHours = manualSleepHours; record.soreness = soreness; record.energy = energy
             record.painScore = painScore; record.painLocation = painLocation; record.notes = notes; record.updatedAt = Date()
@@ -119,8 +109,22 @@ extension CoachRepository {
 
     func weights() throws -> [WeightEntry] { try context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])) }
 
-    func deleteNutrition(id: UUID) throws { try transaction { context in if let row = try context.fetch(FetchDescriptor<CoachNutritionLog>()).first(where: { $0.id == id }) { context.delete(row) } } }
-    func deleteRecovery(id: UUID) throws { try transaction { context in if let row = try context.fetch(FetchDescriptor<CoachRecoveryCheckIn>()).first(where: { $0.id == id }) { context.delete(row) } } }
+    func deleteNutrition(id: UUID, date: Date) throws {
+        try transaction { context in
+            let rows = try context.fetch(FetchDescriptor<CoachNutritionLog>()).filter { $0.civilDate == Self.civilDate(date) }
+            guard rows.count == 1, let row = rows.first, row.id == id else { throw CoachRepositoryError.dateCollision }
+            context.delete(row)
+        }
+    }
+
+    func deleteRecovery(id: UUID, date: Date) throws {
+        try transaction { context in
+            let rows = try context.fetch(FetchDescriptor<CoachRecoveryCheckIn>()).filter { $0.civilDate == Self.civilDate(date) }
+            guard rows.count == 1, let row = rows.first, row.id == id else { throw CoachRepositoryError.dateCollision }
+            context.delete(row)
+        }
+    }
+
     func deleteWaist(id: UUID) throws { try transaction { context in if let row = try context.fetch(FetchDescriptor<CoachWaistMeasurement>()).first(where: { $0.id == id }) { context.delete(row) } } }
 
     private static func validate(_ value: Double?, field: String, upper: Double = 1_000_000) throws {
@@ -146,12 +150,5 @@ extension CoachRepository {
             row.calories = calories; row.protein = protein; row.carbs = carbs; row.fat = fat; row.notes = notes
             isolated.insert(row); return row.id
         }
-    }
-}
-
-extension CoachRepository {
-    @discardableResult
-    func saveNutritionTarget(effectiveDate: Date, calories: Double?, protein: Double?, carbs: Double?, fat: Double?, notes: String? = nil) throws -> UUID {
-        try saveNutritionTarget(date: effectiveDate, calories: calories, protein: protein, carbs: carbs, fat: fat, notes: notes)
     }
 }

@@ -92,8 +92,4 @@ enum RunPlanCatalog {
         if style.hasPrefix("speed") { return 12 }
         return 10
     }
-
-    static func template(id: String) -> RunPlanTemplateDescriptor? {
-        allTemplates.first { $0.id == id }
-    }
 }

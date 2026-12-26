@@ -24,21 +24,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         return app
     }
 
-    private func attachScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<8 {
-            if element.exists && element.isHittable { return }
-            app.swipeUp()
-        }
-        XCTAssertTrue(element.exists && element.isHittable, "Expected element to be visible: \(app.debugDescription)")
-    }
-
     private func checkPickerAlignment(in app: XCUIApplication) {
         let close = app.buttons["exercise_picker.close"]
         let add = app.buttons["exercise_picker.add_custom"]
@@ -61,7 +46,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
     private func startWorkoutAndOpenCatalog(_ app: XCUIApplication) {
         let start = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
-        reveal(start, in: app)
+        revealBySwipingUp(start, in: app)
         start.tap()
         openCatalog(app)
     }
@@ -69,7 +54,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
     private func openCatalog(_ app: XCUIApplication) {
         let add = app.buttons["workout.addExercise"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
-        reveal(add, in: app)
+        revealBySwipingUp(add, in: app)
         add.tap()
         XCTAssertTrue(app.buttons["exercise_picker.close"].waitForExistence(timeout: 10))
     }
@@ -190,7 +175,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         reps.typeText("3")
         app.navigationBars["Edit Set"].buttons["Done"].tap()
         let action = app.buttons["Preview form for \(name)"]
-        reveal(action, in: app)
+        revealBySwipingUp(action, in: app)
         action.tap()
         checkMotion("backTuck", in: app)
         XCTAssertTrue(app.staticTexts[name].exists)
@@ -271,17 +256,17 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         card.tap()
         let demo = app.buttons["Preview form for Romanian Deadlift"]
         XCTAssertTrue(app.navigationBars["Template"].waitForExistence(timeout: 5))
-        reveal(demo, in: app)
+        revealBySwipingUp(demo, in: app)
         attachScreenshot("template-exercises")
         demo.tap()
         checkMotion("dumbbellRDL", in: app)
         let begin = app.buttons.matching(NSPredicate(
             format: "label == 'Start Workout' AND identifier != 'home.quickActions.startWorkout'"
         )).firstMatch
-        reveal(begin, in: app)
+        revealBySwipingUp(begin, in: app)
         begin.tap()
         XCTAssertTrue(app.buttons["workout.addExercise"].waitForExistence(timeout: 10), app.debugDescription)
-        reveal(demo, in: app)
+        revealBySwipingUp(demo, in: app)
         attachScreenshot("workout-exercises")
         demo.tap()
         checkMotion("dumbbellRDL", in: app)
@@ -331,7 +316,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(workouts.waitForExistence(timeout: 15))
         workouts.tap()
         let history = app.staticTexts["3 exercises • 3 sets"].firstMatch
-        reveal(history, in: app)
+        revealBySwipingUp(history, in: app)
         history.tap()
         openCatalog(app)
         let row = app.buttons.containing(.staticText, identifier: "Abductor").firstMatch
@@ -340,7 +325,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["workout.addExercise"].waitForExistence(timeout: 8))
         let set = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "8 reps @ 320")).firstMatch
-        reveal(set, in: app)
+        revealBySwipingUp(set, in: app)
         set.tap()
         let reps = app.textFields["Reps"]
         XCTAssertTrue(reps.waitForExistence(timeout: 8))
@@ -365,11 +350,11 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         defer { app.terminate() }
         let start = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
-        reveal(start, in: app)
+        revealBySwipingUp(start, in: app)
         start.tap()
         let add = app.buttons["workout.addExercise"]
         for attempt in 1...2 {
-            reveal(add, in: app)
+            revealBySwipingUp(add, in: app)
             add.tap()
             let row = app.buttons.containing(.staticText, identifier: "Abductor").firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -395,13 +380,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
     func testPickerAlignmentAtLargeText() {
         let app = launchApp(largeText: true)
         defer { app.terminate() }
-        let start = app.buttons["home.quickActions.startWorkout"]
-        XCTAssertTrue(start.waitForExistence(timeout: 15))
-        reveal(start, in: app)
-        start.tap()
-        let add = app.buttons["workout.addExercise"]
-        reveal(add, in: app)
-        add.tap()
+        startWorkoutAndOpenCatalog(app)
         XCTAssertTrue(app.searchFields["exercise_picker.search"].waitForExistence(timeout: 10))
         checkPickerAlignment(in: app)
         attachScreenshot("picker-large-text")
@@ -410,13 +389,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
     func testLargeTextHistoryInMultiSelect() {
         let app = launchApp(largeText: true, fixture: "picker_history")
         defer { app.terminate() }
-        let start = app.buttons["home.quickActions.startWorkout"]
-        XCTAssertTrue(start.waitForExistence(timeout: 15))
-        reveal(start, in: app)
-        start.tap()
-        let add = app.buttons["workout.addExercise"]
-        reveal(add, in: app)
-        add.tap()
+        startWorkoutAndOpenCatalog(app)
         let multi = app.buttons["exercise_picker.multi_select"]
         XCTAssertTrue(multi.waitForExistence(timeout: 10))
         multi.tap()
@@ -439,11 +412,11 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         defer { app.terminate() }
         let start = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
-        reveal(start, in: app)
+        revealBySwipingUp(start, in: app)
         start.tap()
         let add = app.buttons["workout.addExercise"]
         func pick(_ name: String) {
-            reveal(add, in: app)
+            revealBySwipingUp(add, in: app)
             add.tap()
             let search = app.searchFields["exercise_picker.search"]
             XCTAssertTrue(search.waitForExistence(timeout: 10))
@@ -462,12 +435,12 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         app.navigationBars["Edit Set"].buttons["Done"].tap()
         let amount = 41.25.formatted(.number.grouping(.never).precision(.fractionLength(1...3)))
         let saved = app.buttons.containing(.staticText, identifier: "8 reps @ \(amount) lbs").firstMatch
-        reveal(saved, in: app)
+        revealBySwipingUp(saved, in: app)
         saved.tap()
         XCTAssertTrue(weight.waitForExistence(timeout: 5))
         XCTAssertEqual(weight.value as? String, "41.25")
         app.navigationBars["Edit Set"].buttons["Done"].tap()
-        reveal(add, in: app)
+        revealBySwipingUp(add, in: app)
         add.tap()
         let search = app.searchFields["exercise_picker.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
@@ -499,7 +472,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         let app = launchApp()
         defer { app.terminate() }
 
-        // 1. Cycle through all 5 main tabs cleanly.
         XCTAssertTrue(tabButton("Home", in: app).waitForExistence(timeout: 15), app.debugDescription)
         for tabName in ["Workouts", "Coach", "Runs", "Weight", "Home"] {
             let tab = tabButton(tabName, in: app)
@@ -507,17 +479,15 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
             tab.tap()
         }
 
-        // 2. Start a manual workout from Home quick action.
         let startWorkout = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(startWorkout.waitForExistence(timeout: 10), app.debugDescription)
-        reveal(startWorkout, in: app)
+        revealBySwipingUp(startWorkout, in: app)
         startWorkout.tap()
 
         let addExercise = app.buttons["Add Exercise"]
-        reveal(addExercise, in: app)
+        revealBySwipingUp(addExercise, in: app)
         addExercise.tap()
 
-        // 3. Verify Liquid Glass Exercise Catalog Picker opens; test equipment chip + Saved tab.
         let searchField = app.searchFields["exercise_picker.search"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         checkPickerAlignment(in: app)
@@ -548,7 +518,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(benchButton.isHittable, "Bench Press should be visible and hittable after post-scroll search")
         attachScreenshot("02-picker-search-after-scroll")
 
-        // 5. Open Edit Set: verify Reps and Weight focus cleanly without Cut/Copy/AutoFill popup.
         benchButton.tap()
         let repsField = app.textFields["Reps"]
         let weightField = app.textFields["Weight"]
@@ -562,14 +531,12 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertFalse(app.menuItems["Copy"].exists, "Edit menu should not pop up when tapping Weight")
         attachScreenshot("04-edit-set-weight-focused")
 
-        // 6. Cancel new set: verify zero-rep placeholder is removed cleanly.
         app.navigationBars["Edit Set"].buttons["Cancel"].tap()
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.staticTexts["Bench Press"].exists, "Canceled new set should not remain in workout")
         attachScreenshot("05-after-cancel-clean")
 
-        // 7. Re-add Bench Press, type 8 reps @ 135 lbs cleanly without doubleTap/selectAll workarounds.
-        reveal(addExercise, in: app)
+        revealBySwipingUp(addExercise, in: app)
         addExercise.tap()
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         searchField.tap()
@@ -585,11 +552,10 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         app.navigationBars["Edit Set"].buttons["Done"].tap()
 
         let recordedSet = app.staticTexts["8 reps @ 135.0 lbs"]
-        reveal(recordedSet, in: app)
+        revealBySwipingUp(recordedSet, in: app)
         XCTAssertTrue(recordedSet.exists, app.debugDescription)
 
-        // 8. Re-open picker to verify Est. 1RM and Max weight badges render for the logged Bench Press set.
-        reveal(addExercise, in: app)
+        revealBySwipingUp(addExercise, in: app)
         addExercise.tap()
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         searchField.tap()
@@ -600,7 +566,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(maxWeight.waitForExistence(timeout: 5), app.debugDescription)
         attachScreenshot("06-picker-with-est-1rm")
 
-        // 9. Select Bench Press again and verify Edit Set shows the previous reps & weight as placeholders.
         benchButton.tap()
         XCTAssertTrue(repsField.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(repsField.placeholderValue, "8", app.debugDescription)
@@ -635,7 +600,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         attachScreenshot("custom-01-duplicate-banner")
         app.buttons["exercise_picker.custom.add"].tap()
 
-        // Both the custom sheet and the picker dismiss; the set editor opens for the built-in.
         let repsField = app.textFields["Reps"]
         XCTAssertTrue(repsField.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(nameField.exists, "Custom exercise sheet should be dismissed")
@@ -644,8 +608,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         app.navigationBars["Edit Set"].buttons["Cancel"].tap()
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
 
-        // 2. The catalog still has exactly one Front Squats row and no custom duplicate.
-        reveal(addExercise, in: app)
+        revealBySwipingUp(addExercise, in: app)
         addExercise.tap()
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         searchField.tap()
@@ -658,7 +621,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(frontSquatRows.firstMatch.label.contains("Barbell"),
                       "Built-in equipment must not be overridden: \(frontSquatRows.firstMatch.label)")
 
-        // 3. A genuinely new name creates a custom exercise and dismisses both sheets cleanly.
         addCustom.tap()
         XCTAssertTrue(nameField.waitForExistence(timeout: 10), app.debugDescription)
         nameField.tap()
@@ -671,8 +633,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         app.navigationBars["Edit Set"].buttons["Done"].tap()
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
 
-        // 4. Saved shows the new exercise under My Exercises.
-        reveal(addExercise, in: app)
+        revealBySwipingUp(addExercise, in: app)
         addExercise.tap()
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), app.debugDescription)
         app.buttons["exercise_picker.tab.saved"].tap()
@@ -716,7 +677,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertFalse(introText.waitForExistence(timeout: 2), "Tapping X should hide intro banner immediately")
         XCTAssertFalse(introBanner.exists, "Intro banner container should be removed after pressing X")
 
-        // Close and reopen picker to confirm intro banner never comes back.
         app.buttons["exercise_picker.close"].tap()
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
         addExercise.tap()
@@ -725,7 +685,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         checkPickerAlignment(in: app)
         attachScreenshot("picker-after-dismissal")
 
-        // 2. Equipment filter chips + downward scroll stability.
         let barbellChip = app.buttons["exercise_picker.equipment.barbell"]
         XCTAssertTrue(barbellChip.waitForExistence(timeout: 5), app.debugDescription)
         barbellChip.tap()
@@ -770,7 +729,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         clearSearch.tap()
         XCTAssertTrue(clearSearch.waitForNonExistence(timeout: 3))
 
-        // 4. Long-press animated Form Preview context menu + Save Exercise + Saved tab verification.
         let bwSquat = app.buttons.containing(.staticText, identifier: "Bodyweight Squats").firstMatch
         XCTAssertTrue(bwSquat.waitForExistence(timeout: 8), app.debugDescription)
         bwSquat.press(forDuration: 1.0)
@@ -802,7 +760,6 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         attachScreenshot("qa-07-multi-select-add-2")
         addSelected.tap()
 
-        // Picker dismisses cleanly and both exercises are present in the workout session.
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Bodyweight Squats"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Bulgarian Split Squats"].waitForExistence(timeout: 5), app.debugDescription)

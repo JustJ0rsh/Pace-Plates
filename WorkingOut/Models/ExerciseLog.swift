@@ -82,12 +82,9 @@ final class ExerciseLog {
 
     // Uses the isolation flag to return the effective total reps
     var effectiveReps: Int {
-        isIsolated ? reps * 2 : reps
-    }
-
-    // Show a multiplier tag when isolation is enabled
-    var isolationMultiplierText: String? {
-        isIsolated ? "x2" : nil
+        guard isIsolated else { return reps }
+        let (total, overflow) = reps.multipliedReportingOverflow(by: 2)
+        return overflow ? 0 : total
     }
 
     // Display-friendly reps string (e.g., "12 reps" or "12 x 2")

@@ -18,7 +18,6 @@ final class UserProfileStore {
         var heightUnit: String? = nil
         var weightUnit: String? = nil
         var unitReviewRequired: Bool? = nil
-        var isEmpty: Bool { age == 0 && sex.isEmpty && heightValue == 0 && targetWeight == 0 }
     }
 
     enum ReadResult { case found(Data), missing, unavailable }
@@ -101,13 +100,26 @@ final class UserProfileStore {
     @discardableResult
     func saveProfile(age: Int, sex: String, height: Double, heightUnit: String, targetWeight: Double, weightUnit: String) -> Bool {
         guard let heightUnit = Self.heightUnit(heightUnit), let weightUnit = Self.weightUnit(weightUnit) else { return false }
-        return commit(Profile(age: max(0, age), sex: sex, heightValue: Self.measurement(height), targetWeight: Self.measurement(targetWeight), heightUnit: heightUnit, weightUnit: weightUnit))
+        var value = resolvedProfile
+        value.age = max(0, age)
+        value.sex = sex
+        // A blank field may represent a quarantined measurement hidden during onboarding.
+        if storedHeightUnit != nil || profile.heightValue == 0 || (height.isFinite && height > 0) {
+            value.heightValue = Self.measurement(height)
+            value.heightUnit = value.heightValue > 0 ? heightUnit : nil
+        }
+        if storedWeightUnit != nil || profile.targetWeight == 0 || (targetWeight.isFinite && targetWeight > 0) {
+            value.targetWeight = Self.measurement(targetWeight)
+            value.weightUnit = value.targetWeight > 0 ? weightUnit : nil
+        }
+        if value == resolvedProfile, storageError == nil { return isAvailable }
+        return commit(value)
     }
 
     /// Convert from the units stored beside each value, so retries and callers
     /// that already changed display preferences cannot convert a value twice.
     @discardableResult
-    func changeMeasurementSystem(to system: String) -> Bool {
+    func changeMeasurementSystem(to system: String, saveHistory: () throws -> Void = {}) rethrows -> Bool {
         guard system == "metric" || system == "imperial", isAvailable else { return false }
         let heightUnit = system == "metric" ? "cm" : "in", weightUnit = system == "metric" ? "kg" : "lbs"
         var value = resolvedProfile
@@ -115,7 +127,15 @@ final class UserProfileStore {
         else if profile.heightValue == 0 { value.heightUnit = heightUnit }
         if let source = storedWeightUnit { value.targetWeight = UnitConverter.weight(profile.targetWeight, from: source, to: weightUnit); value.weightUnit = weightUnit }
         else if profile.targetWeight == 0 { value.weightUnit = weightUnit }
+        let previous = resolvedProfile
         guard commit(value) else { return false }
+        do {
+            try saveHistory()
+        } catch {
+            // The stored unit tags still preserve the measurement if Keychain becomes unavailable.
+            _ = commit(previous)
+            throw error
+        }
         defaults.set(system, forKey: "measurementSystem"); defaults.set(heightUnit, forKey: "heightUnit")
         defaults.set(weightUnit, forKey: "weightUnit"); defaults.set(system == "metric" ? "km" : "mi", forKey: "distanceUnit")
         return true
@@ -162,7 +182,7 @@ final class UserProfileStore {
         if needsUnitReview { defaults.set(true, forKey: Self.unitReviewKey) }
         let value = resolvedProfile
         let needsWrite: Bool
-        if case .missing = result { needsWrite = true } else { needsWrite = value != loaded || (needsUnitReview && loaded.unitReviewRequired != true) }
+        if case .missing = result { needsWrite = loaded != Profile() } else { needsWrite = value != loaded || (needsUnitReview && loaded.unitReviewRequired != true) }
         if !needsWrite || commit(value) { Self.legacyDefaultsKeys.forEach { defaults.removeObject(forKey: $0) } }
         restoreUnitPreferences()
     }
@@ -227,6 +247,14 @@ final class UserProfileStore {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    static func removeSyntheticProfileForTesting() -> Bool {
+        guard AppLaunchConfiguration.current.naturalProfileTestScope != nil else { return false }
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+        if case .missing = readFromKeychain() { return true }
+        return false
+    }
+
     static func seedSyntheticProfileForTesting(_ profile: Profile) -> Bool {
         guard AppLaunchConfiguration.current.usesNaturalProfileForTesting,
               let data = try? JSONEncoder().encode(profile) else { return false }
@@ -244,8 +272,12 @@ final class UserProfileStore {
 
     var naturalProfileTestStatus: String {
         guard AppLaunchConfiguration.current.usesNaturalProfileForTesting else { return "disabled" }
-        let matches: Bool
-        if case let .found(data) = Self.readFromKeychain() { matches = (try? JSONDecoder().decode(Profile.self, from: data)) == profile } else { matches = false }
+        let matches: String
+        switch Self.readFromKeychain() {
+        case .found(let data): matches = String((try? JSONDecoder().decode(Profile.self, from: data)) == profile)
+        case .missing: matches = "missing"
+        case .unavailable: matches = "unavailable"
+        }
         let cleared = Self.legacyDefaultsKeys.allSatisfy { defaults.object(forKey: $0) == nil }
         return "keychain=\(matches);defaultsCleared=\(cleared);age=\(profile.age);height=\(heightValue);target=\(targetWeight);sex=\(profile.sex)"
     }

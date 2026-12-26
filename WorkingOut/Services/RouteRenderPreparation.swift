@@ -11,7 +11,8 @@ enum RoutePaceClass: Sendable {
     case high
 }
 
-struct RouteRenderSegment: Sendable {
+struct RouteRenderSegment: Sendable, Identifiable {
+    let id = UUID()
     let points: [CLLocationCoordinate2D]
     let pace: RoutePaceClass
 }
@@ -136,7 +137,6 @@ struct RouteRenderPreparation: Sendable {
 
     static func make(
         from locations: Data,
-        duration: TimeInterval,
         parameters: RouteRenderParameters = RouteRenderParameters()
     ) -> RouteRenderPreparation {
         guard !locations.isEmpty,
@@ -179,18 +179,14 @@ struct RouteRenderPreparation: Sendable {
         let last = points[points.count - 1]
         let interiorLimit = maxPoints - 2
         let interiorCount = points.count - 2
-        if interiorCount <= interiorLimit { return points }
 
         var trimmed: [RunCoordinate] = [first]
         trimmed.reserveCapacity(maxPoints)
         let step = Double(interiorCount) / Double(interiorLimit)
-        var lastIndex = 0
         for i in 1...interiorLimit {
             let raw = Int((Double(i) * step).rounded(.down))
             let index = min(max(1, raw), points.count - 2)
-            if index == lastIndex { continue }
             trimmed.append(points[index])
-            lastIndex = index
         }
         trimmed.append(last)
         return trimmed
@@ -219,10 +215,7 @@ struct RouteRenderPreparation: Sendable {
                 // Legacy or invalid timing cannot establish a segment's speed.
                 pace = .unknown
             }
-            if currentPace == nil {
-                currentPace = pace
-                currentPoints = [a, b]
-            } else if pace == currentPace {
+            if pace == currentPace {
                 currentPoints.append(b)
             } else {
                 if currentPoints.count >= 2, let currentPace {

@@ -71,8 +71,9 @@ final class RunAssistantService {
         from template: RunPlanTemplateDescriptor,
         profile: RunAssistantProfile,
         startDate: Date,
-        context: ModelContext
-    ) -> RunningPlan {
+        context: ModelContext,
+        activate: Bool
+    ) -> RunningPlan? {
         let now = Date()
         let normalizedStartDate = Calendar.current.startOfDay(for: startDate)
         let plan = RunningPlan(
@@ -92,112 +93,109 @@ final class RunAssistantService {
             aiPrompt: nil
         )
 
-        context.insert(plan)
-
-        let blueprints = blueprintsForTemplate(template, profile: profile, startDate: normalizedStartDate, context: context)
-        for item in blueprints {
-            let session = RunningPlanSession(
-                plan: plan,
-                weekIndex: item.weekIndex,
-                dayIndex: item.dayIndex,
-                scheduledDate: scheduledDate(startDate: normalizedStartDate, weekOffset: item.weekIndex, weekday: item.scheduledWeekday),
-                sessionType: item.sessionType,
-                targetDistanceMeters: item.targetDistanceMeters,
-                targetDurationSeconds: item.targetDurationSeconds,
-                targetPaceMinPerMile: item.targetPaceMinPerMile,
-                intensityLevel: item.intensityLevel,
-                notes: item.notes,
-                status: "pending"
-            )
-            context.insert(session)
-        }
-
-        plan.updatedAt = Date()
-        _ = PersistenceSave.commit(context, action: "save changes")
-        return plan
+        let blueprints = blueprintsForTemplate(template, profile: profile, context: context)
+        return savePlan(plan, inserting: blueprints, activate: activate, context: context) ? plan : nil
     }
 
-    func blueprintsForTemplate(
-        _ template: RunPlanTemplateDescriptor,
-        profile: RunAssistantProfile,
-        startDate: Date,
-        context: ModelContext
-    ) -> [RunPlanSessionBlueprint] {
-        buildBuiltInBlueprints(template: template, profile: profile, startDate: startDate, context: context)
+    /// Creation and activation share one commit. Reminders follow only a successful save.
+    func savePlan(
+        _ plan: RunningPlan, inserting blueprints: [RunPlanSessionBlueprint]? = nil,
+        activate: Bool, context: ModelContext,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) -> Bool {
+        var deactivated: [UUID] = []
+        do {
+            try PersistenceSave.transaction(context, save: save) {
+                if activate {
+                    for other in try context.fetch(FetchDescriptor<RunningPlan>()) where other !== plan && other.isActive {
+                        other.isActive = false
+                        other.updatedAt = Date()
+                        deactivated.append(other.id)
+                    }
+                }
+                if let blueprints {
+                    context.insert(plan)
+                    for item in blueprints {
+                        context.insert(RunningPlanSession(
+                            plan: plan, weekIndex: item.weekIndex, dayIndex: item.dayIndex,
+                            scheduledDate: RunAssistantWeekday.scheduledDate(startDate: plan.startDate, weekOffset: item.weekIndex, weekday: item.scheduledWeekday),
+                            sessionType: item.sessionType, targetDistanceMeters: item.targetDistanceMeters,
+                            targetDurationSeconds: item.targetDurationSeconds, targetPaceMinPerMile: item.targetPaceMinPerMile,
+                            intensityLevel: item.intensityLevel, notes: item.notes
+                        ))
+                    }
+                }
+                if activate {
+                    plan.isArchived = false
+                    plan.isActive = true
+                    plan.updatedAt = Date()
+                }
+            }
+        } catch { return false }
+        if activate {
+            for id in deactivated { ReminderService.cancelRunningPlanReminders(planID: id) }
+            reschedulePlanRemindersIfNeeded(for: plan)
+        }
+        return true
     }
 
     @discardableResult
     func setActivePlan(_ planID: UUID, context: ModelContext) -> Bool {
-        guard let allPlans = try? context.fetch(FetchDescriptor<RunningPlan>()),
-              let activePlan = allPlans.first(where: { $0.id == planID }) else {
-            return false
-        }
-        var deactivatedPlanIDs: [UUID] = []
+        guard let plan = fetchPlan(id: planID, context: context) else { return false }
+        return savePlan(plan, activate: true, context: context)
+    }
 
-        for plan in allPlans {
-            if plan.id == planID {
-                plan.isArchived = false
-                plan.isActive = true
+    func updateProfile(_ profile: RunAssistantProfile, for plan: RunningPlan, context: ModelContext) -> Bool {
+        guard fetchPlan(id: plan.id, context: context) === plan, let snapshot = profile.asJSONString() else { return false }
+        do {
+            try PersistenceSave.transaction(context) {
+                plan.profileSnapshotJSON = snapshot
                 plan.updatedAt = Date()
-            } else if plan.isActive {
-                plan.isActive = false
-                plan.updatedAt = Date()
-                deactivatedPlanIDs.append(plan.id)
             }
-        }
-
-        guard PersistenceSave.commit(context, action: "activate running plan") else {
-            context.rollback()
-            return false
-        }
-
-        for id in deactivatedPlanIDs {
-            ReminderService.cancelRunningPlanReminders(planID: id)
-        }
-        reschedulePlanRemindersIfNeeded(for: activePlan)
+        } catch { return false }
+        reschedulePlanRemindersIfNeeded(for: plan)
         return true
     }
 
-    func archivePlan(_ planID: UUID, context: ModelContext) {
-        guard let plan = fetchPlan(id: planID, context: context) else { return }
-        plan.isArchived = true
-        plan.isActive = false
-        plan.updatedAt = Date()
+    @discardableResult
+    func archivePlan(_ planID: UUID, context: ModelContext) -> Bool {
+        guard let plan = fetchPlan(id: planID, context: context) else { return false }
+        do {
+            try PersistenceSave.transaction(context) {
+                plan.isArchived = true
+                plan.isActive = false
+                plan.updatedAt = Date()
+            }
+        } catch { return false }
         ReminderService.cancelRunningPlanReminders(planID: planID)
-        _ = PersistenceSave.commit(context, action: "save changes")
+        return true
     }
 
     func markSession(
         _ sessionID: UUID,
         status: String,
         completionSource: String?,
-        completedRunSessionID: UUID?,
         context: ModelContext
-    ) {
-        guard let session = fetchSession(id: sessionID, context: context) else { return }
-
-        if status != "completed" {
-            if let linkedRun = session.completedRun,
-               linkedRun.plannedSession?.id == session.id {
-                linkedRun.plannedSession = nil
-                linkedRun.plannedSessionID = nil
+    ) -> Bool {
+        guard let session = fetchSession(id: sessionID, context: context) else { return false }
+        do {
+            try PersistenceSave.transaction(context) {
+                updateStatus(session, status: status, completionSource: completionSource)
             }
-            session.completedRun = nil
-        } else if let completedRunSessionID,
-                  let linkedRun = fetchRun(id: completedRunSessionID, context: context) {
-            associate(
-                linkedRun,
-                with: session,
-                recordsLaunchIdentity: completionSource == "tracked"
-            )
-        }
+            return true
+        } catch { return false }
+    }
 
+    /// Caller saves this change with its projected Coach occurrence, if present.
+    func updateStatus(_ session: RunningPlanSession, status: String, completionSource: String?) {
+        if status != "completed" {
+            unlinkCompletedRun(from: session)
+        }
         session.status = status
         session.completionSource = completionSource
-        session.completedRunSessionID = completedRunSessionID
+        session.completedRunSessionID = nil
         session.completedAt = (status == "completed" || status == "skipped") ? Date() : nil
         session.plan?.updatedAt = Date()
-        _ = PersistenceSave.commit(context, action: "save changes")
     }
 
     /// Associates a newly tracked run with the exact scheduled session that
@@ -223,11 +221,19 @@ final class RunAssistantService {
         return true
     }
 
-    func updateSessionIntensity(_ sessionID: UUID, intensityLevel: String, context: ModelContext) {
-        guard let session = fetchSession(id: sessionID, context: context) else { return }
-        session.intensityLevel = intensityLevel
-        session.plan?.updatedAt = Date()
-        _ = PersistenceSave.commit(context, action: "save changes")
+    func updateSessionIntensity(_ sessionID: UUID, intensityLevel: String, context: ModelContext) -> Bool {
+        guard let session = fetchSession(id: sessionID, context: context) else { return false }
+        do {
+            try PersistenceSave.transaction(context) {
+                session.intensityLevel = intensityLevel
+                session.plan?.updatedAt = Date()
+            }
+            return true
+        } catch { return false }
+    }
+
+    static func canMove(_ session: RunningPlanSession) -> Bool {
+        session.status == "pending" && session.completedRun == nil && session.completedRunSessionID == nil
     }
 
     func moveRestDay(
@@ -236,27 +242,33 @@ final class RunAssistantService {
         fromWeekday: Int,
         toWeekday: Int,
         context: ModelContext
-    ) {
+    ) -> Bool {
         guard let plan = fetchPlan(id: planID, context: context),
-              let sessions = plan.sessions else { return }
+              let sessions = plan.sessions else { return false }
 
-        let targetWeek = sessions.filter { $0.weekIndex == weekIndex }
-
-        guard let restToMove = targetWeek.first(where: {
-            $0.sessionType == "rest" && RunAssistantWeekday.weekday(of: $0.scheduledDate ?? plan.startDate) == fromWeekday
-        }),
-        let sessionToSwap = targetWeek.first(where: {
-            $0.sessionType != "rest" && RunAssistantWeekday.weekday(of: $0.scheduledDate ?? plan.startDate) == toWeekday
-        }) else {
-            return
+        let byDay = RecordIdentityLookup.uniqueIndex(sessions.filter { $0.weekIndex == weekIndex }) {
+            RunAssistantWeekday.weekday(of: $0.scheduledDate ?? plan.startDate)
         }
+        guard let restToMove = byDay[fromWeekday], restToMove.sessionType == "rest", Self.canMove(restToMove),
+              let sessionToSwap = byDay[toWeekday], sessionToSwap.sessionType != "rest", Self.canMove(sessionToSwap)
+        else { return false }
+        do {
+            try PersistenceSave.transaction(context) {
+                swapRestDay(restToMove, with: sessionToSwap)
+                plan.updatedAt = Date()
+            }
+        } catch { return false }
+        reschedulePlanRemindersIfNeeded(for: plan)
+        return true
+    }
 
-        let oldType = sessionToSwap.sessionType
-        let oldIntensity = sessionToSwap.intensityLevel
-        let oldDistance = sessionToSwap.targetDistanceMeters
-        let oldDuration = sessionToSwap.targetDurationSeconds
-        let oldPace = sessionToSwap.targetPaceMinPerMile
-        let oldNotes = sessionToSwap.notes
+    private func swapRestDay(_ restToMove: RunningPlanSession, with sessionToSwap: RunningPlanSession) {
+        restToMove.sessionType = sessionToSwap.sessionType
+        restToMove.intensityLevel = sessionToSwap.intensityLevel
+        restToMove.targetDistanceMeters = sessionToSwap.targetDistanceMeters
+        restToMove.targetDurationSeconds = sessionToSwap.targetDurationSeconds
+        restToMove.targetPaceMinPerMile = sessionToSwap.targetPaceMinPerMile
+        restToMove.notes = sessionToSwap.notes
 
         sessionToSwap.sessionType = "rest"
         sessionToSwap.intensityLevel = "easy"
@@ -264,33 +276,22 @@ final class RunAssistantService {
         sessionToSwap.targetDurationSeconds = nil
         sessionToSwap.targetPaceMinPerMile = nil
         sessionToSwap.notes = "Moved to rest day"
-
-        restToMove.sessionType = oldType
-        restToMove.intensityLevel = oldIntensity
-        restToMove.targetDistanceMeters = oldDistance
-        restToMove.targetDurationSeconds = oldDuration
-        restToMove.targetPaceMinPerMile = oldPace
-        restToMove.notes = oldNotes
-
-        plan.updatedAt = Date()
-        reschedulePlanRemindersIfNeeded(for: plan)
-        _ = PersistenceSave.commit(context, action: "save changes")
-
     }
 
     func reconcileCompletions(activePlan: RunningPlan, runs: [RunningSession], context: ModelContext) {
-        guard let sessions = activePlan.sessions, !sessions.isEmpty else { return }
+        guard let sessions = activePlan.sessions, !sessions.isEmpty,
+              fetchPlan(id: activePlan.id, context: context) === activePlan,
+              let allSessions = try? context.fetch(FetchDescriptor<RunningPlanSession>()) else { return }
+        let uniqueSessions = RecordIdentityLookup.uniqueIndex(allSessions, by: \.id)
+        let uniqueRuns = RecordIdentityLookup.uniqueIndex(runs, by: \.id)
+        let unambiguous = sessions.filter { uniqueSessions[$0.id] === $0 }
+        guard !unambiguous.isEmpty else { return }
         var didMutate = false
 
         // Heal previously auto-completed sessions that were matched before the plan started.
-        for session in sessions where session.status == "completed" && session.completionSource == "auto" {
+        for session in unambiguous where session.status == "completed" && session.completionSource == "auto" {
             if let completedAt = session.completedAt, completedAt < activePlan.startDate {
-                if let linkedRun = session.completedRun,
-                   linkedRun.plannedSession?.id == session.id {
-                    linkedRun.plannedSession = nil
-                    linkedRun.plannedSessionID = nil
-                }
-                session.completedRun = nil
+                unlinkCompletedRun(from: session)
                 session.status = "pending"
                 session.completionSource = nil
                 session.completedAt = nil
@@ -300,10 +301,10 @@ final class RunAssistantService {
         }
 
         let eligibleRuns = runs
-            .filter { $0.canonicalPlannedSessionID == nil && ["running", "walking", "hiking"].contains($0.activityType) && $0.date >= activePlan.startDate }
+            .filter { uniqueRuns[$0.id] === $0 && $0.canonicalPlannedSessionID == nil && ["running", "walking", "hiking"].contains($0.activityType) && $0.date >= activePlan.startDate }
             .sorted { $0.date < $1.date }
 
-        var pendingSessions = sessions
+        var pendingSessions = unambiguous
             .filter { $0.status == "pending" }
             .sorted { lhs, rhs in
                 if lhs.weekIndex == rhs.weekIndex {
@@ -318,12 +319,12 @@ final class RunAssistantService {
         // that exact relationship before considering legacy heuristic matches.
         for run in eligibleRuns {
             guard let plannedSessionID = run.plannedSessionID,
-                  let session = sessions.first(where: { $0.id == plannedSessionID }) else {
+                  let session = uniqueSessions[plannedSessionID], session.plan === activePlan else {
                 continue
             }
 
-            let needsAssociation = run.plannedSession?.id != session.id
-                || session.completedRun?.id != run.id
+            let needsAssociation = run.plannedSession !== session
+                || session.completedRun !== run
             associate(run, with: session, recordsLaunchIdentity: true)
             if needsAssociation
                 || session.status != "completed"
@@ -344,7 +345,7 @@ final class RunAssistantService {
             guard run.plannedSessionID == nil else { continue }
             guard !usedRunIDs.contains(run.id) else { continue }
 
-            let runDistanceMeters = runDistanceInMeters(run)
+            let runDistanceMeters = UnitConverter.distance(run.distance, from: run.distanceUnit, to: "m")
             var bestMatchIndex: Int? = nil
             var bestScore: Double = .greatestFiniteMagnitude
 
@@ -388,14 +389,8 @@ final class RunAssistantService {
         let descriptor = FetchDescriptor<RunningPlan>(
             predicate: #Predicate { $0.isActive == true && $0.isArchived == false }
         )
-        return (try? context.fetch(descriptor))?.first
-    }
-
-    func savedPlans(context: ModelContext) -> [RunningPlan] {
-        let descriptor = FetchDescriptor<RunningPlan>(
-            sortBy: [SortDescriptor(\RunningPlan.updatedAt, order: .reverse)]
-        )
-        return ((try? context.fetch(descriptor)) ?? []).filter { !$0.isArchived }
+        guard let active = try? context.fetch(descriptor), active.count == 1 else { return nil }
+        return active.first
     }
 
     func sessionsForWeek(plan: RunningPlan, weekIndex: Int) -> [RunningPlanSession] {
@@ -430,7 +425,7 @@ final class RunAssistantService {
 
     func autoDisplayWeekIndex(plan: RunningPlan, referenceDate: Date = Date()) -> Int {
         let baseWeek = calendarWeekIndex(plan: plan, referenceDate: referenceDate)
-        let lastWeek = max(0, plan.durationWeeks - 1)
+        let lastWeek = max(1, plan.durationWeeks) - 1
 
         guard isWeekComplete(plan: plan, weekIndex: baseWeek), baseWeek < lastWeek else {
             return baseWeek
@@ -438,15 +433,8 @@ final class RunAssistantService {
         return baseWeek + 1
     }
 
-    func sessionsForCurrentWeek(plan: RunningPlan, referenceDate: Date = Date()) -> [RunningPlanSession] {
-        sessionsForWeek(
-            plan: plan,
-            weekIndex: calendarWeekIndex(plan: plan, referenceDate: referenceDate)
-        )
-    }
-
     func clampedWeekIndex(_ weekIndex: Int, plan: RunningPlan) -> Int {
-        let maxWeek = max(0, plan.durationWeeks - 1)
+        let maxWeek = max(1, plan.durationWeeks) - 1
         return min(max(0, weekIndex), maxWeek)
     }
 
@@ -458,17 +446,20 @@ final class RunAssistantService {
 
     private func fetchPlan(id: UUID, context: ModelContext) -> RunningPlan? {
         let plans = (try? context.fetch(FetchDescriptor<RunningPlan>())) ?? []
-        return plans.first(where: { $0.id == id })
+        return RecordIdentityLookup.uniqueIndex(plans, by: \.id)[id]
     }
 
     private func fetchSession(id: UUID, context: ModelContext) -> RunningPlanSession? {
         let sessions = (try? context.fetch(FetchDescriptor<RunningPlanSession>())) ?? []
-        return sessions.first(where: { $0.id == id })
+        return RecordIdentityLookup.uniqueIndex(sessions, by: \.id)[id]
     }
 
-    private func fetchRun(id: UUID, context: ModelContext) -> RunningSession? {
-        let runs = (try? context.fetch(FetchDescriptor<RunningSession>())) ?? []
-        return runs.first(where: { $0.id == id })
+    private func unlinkCompletedRun(from session: RunningPlanSession) {
+        if let linkedRun = session.completedRun, linkedRun.plannedSession === session {
+            linkedRun.plannedSession = nil
+            linkedRun.plannedSessionID = nil
+        }
+        session.completedRun = nil
     }
 
     private func associate(
@@ -476,11 +467,11 @@ final class RunAssistantService {
         with session: RunningPlanSession,
         recordsLaunchIdentity: Bool
     ) {
-        if let previousRun = session.completedRun, previousRun.id != run.id {
+        if let previousRun = session.completedRun, previousRun !== run {
             previousRun.plannedSession = nil
             previousRun.plannedSessionID = nil
         }
-        if let previousSession = run.plannedSession, previousSession.id != session.id {
+        if let previousSession = run.plannedSession, previousSession !== session {
             previousSession.completedRun = nil
             previousSession.completedRunSessionID = nil
         }
@@ -509,18 +500,14 @@ final class RunAssistantService {
         return result
     }
 
-    private func buildBuiltInBlueprints(
-        template: RunPlanTemplateDescriptor,
+    func blueprintsForTemplate(
+        _ template: RunPlanTemplateDescriptor,
         profile: RunAssistantProfile,
-        startDate: Date,
         context: ModelContext
     ) -> [RunPlanSessionBlueprint] {
-        let weekdays = trainingWeekdays(daysPerWeek: profile.daysPerWeek, longRunWeekday: profile.longRunWeekday)
-        let baselinePace = baselinePaceMinPerMile(
-            context: context,
-            abilityLevel: profile.abilityLevel,
-            profileCurrentAveragePace: profile.currentAveragePaceMinPerMile
-        )
+        let longRunWeekday = min(max(profile.longRunWeekday, 1), 7)
+        let weekdays = trainingWeekdays(daysPerWeek: profile.daysPerWeek, longRunWeekday: longRunWeekday)
+        let baselinePace = baselinePaceMinPerMile(profile: profile, context: context)
         let targetMiles = template.targetDistanceMiles
 
         var output: [RunPlanSessionBlueprint] = []
@@ -531,10 +518,10 @@ final class RunAssistantService {
             for (dayIdx, weekday) in weekdays.enumerated() {
                 let sessionType = sessionTypeForDay(
                     style: template.style,
-                    dayPosition: dayIdx,
+                    dayPosition: dayIdx - (weekday > longRunWeekday ? 1 : 0),
                     dayCount: weekdays.count,
                     weekday: weekday,
-                    longRunWeekday: profile.longRunWeekday
+                    longRunWeekday: longRunWeekday
                 )
 
                 let distanceMiles = targetMilesForSession(
@@ -554,23 +541,6 @@ final class RunAssistantService {
                     totalWeeks: template.durationWeeks,
                     targetMiles: targetMiles
                 )
-
-                if sessionType == "rest" {
-                    output.append(
-                        RunPlanSessionBlueprint(
-                            weekIndex: week,
-                            dayIndex: dayIdx,
-                            scheduledWeekday: weekday,
-                            sessionType: sessionType,
-                            targetDistanceMeters: nil,
-                            targetDurationSeconds: nil,
-                            targetPaceMinPerMile: nil,
-                            intensityLevel: "easy",
-                            notes: notes
-                        )
-                    )
-                    continue
-                }
 
                 let distanceMeters = distanceMiles * 1609.34
                 let durationSeconds = max(0, distanceMiles * paceMinPerMile * 60.0)
@@ -619,22 +589,20 @@ final class RunAssistantService {
         }
     }
 
-    private func baselinePaceMinPerMile(
-        context: ModelContext,
-        abilityLevel: String,
-        profileCurrentAveragePace: Double?
-    ) -> Double {
-        if let profileCurrentAveragePace, profileCurrentAveragePace.isFinite, (5.0...20.0).contains(profileCurrentAveragePace) {
-            return profileCurrentAveragePace
+    func baselinePaceMinPerMile(profile: RunAssistantProfile, context: ModelContext) -> Double {
+        let currentPace = profile.currentAveragePaceMinPerMile
+        if currentPace.isFinite, (5.0...20.0).contains(currentPace) {
+            return currentPace
         }
 
-        let runs = ((try? context.fetch(FetchDescriptor<RunningSession>())) ?? [])
-            .filter { $0.duration > 0 && $0.distance > 0 }
+        let now = Date()
+        let runs = ((try? context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\RunningSession.date, order: .reverse)]))) ?? [])
+            .filter { $0.isRunningActivity && $0.date <= now && $0.duration.isFinite && $0.duration > 0 && $0.distance.isFinite && $0.distance > 0 }
             .prefix(20)
 
         var paces: [Double] = []
         for run in runs {
-            let distanceMiles = run.distanceUnit == "mi" ? run.distance : run.distance / 1.60934
+            let distanceMiles = UnitConverter.distance(run.distance, from: run.distanceUnit, to: "mi")
             guard distanceMiles > 0 else { continue }
             paces.append((run.duration / 60.0) / distanceMiles)
         }
@@ -644,7 +612,7 @@ final class RunAssistantService {
             return sorted[sorted.count / 2]
         }
 
-        switch abilityLevel {
+        switch profile.abilityLevel {
         case "brand_new": return 13.5
         case "continuous": return 10.5
         default: return 12.0
@@ -671,25 +639,8 @@ final class RunAssistantService {
         let validDays = min(max(daysPerWeek, 3), 6)
         let clampedLong = min(max(longRunWeekday, 1), 7)
 
-        var candidates = [2, 3, 4, 5, 6]
-        candidates.removeAll(where: { $0 == clampedLong })
-
-        var selected: [Int] = [clampedLong]
-        for day in candidates {
-            if selected.count >= validDays { break }
-            selected.append(day)
-        }
-
-        while selected.count < validDays {
-            let fallback = ((selected.last ?? 1) % 7) + 1
-            if !selected.contains(fallback) {
-                selected.append(fallback)
-            } else {
-                break
-            }
-        }
-
-        return selected.sorted()
+        let otherDays = (2...7).filter { $0 != clampedLong }
+        return ([clampedLong] + otherDays.prefix(validDays - 1)).sorted()
     }
 
     private func sessionTypeForDay(
@@ -799,13 +750,8 @@ final class RunAssistantService {
         case "tempo": return "Sustain comfortably hard effort"
         case "long": return "Keep effort conversational and steady"
         case "recovery": return "Very easy aerobic recovery"
-        case "rest": return "Recovery day"
         default: return "Easy aerobic session"
         }
-    }
-
-    private func scheduledDate(startDate: Date, weekOffset: Int, weekday: Int) -> Date {
-        RunAssistantWeekday.scheduledDate(startDate: startDate, weekOffset: weekOffset, weekday: weekday)
     }
 
     private func sessionWeekdays(for plan: RunningPlan) -> [Int] {
@@ -840,13 +786,6 @@ final class RunAssistantService {
         } else {
             ReminderService.cancelRunningPlanReminders(planID: plan.id)
         }
-    }
-
-    private func runDistanceInMeters(_ run: RunningSession) -> Double {
-        if run.distanceUnit == "mi" {
-            return run.distance * 1609.34
-        }
-        return run.distance * 1000.0
     }
 
     private func matches(run: RunningSession, runDistanceMeters: Double, session: RunningPlanSession) -> Bool {

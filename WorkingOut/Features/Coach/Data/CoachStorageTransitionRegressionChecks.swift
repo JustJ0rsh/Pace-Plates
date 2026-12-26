@@ -129,6 +129,36 @@ enum CoachStorageTransitionRegressionChecks {
             let kept = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
             check(kept.count == 1 && kept.first === first && workout.healthWorkoutUUID == first.healthWorkoutUUID,
                   "strength: local repair follows transitive aliases and preserves the linked session before the Health query")
+
+            first.healthDeletionObservedAt = Date()
+            first.healthSyncIdentifier = "strength-replacement"
+            first.healthSyncVersion = 2
+            let replacement = row("replacement", 172_800)
+            replacement.healthSyncIdentifier = first.healthSyncIdentifier
+            replacement.healthSyncVersion = 1
+            replacement.calories = 347
+            context.insert(replacement)
+            let sibling = WorkoutSession(id: workout.id, title: "Unrelated")
+            sibling.healthWorkoutUUID = "unrelated"
+            context.insert(sibling)
+            try context.save()
+            _ = await WearableWorkoutInboxService.syncForStorageRegression(context: context,
+                fetchChanges: { throw CancellationError() }, persistAnchor: { _ in check(false, "strength: failed query consumed anchor") })
+            let deferred = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+            check(deferred.count == 2 && replacement.healthSyncVersion == 1 && replacement.status == .pending &&
+                  workout.healthWorkoutUUID == "one" && workout.healthCalories == nil,
+                  "strength: an older replacement cannot overwrite a newer retired link")
+
+            replacement.healthSyncVersion = 3
+            try context.save()
+            _ = await WearableWorkoutInboxService.syncForStorageRegression(context: context,
+                fetchChanges: { throw CancellationError() }, persistAnchor: { _ in check(false, "strength: failed query consumed anchor") })
+            let repaired = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+            check(repaired.count == 1 && repaired.first === replacement && replacement.status == .linked &&
+                  replacement.linkedWorkoutSessionID == workout.id && replacement.healthSyncVersion == 3 &&
+                  replacement.alternateHealthWorkoutUUIDsRaw.isEmpty &&
+                  workout.healthWorkoutUUID == "replacement" && workout.healthCalories == 347 && sibling.healthWorkoutUUID == "unrelated",
+                  "strength: a retired alias identifies the original session during repair without surviving on the replacement")
         }
 
         do {

@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG && targetEnvironment(simulator)
 import SwiftUI
 
 /// Real Security APIs, restricted to the existing UUID-scoped synthetic service.
@@ -8,7 +8,6 @@ struct UserProfileReinstallAcceptanceView: View {
     @State private var needsReview = false
     @State private var showingReview = false
     var body: some View {
-        #if targetEnvironment(simulator)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(result).textSelection(.enabled).accessibilityIdentifier("profile.lifecycle.result")
@@ -17,15 +16,15 @@ struct UserProfileReinstallAcceptanceView: View {
         }
         .task { run() }
         .sheet(isPresented: $showingReview) { TutorialView { showingReview = false } }
-        #else
-        Text("Synthetic profile checks require Simulator.")
-        #endif
     }
 
-    #if targetEnvironment(simulator)
     @MainActor private func run() {
         guard AppLaunchConfiguration.current.usesNaturalProfileForTesting else { result = "Profile lifecycle failed: synthetic scope required"; return }
         let phase = ProcessInfo.processInfo.environment["UITEST_PROFILE_PHASE"] ?? "verify-metric"
+        if phase == "cleanup" {
+            result = UserProfileStore.removeSyntheticProfileForTesting() ? "Synthetic profile removed" : "Cleanup failed"
+            return
+        }
         let defaults = UserDefaults.standard
         let domain = Bundle.main.bundleIdentifier!
         let unitKeys = ["measurementSystem", "heightUnit", "weightUnit", "distanceUnit"]
@@ -63,6 +62,5 @@ struct UserProfileReinstallAcceptanceView: View {
         needsReview = store.needsUnitReview
         result = "Profile lifecycle \(valid ? "passed" : "failed"): phase=\(phase);defaultsWereMissing=\(defaultsWereMissing);review=\(store.needsUnitReview);height=\(store.heightValue);target=\(store.targetWeight);heightUnit=\(defaults.string(forKey: "heightUnit") ?? "unset");weightUnit=\(defaults.string(forKey: "weightUnit") ?? "unset");" + store.naturalProfileTestStatus
     }
-    #endif
 }
 #endif

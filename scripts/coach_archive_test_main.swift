@@ -3,7 +3,6 @@
 // The version 5 fixtures have unique photo IDs, so they take the production
 // path that leaves legacy records unchanged. Version 6 graph validation is separate.
 import Foundation
-import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -135,25 +134,36 @@ enum BackupPhysicalGraph {
         try check(try CoachHistoryArchive.prepareImport(from: old).file.marker == "without photos", "Legacy JSON route")
         try JSONEncoder().encode(file).write(to: old)
         try reject("JSON missing image assets") { _ = try CoachHistoryArchive.prepareImport(from: old) }
-        let emptyRecords = try JSONEncoder().encode(without)
-        func malicious(_ entries: [CoachHistoryArchive.Entry]) throws {
+        func rejectManifest(_ entries: [CoachHistoryArchive.Entry], reason: String) throws {
+            let entry = entries[0]
+            let assetKey = entry.path.hasPrefix("photos/") ? String(entry.path.dropFirst(7)) : entry.path
+            let snapshot = BackupFile(coach: CoachBackupGraph(photos: [
+                .init(id: id, assetKey: assetKey, digest: entry.digest, byteCount: entry.bytes)
+            ]), marker: "invalid manifest")
+            let records = try JSONEncoder().encode(snapshot)
             let manifest = CoachHistoryArchive.Manifest(format: "pace-and-plates.history", version: 5, photosIncluded: true,
-                records: .init(path: "records.json", bytes: emptyRecords.count, digest: CoachPhotoStore.digest(emptyRecords)), assets: entries)
+                records: .init(path: "records.json", bytes: records.count, digest: CoachPhotoStore.digest(records)), assets: entries)
             let metadata = try JSONEncoder().encode(manifest); var payload = CoachHistoryArchive.magic
             var count = UInt64(metadata.count).bigEndian
-            withUnsafeBytes(of: &count) { payload.append(contentsOf: $0) }; payload.append(metadata); payload.append(emptyRecords)
+            withUnsafeBytes(of: &count) { payload.append(contentsOf: $0) }
+            payload.append(metadata)
+            payload.append(records)
             try payload.write(to: corruptedURL)
+            do {
+                let staged = try CoachHistoryArchive.prepareImport(from: corruptedURL)
+                staged.discard()
+                fatalError("Accepted invalid manifest")
+            } catch CoachHistoryArchive.ArchiveError.invalid(let actual) {
+                try check(actual == reason, "Wrong manifest rejection: \(actual)")
+            }
         }
         let digest = String(repeating: "a", count: 64)
-        try malicious([.init(path: "photos/../secret.jpg", bytes: 1, digest: digest)])
-        try reject("traversal") { _ = try CoachHistoryArchive.prepareImport(from: corruptedURL) }
-        try malicious([.init(path: "/etc/passwd", bytes: 1, digest: digest)])
-        try reject("absolute path") { _ = try CoachHistoryArchive.prepareImport(from: corruptedURL) }
+        let unsafe = "Unsafe asset path, size, or digest"
+        try rejectManifest([.init(path: "photos/../secret.jpg", bytes: 1, digest: digest)], reason: unsafe)
+        try rejectManifest([.init(path: "/etc/passwd", bytes: 1, digest: digest)], reason: unsafe)
         let e = CoachHistoryArchive.Entry(path: "photos/\(key)", bytes: 1, digest: digest)
-        try malicious([e, e])
-        try reject("duplicate entries") { _ = try CoachHistoryArchive.prepareImport(from: corruptedURL) }
-        try malicious([.init(path: "photos/\(key)", bytes: CoachHistoryArchive.maxAsset + 1, digest: digest)])
-        try reject("oversized asset declaration") { _ = try CoachHistoryArchive.prepareImport(from: corruptedURL) }
+        try rejectManifest([e, e], reason: "Unsupported or duplicate manifest entries")
+        try rejectManifest([.init(path: "photos/\(key)", bytes: CoachHistoryArchive.maxAsset + 1, digest: digest)], reason: unsafe)
         let symlink = CoachPersistence.directory.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: archive)
         try reject("symlink input") { _ = try CoachHistoryArchive.prepareImport(from: symlink) }

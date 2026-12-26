@@ -16,9 +16,9 @@ struct WorkoutSessionDetailView: View {
     @State private var closeSave = WorkoutSaveBoundary()
     @State private var finishError: String?
     @State private var plannedSessionToOpen: WorkoutSession?
+    @State private var coachLoadFailed = false
     @State private var coachExecution: CoachSessionExecution?
     @State private var coachPrescription: CoachStrengthSession?
-    @State private var notes: String
     @State private var titleText: String
     @State private var notesBuffer: String
     private struct PresentedLogEdit: Identifiable {
@@ -38,23 +38,13 @@ struct WorkoutSessionDetailView: View {
     @FocusState private var notesFocused: Bool
     @FocusState private var titleFocused: Bool
     @State private var didEditTitle: Bool = false
-    // Removed local saveAsTemplate state in favor of session property
-    @AppStorage("weightUnit") private var weightUnit: String = "lbs"
-    // Avoid storing/staging ExerciseDefinition references for UI
-    
+
     init(session: WorkoutSession, allowDateEdit: Bool = false, isNewSession: Bool = false) {
         self.session = session
         self.allowDateEdit = allowDateEdit
         self.isNewSession = isNewSession
-        let initialNotes = session.notes ?? ""
-        _notes = State(initialValue: initialNotes)
-        _notesBuffer = State(initialValue: initialNotes)
-        // Default title falls back to formatted date when empty
-        let titleFallback: String = {
-            if !session.title.isEmpty { return session.title }
-            return "Gym Session"
-        }()
-        _titleText = State(initialValue: titleFallback)
+        _notesBuffer = State(initialValue: session.notes ?? "")
+        _titleText = State(initialValue: session.title.isEmpty ? "Gym Session" : session.title)
     }
     
     // MARK: Body
@@ -65,16 +55,30 @@ struct WorkoutSessionDetailView: View {
                 CoachStrengthExecutionView(execution: coachExecution, prescription: coachPrescription)
                     .navigationTitle(session.title)
             } else if session.coachExecutionID != nil {
-                ContentUnavailableView("Loading Coach workout", systemImage: "dumbbell", description: Text("Opening the saved prescription and actual results."))
+                if coachLoadFailed {
+                    ContentUnavailableView("Coach workout unavailable", systemImage: "exclamationmark.triangle",
+                                           description: Text("The saved prescription couldn’t be identified or opened. Reopen the workout to retry."))
+                } else {
+                    ProgressView("Loading Coach workout")
+                }
             } else { legacyBody }
         }
-        .task {
-            guard CoachPersistence.isLocal(modelContext), let id = session.coachExecutionID else { return }
-            if let record = try? modelContext.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == id })).first,
-               let data = record.prescriptionData,
-               case let .strength(prescription) = try? JSONDecoder().decode(CoachSessionTemplate.self, from: data) {
-                coachExecution = record; coachPrescription = prescription
+        .task(id: session.coachExecutionID) {
+            coachExecution = nil
+            coachPrescription = nil
+            coachLoadFailed = false
+            guard let id = session.coachExecutionID else { return }
+            guard CoachPersistence.isLocal(modelContext),
+                  let matches = try? modelContext.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == id })),
+                  matches.count == 1, let record = matches.first,
+                  record.workoutSessionID == nil || record.workoutSessionID == session.id,
+                  let data = record.prescriptionData,
+                  case let .strength(prescription) = try? JSONDecoder().decode(CoachSessionTemplate.self, from: data) else {
+                coachLoadFailed = true
+                return
             }
+            coachExecution = record
+            coachPrescription = prescription
         }
     }
 
@@ -104,25 +108,12 @@ struct WorkoutSessionDetailView: View {
                 WorkoutExercisesTile(
                     session: session,
                     showingAddExercise: $showingAddExercise,
-                    editingLog: Binding(
-                        get: { presentedLogEdit?.log },
-                        set: { newLog in
-                            if let newLog {
-                                let isNew = presentedLogEdit?.id == newLog.id ? (presentedLogEdit?.isNew ?? false) : false
-                                presentedLogEdit = PresentedLogEdit(id: newLog.id, log: newLog, isNew: isNew)
-                            } else {
-                                presentedLogEdit = nil
-                            }
-                        }
-                    ),
-                    editingLogIsNew: Binding(
-                        get: { presentedLogEdit?.isNew ?? false },
-                        set: { isNew in
-                            if let current = presentedLogEdit {
-                                presentedLogEdit = PresentedLogEdit(id: current.id, log: current.log, isNew: isNew)
-                            }
-                        }
-                    ),
+                    onEditLog: { log in
+                        presentedLogEdit = PresentedLogEdit(id: log.id, log: log, isNew: false)
+                    },
+                    onAddSet: { log in
+                        presentedLogEdit = PresentedLogEdit(id: log.id, log: log, isNew: true)
+                    },
                     onStartPlan: startPlannedWorkout,
                     onDeleteLog: deleteExerciseLog,
                     onDuplicateLog: duplicateExerciseLog
@@ -171,16 +162,14 @@ struct WorkoutSessionDetailView: View {
             AppTheme.gradientWorkouts
                 .ignoresSafeArea()
         }
-        // Removed .ignoresSafeArea(.keyboard) to allow view to resize
         .scrollDismissesKeyboard(.immediately)
         .gesture(DragGesture().onChanged { _ in dismissKeyboard() })
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .scrollContentBackground(.hidden)
         .foregroundColor(AppTheme.textColor)
         .navigationTitle(titleText.isEmpty ? "Workout Details" : titleText)
-        .toolbarBackground(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -304,6 +293,9 @@ struct WorkoutSessionDetailView: View {
         }
         let saved = closeSave.save(trigger, persist: {
             try modelContext.save()
+            if session.shouldSaveAsTemplate && !session.isDeleted {
+                try updateGeneratedTemplateIfNeeded()
+            }
         }, onFailure: { error in
             finishError = error.localizedDescription
             if case .dismissal = trigger {
@@ -334,17 +326,12 @@ struct WorkoutSessionDetailView: View {
                 return
             }
 
-            if session.shouldSaveAsTemplate && !session.isDeleted {
-                updateGeneratedTemplateIfNeeded()
-            }
-
             GameCenterService.shared.reportStrengthForSession(
                 exerciseLogs: session.exerciseLogs?.filter { log in
                     let key = ExerciseCatalogMetadata.normalize(log.exerciseName ?? log.exerciseDefinition?.name ?? "")
                     let equipment = ExerciseCatalogPreferencesStore.shared.equipmentOverride(for: key)
                     return ExerciseCatalogMetadata.qualifiesForStrengthScore(log, equipmentOverride: equipment)
-                },
-                preferredWeightUnit: weightUnit
+                }
             )
             StreakService.refreshAndReport(using: modelContext)
         }
@@ -364,26 +351,17 @@ struct WorkoutSessionDetailView: View {
         return !(hasExercises || hasNotes || hasTitle || hasWearableData)
     }
 
-    private func updateGeneratedTemplateIfNeeded() {
+    private func updateGeneratedTemplateIfNeeded() throws {
         let hasExercises = !((session.exerciseLogs ?? []).isEmpty)
         guard hasExercises else { return }
 
         if let existingTemplate = session.generatedTemplate {
-            WorkoutTemplateService.shared.updateTemplate(template: existingTemplate, from: session, context: modelContext)
+            try WorkoutTemplateService.shared.updateTemplate(template: existingTemplate, from: session, context: modelContext)
         } else {
-            let newTemplate = WorkoutTemplateService.shared.createTemplateFromWorkout(session: session, context: modelContext)
-            session.generatedTemplate = newTemplate
-            _ = PersistenceSave.commit(modelContext, action: "save changes")
+            _ = try WorkoutTemplateService.shared.createTemplateFromWorkout(session: session, context: modelContext, linkToSession: true)
         }
     }
     
-    private func deleteExerciseLogs(offsets: IndexSet) {
-        guard var logs = session.exerciseLogs else { return }
-        for index in offsets { modelContext.delete(logs[index]) }
-        logs.remove(atOffsets: offsets)
-        session.exerciseLogs = logs
-        _ = PersistenceSave.commit(modelContext, action: "save changes")
-    }
     
     private func deleteExerciseLog(_ log: ExerciseLog) {
         let remaining = exerciseBlock(containing: log).filter { $0 !== log }
@@ -422,12 +400,6 @@ struct WorkoutSessionDetailView: View {
         _ = PersistenceSave.commit(modelContext, action: "save changes")
     }
 
-    private func saveNotes(_ newValue: String) {
-        if session.notes != newValue {
-            session.notes = newValue
-            _ = PersistenceSave.commit(modelContext, action: "save changes")
-        }
-    }
     
     private func generateShareText(includeData: Bool) -> String {
         var text = ""
@@ -457,8 +429,7 @@ struct WorkoutSessionDetailView: View {
                         }
                         text += parts.joined(separator: " | ")
                     } else {
-                        let repsText = "\(log.displayRepsText) @ \(String(format: "%.1f", log.weight)) \(log.weightUnit)"
-                        text += log.isIsolated ? "\(repsText)" : repsText
+                        text += "\(log.displayRepsText) @ \(String(format: "%.1f", log.weight)) \(log.weightUnit)"
                     }
                 } else {
                     // Structure only
@@ -470,7 +441,7 @@ struct WorkoutSessionDetailView: View {
         }
         
         return text
-        }
+    }
     
     private var shareMenu: some View {
         Menu {
@@ -502,20 +473,11 @@ struct WorkoutSessionDetailView: View {
             return
         }
 
-        presentShareSheet(with: [fileURL])
+        sharePayload = ShareSheetPayload(items: [fileURL])
     }
 
     private func shareTextSummary(includeData: Bool) {
-        let text = generateShareText(includeData: includeData)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            shareErrorMessage = "There is no workout content to share yet."
-            return
-        }
-        presentShareSheet(with: [text])
-    }
-
-    private func presentShareSheet(with items: [Any]) {
-        sharePayload = ShareSheetPayload(items: items)
+        sharePayload = ShareSheetPayload(items: [generateShareText(includeData: includeData)])
     }
 }
 
@@ -524,62 +486,4 @@ struct WorkoutSessionDetailView: View {
 private struct ShareSheetPayload: Identifiable {
     let id = UUID()
     let items: [Any]
-}
-
-struct ExerciseLogRow: View {
-    @Environment(\.modelContext) private var modelContext
-    let log: ExerciseLog
-    let onEdit: (ExerciseLog) -> Void
-    
-    init(log: ExerciseLog, onEdit: @escaping (ExerciseLog) -> Void) {
-        self.log = log
-        self.onEdit = onEdit
-    }
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(log.exerciseName ?? "Exercise")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    onEdit(log)
-                } label: {
-                    Image(systemName: "pencil.circle.fill")
-                        .foregroundStyle(AppTheme.accentColor)
-                }
-                .accessibilityLabel("Edit set")
-            }
-            
-            if log.isCardio {
-                HStack(spacing: 8) {
-                    if let duration = log.formattedDuration {
-                        Text(duration)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let distance = log.distance, let unit = log.distanceUnit {
-                        Text("• \(String(format: "%.2f", distance)) \(unit)")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                Text("\(log.displayRepsText) @ \(String(format: "%.1f", log.weight)) \(log.weightUnit)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            
-            // Display notes if present
-            if let notes = log.notes, !notes.isEmpty {
-                Text(notes)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .italic()
-                    .padding(.top, 4)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { onEdit(log) }
-    }
 }

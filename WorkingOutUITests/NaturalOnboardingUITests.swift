@@ -4,13 +4,30 @@ import XCTest
 /// synthetic Keychain service and the app's existing isolated local test store.
 @MainActor
 final class NaturalOnboardingUITests: XCTestCase {
-    override func setUpWithError() throws { continueAfterFailure = false }
+    private var testApp: XCUIApplication?
+
+    override func setUpWithError() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        #else
+        throw XCTSkip("Natural profile isolation requires a simulator.")
+        #endif
+    }
+
+    override func tearDownWithError() throws {
+        guard let app = testApp else { return }
+        app.terminate()
+        app.launchEnvironment["UITEST_FIXTURE"] = "profile_reinstall_checks"
+        app.launchEnvironment["UITEST_PROFILE_PHASE"] = "cleanup"
+        app.launchEnvironment["UITEST_RESET_STATE"] = "0"
+        app.launch()
+        defer { app.terminate() }
+        let result = app.staticTexts["profile.lifecycle.result"]
+        XCTAssertTrue(result.wait(for: \.label, toEqual: "Synthetic profile removed", timeout: 15))
+    }
 
     override func record(_ issue: XCTIssue) {
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Natural onboarding failure"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("Natural onboarding failure")
         super.record(issue)
     }
 
@@ -24,6 +41,7 @@ final class NaturalOnboardingUITests: XCTestCase {
             "UITEST_PROFILE_SCOPE": UUID().uuidString,
             "UITEST_START_TAB": "home"
         ]
+        testApp = app
         app.launchArguments = ["-ui_testing"]
         app.launch()
         XCTAssertTrue(app.buttons["Skip Setup"].waitForExistence(timeout: 15), app.debugDescription)
@@ -56,9 +74,7 @@ final class NaturalOnboardingUITests: XCTestCase {
     private func assertHome(_ app: XCUIApplication) {
         let home = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
-        let noTutorial = NSPredicate(format: "exists == false")
-        expectation(for: noTutorial, evaluatedWith: app.buttons["Skip Setup"])
-        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.buttons["Skip Setup"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists, "Optional integrations must stay inert")
     }
 
@@ -72,14 +88,8 @@ final class NaturalOnboardingUITests: XCTestCase {
         add(evidence)
     }
 
-    private var emptyProfile: String {
-        "keychain=true;defaultsCleared=true;age=0;height=0.0;target=0.0;sex="
-    }
-
-    func testSkippedEmptyProfileNaturallyStaysDismissedAfterRelaunch() {
-        let app = launch()
-        defer { app.terminate() }
-        app.buttons["Skip Setup"].tap()
+    private func assertEmptyProfileAcrossRelaunch(_ app: XCUIApplication) {
+        let emptyProfile = "keychain=missing;defaultsCleared=true;age=0;height=0.0;target=0.0;sex="
         assertHome(app)
         assertProfile(emptyProfile, in: app)
         app.terminate()
@@ -87,6 +97,13 @@ final class NaturalOnboardingUITests: XCTestCase {
         app.launch()
         assertHome(app)
         assertProfile(emptyProfile, in: app)
+    }
+
+    func testSkippedEmptyProfileNaturallyStaysDismissedAfterRelaunch() {
+        let app = launch()
+        defer { app.terminate() }
+        app.buttons["Skip Setup"].tap()
+        assertEmptyProfileAcrossRelaunch(app)
     }
 
     func testBlankOptionalProfileNaturallyStaysDismissedAfterRelaunch() {
@@ -94,13 +111,7 @@ final class NaturalOnboardingUITests: XCTestCase {
         defer { app.terminate() }
         chooseFocus(in: app)
         app.buttons["Save & Start"].tap()
-        assertHome(app)
-        assertProfile(emptyProfile, in: app)
-        app.terminate()
-        app.launchEnvironment["UITEST_RESET_STATE"] = "0"
-        app.launch()
-        assertHome(app)
-        assertProfile(emptyProfile, in: app)
+        assertEmptyProfileAcrossRelaunch(app)
     }
 
     func testEnteredProfileSurvivesKeychainRelaunchAndSuppressesOnboardingWithoutFlags() {

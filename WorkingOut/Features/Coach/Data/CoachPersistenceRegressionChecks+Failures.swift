@@ -39,7 +39,12 @@ extension CoachPersistenceRegressionChecks {
         let preserved = try fresh().fetch(FetchDescriptor<CoachNutritionLog>())
         try require(preserved.count == 2 && preserved.first { $0.id == sourceID }?.calories == 100 && preserved.first { $0.id == destinationID }?.calories == 250,
             "stale merge preserves both saved records")
-        try repository.deleteNutrition(id: sourceID)
+        do {
+            try repository.deleteNutrition(id: sourceID, date: nextDay)
+            throw CoachRepositoryError.invalidValue("deleted a different day's nutrition log")
+        } catch CoachRepositoryError.dateCollision { checks += 1 }
+        try require(try fresh().fetchCount(FetchDescriptor<CoachNutritionLog>()) == 2, "wrong-day delete preserves both entries")
+        try repository.deleteNutrition(id: sourceID, date: day)
         try reject("stale nutrition identity") { _ = try repository.saveNutrition(date: day, calories: 150, protein: nil, carbs: nil, fat: nil, id: sourceID) }
         try reject("stale weight identity") { _ = try repository.saveWeight(date: day, value: 80, unit: "kg", id: UUID()) }
         try reject("stale waist identity") { _ = try repository.saveWaist(date: day, value: 90, unit: "cm", id: UUID()) }

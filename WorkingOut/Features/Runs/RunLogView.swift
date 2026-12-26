@@ -15,12 +15,10 @@ struct RunLogView: View {
     private struct RunTrackingRequest: Identifiable {
         let id = UUID()
         let activityType: String
-        let plannedTarget: ScheduledRunTarget?
     }
 
     private enum EnrichmentOutcome {
         case completed
-        case noLongerNeeded
         case retryLater
     }
 
@@ -47,8 +45,6 @@ struct RunLogView: View {
         let unitLabel: String
         let domain: ClosedRange<Date>
         let yDomain: ClosedRange<Double>
-        let activityIcon: (String) -> String
-        let formatDuration: (TimeInterval) -> String
         @State private var selectedChartDate: Date?
         @State private var lockedChartDate: Date?
 
@@ -111,14 +107,14 @@ struct RunLogView: View {
                         ForEach(sessionsOnDay.prefix(3)) { session in
                             let convertedDistance = UnitConverter.distance(session.distance, from: session.distanceUnit, to: unitLabel)
                             HStack(spacing: 8) {
-                                Image(systemName: activityIcon(session.activityType))
+                                Image(systemName: activityIcon(for: session.activityType))
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.accentColor)
                                 Text(session.hasMeasuredDistance ? "\(String(format: "%.2f", convertedDistance)) \(unitLabel)" : "Distance unavailable")
                                     .font(.subheadline)
                                 Text("•")
                                     .foregroundStyle(AppTheme.secondaryTextColor)
-                                Text(formatDuration(session.duration))
+                                Text(runTimeText(session.duration))
                                     .font(.subheadline)
                                     .foregroundStyle(AppTheme.secondaryTextColor)
                             }
@@ -149,8 +145,8 @@ struct RunLogView: View {
 
     // Full history is fetched only by reconciliation/import operations, never
     // by the view's render path. Visible rows use RunHistoryStore's fetch limit.
-    private var runningSessions: [RunningSession] {
-        (try? modelContext.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)]))) ?? []
+    private func fetchRunningSessions() throws -> [RunningSession] {
+        try modelContext.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)]))
     }
     @Query(filter: #Predicate<CardioWorkoutInboxItem> {
         $0.statusRaw == "pending" && $0.healthDeletionObservedAt == nil
@@ -169,12 +165,9 @@ struct RunLogView: View {
     @State private var pendingDeleteSession: RunningSession? = nil
     @State private var showDeleteConfirm: Bool = false
     @State private var navigationSessionId: PersistentIdentifier? = nil
-    @State private var pendingSwipeDeleteSession: RunningSession? = nil
-    @State private var showSwipeDeleteConfirm: Bool = false
     @State private var showRunActions: Bool = false
     @State private var showPastRunLog: Bool = false
     @State private var saveErrorMessage: String? = nil
-    @State private var healthImportNeedsReview = false
     @State private var visibleRunCount: Int = 30
     @State private var hasLoadedInitialHistory: Bool = false
     /// Set when a save/remote change requested a reload; survives disappearance so the next
@@ -196,25 +189,8 @@ struct RunLogView: View {
     private let runPageSize: Int = 30
     private let defaultHealthImportLimit: Int = 10
     private let forcedHealthImportLimit: Int = 8
-    private let autoEnrichmentLimit: Int = 3
     
-    // Filters
-    private enum TimeRange: String, CaseIterable, Identifiable {
-        case days7 = "7 Days"
-        case month1 = "1 Month"
-        case months6 = "6 Months"
-        case year1 = "1 Year"
-        var id: String { rawValue }
-        var days: Int {
-            switch self {
-            case .days7: return 7
-            case .month1: return 30
-            case .months6: return 180
-            case .year1: return 365
-            }
-        }
-    }
-    @State private var runSelectedRange: TimeRange = .days7
+    @State private var runSelectedRange: HistoryChartRange = .days7
     @State private var runActivityFilter: String = "All"
     @State private var chartDay = Calendar.current.startOfDay(for: Date())
 
@@ -238,7 +214,7 @@ struct RunLogView: View {
                 }
                 CoachPlannedActivityCard(kind: .runs, projection: planned)
 
-                let domain = RunHistoryStore.chartDomain(days: runSelectedRange.days, today: chartDay)
+                let domain = runSelectedRange.domain(today: chartDay)
                 let activity = runActivityFilter == "All" ? nil : keyForActivity(runActivityFilter)
                 ChartSessions(domain: domain, activity: activity) { filteredSessions in
                     let summary = RunHistoryStore.chartSummary(filteredSessions, unit: preferredDistanceUnit)
@@ -271,19 +247,7 @@ struct RunLogView: View {
                             }
                             .accessibilityIdentifier("runs.chart.activity")
 
-                            Menu {
-                                ForEach(TimeRange.allCases) { r in
-                                    Button(r.rawValue) { runSelectedRange = r }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "calendar")
-                                    Text(runSelectedRange.rawValue)
-                                }
-                                .padding(8)
-                                .background(AppTheme.secondaryBackgroundColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                            }
+                            HistoryChartMenu(selectedRange: $runSelectedRange)
                         }
                         // Header row with steps count on the right
                         HStack(spacing: 8) {
@@ -341,8 +305,7 @@ struct RunLogView: View {
                         } else {
                             RunChartSelection(daily: daily, filteredSessions: filteredSessions,
                                 unitLabel: unitLabel, domain: domain,
-                                yDomain: yLower <= yUpper ? yLower...yUpper : 0...1,
-                                activityIcon: activityIcon, formatDuration: formatDuration)
+                                yDomain: yLower <= yUpper ? yLower...yUpper : 0...1)
                         }
                     }
                     .floatingTile()
@@ -377,35 +340,25 @@ struct RunLogView: View {
                             } else {
                                 LazyVStack(spacing: 0) {
                                     ForEach(visibleHistoryRuns, id: \.persistentModelID) { session in
+                                        let row = RunSessionRowContent(
+                                            session: session,
+                                            calories: CardioCalories.total(for: session, weight: latestWeight.first),
+                                            preferredDistanceUnit: preferredDistanceUnit,
+                                            locationName: locationCache[session.persistentModelID],
+                                            isEditing: isEditing,
+                                            onDelete: {
+                                                pendingDeleteSession = session
+                                                showDeleteConfirm = true
+                                            }
+                                        )
                                         Group {
                                             if isEditing {
-                                                RunSessionRowContent(
-                                                    session: session,
-                                                    calories: CardioCalories.total(for: session, weight: latestWeight.first),
-                                                    preferredDistanceUnit: preferredDistanceUnit,
-                                                    locationName: locationCache[session.persistentModelID],
-                                                    isEditing: true,
-                                                    onDelete: {
-                                                        pendingDeleteSession = session
-                                                        showDeleteConfirm = true
-                                                    }
-                                                )
+                                                row
                                             } else {
                                                 Button {
                                                     navigationSessionId = session.persistentModelID
                                                 } label: {
-                                                    RunSessionRowContent(
-                                                        session: session,
-                                                        calories: CardioCalories.total(for: session, weight: latestWeight.first),
-                                                        preferredDistanceUnit: preferredDistanceUnit,
-                                                        locationName: locationCache[session.persistentModelID],
-                                                        isEditing: false,
-                                                        onDelete: {
-                                                            pendingDeleteSession = session
-                                                            showDeleteConfirm = true
-                                                        }
-                                                    )
-                                                    .contentShape(Rectangle())
+                                                    row.contentShape(Rectangle())
                                                 }
                                                 .buttonStyle(.plain)
                                                 .accessibilityIdentifier("runs.history.row." + String(describing: session.persistentModelID))
@@ -435,8 +388,8 @@ struct RunLogView: View {
                                         }
                                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                             Button(role: .destructive) {
-                                                pendingSwipeDeleteSession = session
-                                                showSwipeDeleteConfirm = true
+                                                pendingDeleteSession = session
+                                                showDeleteConfirm = true
                                             } label: {
                                                 Label("Delete", systemImage: "trash")
                                             }
@@ -478,46 +431,13 @@ struct RunLogView: View {
                 Button("Cancel", role: .cancel) { pendingDeleteSession = nil }
                 Button("Delete on Device", role: .destructive) {
                     if let session = pendingDeleteSession {
-                        deleteRunningSession(session, action: "delete run session")
+                        deleteRunningSession(session)
                     }
                     pendingDeleteSession = nil
                 }
                 Button("Delete on Device + Health", role: .destructive) {
-                    Task { @MainActor in
-                        if let session = pendingDeleteSession {
-                            do {
-                                try await HealthKitManager.shared.deleteRun(uuidString: session.healthWorkoutUUID)
-                                deleteRunningSession(session, action: "delete run + health")
-                            } catch {
-                                saveErrorMessage = "Nothing was deleted. \(error.localizedDescription)"
-                            }
-                        }
-                        pendingDeleteSession = nil
-                    }
-                }
-            } message: {
-                Text("Also remove this workout from the Health app?")
-            }
-            .alert("Delete Run?", isPresented: $showSwipeDeleteConfirm) {
-                Button("Cancel", role: .cancel) { pendingSwipeDeleteSession = nil }
-                Button("Delete on Device", role: .destructive) {
-                    if let session = pendingSwipeDeleteSession {
-                        deleteRunningSession(session, action: "delete run (swipe)")
-                    }
-                    pendingSwipeDeleteSession = nil
-                }
-                Button("Delete on Device + Health", role: .destructive) {
-                    Task { @MainActor in
-                        if let session = pendingSwipeDeleteSession {
-                            do {
-                                try await HealthKitManager.shared.deleteRun(uuidString: session.healthWorkoutUUID)
-                                deleteRunningSession(session, action: "delete run + health (swipe)")
-                            } catch {
-                                saveErrorMessage = "Nothing was deleted. \(error.localizedDescription)"
-                            }
-                        }
-                        pendingSwipeDeleteSession = nil
-                    }
+                    if let session = pendingDeleteSession { deleteRunningSessionAndHealth(session) }
+                    pendingDeleteSession = nil
                 }
             } message: {
                 Text("Also remove this workout from the Health app?")
@@ -537,7 +457,7 @@ struct RunLogView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+            .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             .tint(AppTheme.accentColor)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -624,15 +544,12 @@ struct RunLogView: View {
             }
             .sheet(item: $runTrackingRequest) { request in
                 NavigationStack {
-                    RunTrackingProView(
-                        activityType: request.activityType,
-                        plannedTarget: request.plannedTarget
-                    )
+                    RunTrackingProView(activityType: request.activityType)
                         .navigationTitle(activityTitle(for: request.activityType))
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
                         .toolbarBackground(.visible, for: .navigationBar)
-                        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+                        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
                 }
                 .id(request.id)
                 .appBackground(AppTheme.gradientRuns)
@@ -692,11 +609,6 @@ struct RunLogView: View {
                 } message: {
                     Text(saveErrorMessage ?? "Couldn’t save your changes. Please try again.")
                 }
-            }
-            .alert("Review Health Matches", isPresented: $healthImportNeedsReview) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text("Some Health matches need review in Cardio Inbox. Conflicting matches were left unchanged.")
             }
             .id(appTheme) // Force rebuild when theme changes
     }
@@ -770,14 +682,8 @@ struct RunLogView: View {
         ["Running", "Walking", "Hiking", "Cycling", "Rowing", "Elliptical", "Stair Climbing"]
     }
 
-    private func presentRunTracking(
-        for activityType: String,
-        plannedTarget: ScheduledRunTarget? = nil
-    ) {
-        runTrackingRequest = RunTrackingRequest(
-            activityType: activityType,
-            plannedTarget: plannedTarget
-        )
+    private func presentRunTracking(for activityType: String) {
+        runTrackingRequest = RunTrackingRequest(activityType: activityType)
     }
 
     private func runDistanceSummary(longest: Double, hasSessions: Bool, unitLabel: String) -> String {
@@ -806,25 +712,6 @@ struct RunLogView: View {
         }
     }
 
-    private func activityIcon(for type: String) -> String {
-        switch type {
-        case "walking":
-            return "figure.walk"
-        case "hiking":
-            return "figure.hiking"
-        case "cycling":
-            return "bicycle"
-        case "rowing":
-            return "figure.rower"
-        case "elliptical":
-            return "figure.core.training"
-        case "stairStepper", "stairClimbing":
-            return "figure.stairs"
-        default:
-            return "figure.run"
-        }
-    }
-    
     private func activityName(for type: String) -> String {
         switch type {
         case "walking":
@@ -846,48 +733,36 @@ struct RunLogView: View {
         }
     }
     
-    private func deleteRunningSession(_ session: RunningSession, action: String) {
-        withAnimation {
-            do { try CoachDeletionService.detachActual(runID: session.id, context: modelContext) }
-            catch { saveErrorMessage = error.localizedDescription; return }
-            if let inboxItems = try? modelContext.fetch(
-                FetchDescriptor<CardioWorkoutInboxItem>()
-            ) {
-                for item in inboxItems where
-                    item.linkedRunningSessionID == session.id {
-                    item.status = .pending
-                    item.linkedRunningSessionID = nil
-                    item.suggestedRunningSessionID = nil
+    private func deleteRunningSession(_ session: RunningSession, healthRemoved: Bool = false) {
+        do {
+            try withAnimation { try CoachDeletionService.deleteRun(session, context: modelContext) }
+        } catch {
+            let message = healthRemoved ? "Removed from Apple Health, but the app record could not be deleted." : "The run could not be deleted."
+            saveErrorMessage = "\(message) \(error.localizedDescription)"
+        }
+    }
+
+    private func deleteRunningSessionAndHealth(_ session: RunningSession) {
+        Task { @MainActor in
+            do {
+                let healthID = session.healthWorkoutUUID
+                let runs = try fetchRunningSessions()
+                guard !runs.contains(where: { other in
+                    other.persistentModelID != session.persistentModelID &&
+                    (other.id == session.id || healthID.map { CardioWorkoutInboxService.knownHealthUUIDs(for: other).contains($0) } == true)
+                }) else { throw CoachRepositoryError.ambiguousRecord }
+                try await HealthKitManager.shared.deleteRun(uuidString: healthID)
+                guard session.modelContext != nil, !session.isDeleted, session.healthWorkoutUUID == healthID else {
+                    saveErrorMessage = "Removed from Apple Health. The app record changed during deletion."
+                    return
                 }
+                deleteRunningSession(session, healthRemoved: true)
+            } catch {
+                saveErrorMessage = "The app record was kept. \(error.localizedDescription)"
             }
-            modelContext.delete(session)
-            _ = PersistenceSave.commit(
-                modelContext,
-                action: action,
-                onFailure: { message in saveErrorMessage = message }
-            )
         }
     }
-    
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let hours = Int(duration) / 3600
-        let minutes = Int(duration) / 60 % 60
-        let seconds = Int(duration) % 60
-        
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            return String(format: "%02d:%02d", minutes, seconds)
-        }
-    }
-    
-    private func formatPace(distance: Double, duration: TimeInterval, unit: String) -> String {
-        guard distance > 0, duration > 0 else { return "—" }
-        let minutesPerUnit = (duration / 60.0) / distance
-        let mins = Int(minutesPerUnit)
-        let secs = Int((minutesPerUnit - Double(mins)) * 60)
-        return String(format: "%d:%02d/%@", mins, secs, unit)
-    }
+
 
     private func scheduleDebouncedHistoryReload() {
         hasPendingHistoryReload = true
@@ -920,7 +795,11 @@ struct RunLogView: View {
 
     private func reconcileAssistantPlanCompletions() {
         guard let activePlan = RunAssistantService.shared.activePlan(context: modelContext) else { return }
-        RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, runs: runningSessions, context: modelContext)
+        guard let sessions = try? fetchRunningSessions() else {
+            lastReconciledPlanID = nil
+            return
+        }
+        RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, runs: sessions, context: modelContext)
     }
 
     // MARK: - Steps and Calories helpers
@@ -971,219 +850,6 @@ struct RunLogView: View {
         }
     }
 
-    /// Kept temporarily for migration reference while older app stores move to
-    /// the explicit cardio inbox. New Health changes are handled above.
-    private func legacyImportHealthRuns(limit: Int? = nil, force: Bool = false) {
-        guard shouldImportHealthRuns(force: force) else { return }
-        let effectiveLimit = max(1, limit ?? defaultHealthImportLimit)
-        let expectedPurgeGeneration =
-            WearableWorkoutInboxService.localDataPurgeGeneration
-
-        Task(priority: .utility) {
-            do {
-                let changes = try await HealthKitManager.shared.fetchCardioWorkoutChanges(resetAnchor: false, limit: effectiveLimit)
-                let existingRuns = await MainActor.run {
-                    () -> [ExistingRunSnapshot]? in
-                    guard WearableWorkoutInboxService
-                        .isCurrentLocalDataPurgeGeneration(
-                            expectedPurgeGeneration
-                        ) else {
-                        return nil
-                    }
-                    return runningSessions.map {
-                        ExistingRunSnapshot(
-                            id: $0.id,
-                            recordID: $0.persistentModelID,
-                            date: $0.date,
-                            distance: $0.distance,
-                            distanceUnit: $0.distanceUnit,
-                            duration: $0.duration,
-                            healthWorkoutUUID: $0.healthWorkoutUUID,
-                            activityType: $0.activityType
-                        )
-                    }
-                }
-                guard let existingRuns else { return }
-
-                let workouts = changes.added
-                var existingUUIDs = Set(existingRuns.compactMap(\.healthWorkoutUUID))
-                let runLookup = existingRuns
-                let uniqueRunsByID = RecordIdentityLookup.uniqueIndex(existingRuns, by: \.id)
-                var actions: [RunImportAction] = []
-                var uuidsToEnrich: [String] = []
-                var uuidsToForceEnrich: [String] = []
-
-                let replacements = SameBatchCardioReplacementReconciler.matches(
-                    changes: changes,
-                    addedWorkouts: workouts,
-                    existingSessions: existingRuns.filter { uniqueRunsByID[$0.id] != nil }.compactMap {
-                        run -> CardioReplacementSessionSnapshot? in
-                        guard let healthWorkoutUUID = run.healthWorkoutUUID,
-                              !healthWorkoutUUID.isEmpty else { return nil }
-                        return CardioReplacementSessionSnapshot(
-                            healthWorkoutUUID: healthWorkoutUUID,
-                            sessionID: run.id,
-                            date: run.date,
-                            distance: run.distance,
-                            distanceUnit: run.distanceUnit,
-                            duration: run.duration,
-                            activityType: run.activityType
-                        )
-                    }
-                )
-                let replacementByAddedUUID = Dictionary(
-                    uniqueKeysWithValues: replacements.map {
-                        ($0.addedWorkoutUUID, $0)
-                    }
-                )
-                let replacedDeletedUUIDs = Set(replacements.map(\.deletedUUID))
-
-                for deletedUUID in changes.deletedUUIDs
-                where !replacedDeletedUUIDs.contains(deletedUUID) {
-                    actions.append(.unlink(healthWorkoutUUID: deletedUUID))
-                }
-
-                for w in workouts {
-                    // Map HK activity to our string type
-                    let activityType: String
-                    switch w.workoutActivityType {
-                    case .running: activityType = "running"
-                    case .walking: activityType = "walking"
-                    case .hiking: activityType = "hiking"
-                    case .cycling: activityType = "cycling"
-                    case .rowing: activityType = "rowing"
-                    case .elliptical: activityType = "elliptical"
-                    case .stairClimbing: activityType = "stairClimbing"
-                    default: continue
-                    }
-                    let end = w.endDate
-                    let duration = w.duration
-                    let meters = HealthKitManager.recordedDistanceMeters(for: w)
-                    let unit = preferredDistanceUnit // from @AppStorage
-                    let value: Double = (unit == "mi") ? (meters / 1609.34) : (meters / 1000.0)
-                    let uuidStr = w.uuid.uuidString
-                    if existingUUIDs.contains(uuidStr) { continue }
-
-                    existingUUIDs.insert(uuidStr)
-
-                    if let replacement = replacementByAddedUUID[uuidStr], let source = uniqueRunsByID[replacement.sessionID] {
-                        actions.append(.update(
-                            recordID: source.recordID,
-                            healthWorkoutUUID: uuidStr,
-                            activityType: activityType,
-                            date: end,
-                            distance: value,
-                            distanceUnit: unit,
-                            duration: duration,
-                            calories: nil,
-                            locations: nil
-                        ))
-                        uuidsToEnrich.append(uuidStr)
-                        uuidsToForceEnrich.append(uuidStr)
-                        continue
-                    }
-
-                    // Attempt to match a similar local run (e.g., tracked via phone) and attach the UUID
-                    if let similarId = findSimilarRunRecordID(
-                        in: runLookup,
-                        endDate: end,
-                        duration: duration,
-                        distance: value,
-                        unit: unit
-                    ) {
-                        let kcal: Double? = nil
-                        actions.append(.update(
-                            recordID: similarId,
-                            healthWorkoutUUID: uuidStr,
-                            activityType: activityType,
-                            date: nil,
-                            distance: nil,
-                            distanceUnit: nil,
-                            duration: nil,
-                            calories: kcal,
-                            locations: nil
-                        ))
-                        uuidsToEnrich.append(uuidStr)
-                    } else {
-                        let kcal: Double? = nil
-                        actions.append(.insert(
-                            NewRunPayload(
-                                date: end,
-                                distance: value,
-                                distanceUnit: unit,
-                                duration: duration,
-                                calories: (kcal ?? 0) > 0 ? kcal : nil,
-                                locations: nil,
-                                healthWorkoutUUID: uuidStr,
-                                activityType: activityType,
-                                avgHeartRate: nil,
-                                maxHeartRate: nil,
-                                minHeartRate: nil,
-                                avgCadence: nil,
-                                maxCadence: nil,
-                                totalAscent: nil,
-                                totalDescent: nil,
-                                minElevation: nil,
-                                maxElevation: nil,
-                                avgPower: nil,
-                                maxPower: nil
-                            )
-                        ))
-                        uuidsToEnrich.append(uuidStr)
-                    }
-                }
-
-                await MainActor.run {
-                    guard WearableWorkoutInboxService
-                        .isCurrentLocalDataPurgeGeneration(
-                            expectedPurgeGeneration
-                        ) else {
-                        return
-                    }
-                    let didCommit = applyImportActions(actions)
-                    guard didCommit else { return }
-
-                    var forcedSeen = Set<String>()
-                    let forcedUUIDs = uuidsToForceEnrich.filter {
-                        forcedSeen.insert($0).inserted
-                    }
-                    enqueuePersistedForcedEnrichmentUUIDs(forcedUUIDs)
-
-                    HealthKitManager.shared.persistCardioWorkoutAnchor(changes.newAnchor)
-                    runsLastHealthImportAt = Date().timeIntervalSince1970
-
-                    var ordinarySeen = Set(forcedUUIDs)
-                    let ordinaryUUIDs = uuidsToEnrich.filter {
-                        ordinarySeen.insert($0).inserted
-                    }
-                    let scheduledUUIDs =
-                        forcedUUIDs +
-                        Array(ordinaryUUIDs.prefix(autoEnrichmentLimit))
-                    scheduleDeferredEnrichment(
-                        for: scheduledUUIDs,
-                        forcing: Set(forcedUUIDs)
-                    )
-                }
-            } catch {
-                // Ignore errors silently; user may not have granted permission yet
-            }
-        }
-    }
-    
-    // Reduce number of points to speed map rendering/storage. Keep up to ~1200 points and at least 5 m apart
-    private func downsampleLocations(_ locs: [CLLocation], maxPoints: Int = 1200, minDistance: Double = 5.0) -> [CLLocation] {
-        if locs.count <= maxPoints { return locs }
-        var reduced: [CLLocation] = []
-        var last: CLLocation? = nil
-        for l in locs {
-            if let last, l.distance(from: last) < minDistance { continue }
-            reduced.append(l)
-            last = l
-            if reduced.count >= maxPoints { break }
-        }
-        return reduced
-    }
-
     private func scheduleInitialHealthImportIfNeeded() {
         guard !hasScheduledInitialImport else { return }
         hasScheduledInitialImport = true
@@ -1215,74 +881,20 @@ struct RunLogView: View {
     }
 
     @MainActor
-    private func applyImportActions(_ actions: [RunImportAction]) -> Bool {
-        guard !actions.isEmpty else { return true }
-
-        do {
-            let result = try RunImportStore.apply(actions, context: modelContext)
-            if result.needsReview {
-                healthImportNeedsReview = true
-                // The retained legacy importer shares the inbox's anchor. Keep
-                // that page available for explicit review instead of consuming it.
-                return false
-            }
-            return true
-        } catch {
-            saveErrorMessage = "Activity changes couldn't be saved. Please try again."
-            return false
-        }
-    }
-
-    private func findSimilarRunRecordID(
-        in runs: [ExistingRunSnapshot],
-        endDate: Date,
-        duration: TimeInterval,
-        distance: Double,
-        unit: String
-    ) -> PersistentIdentifier? {
-        let matches = runs.filter {
-            HealthKitManager.runsAreSimilar(
-                aDate: $0.date, aDuration: $0.duration, aDistance: $0.distance, aUnit: $0.distanceUnit,
-                bDate: endDate, bDuration: duration, bDistance: distance, bUnit: unit
-            )
-        }
-        return matches.count == 1 ? matches[0].recordID : nil
-    }
-
-    @MainActor
     private func restorePersistedForcedEnrichment() {
         let persisted = persistedForcedEnrichmentUUIDs()
         guard !persisted.isEmpty else { return }
 
-        let linkedUUIDs = Set(
-            runningSessions
-                .compactMap(\.healthWorkoutUUID)
-                .filter { !$0.isEmpty }
-        )
-        let noLongerNeeded = persisted.subtracting(linkedUUIDs)
-        if !noLongerNeeded.isEmpty {
-            updatePersistedForcedEnrichmentUUIDs(
-                persisted.subtracting(noLongerNeeded)
-            )
-        }
+        guard let sessions = try? fetchRunningSessions() else { return }
+        let linked = persisted.intersection(sessions.compactMap(\.healthWorkoutUUID))
+        if linked != persisted { updatePersistedForcedEnrichmentUUIDs(linked) }
 
-        let retryUUIDs = persisted
-            .intersection(linkedUUIDs)
-            .subtracting(activeForcedEnrichmentUUIDs)
+        let retryUUIDs = linked.subtracting(activeForcedEnrichmentUUIDs)
         guard !retryUUIDs.isEmpty else { return }
 
         scheduleDeferredEnrichment(
             for: Array(retryUUIDs),
             forcing: retryUUIDs
-        )
-    }
-
-    @MainActor
-    private func enqueuePersistedForcedEnrichmentUUIDs(_ uuids: [String]) {
-        let cleaned = Set(uuids.filter { !$0.isEmpty })
-        guard !cleaned.isEmpty else { return }
-        updatePersistedForcedEnrichmentUUIDs(
-            persistedForcedEnrichmentUUIDs().union(cleaned)
         )
     }
 
@@ -1377,7 +989,7 @@ struct RunLogView: View {
                             expectedPurgeGeneration, context: modelContext
                         ) else { return }
                         switch outcome {
-                        case .completed, .noLongerNeeded:
+                        case .completed:
                             removePersistedForcedEnrichmentUUID(nextUUID)
                             // A view activation may have restored the UUID while
                             // this attempt was in flight.
@@ -1420,14 +1032,14 @@ struct RunLogView: View {
                 forceHealthMetrics: forceHealthMetrics
             )
         }
-        guard let needs else { return .noLongerNeeded }
+        guard let needs else { return .retryLater }
         guard needs.requiresAnyFetch else { return .completed }
 
         let workout: HKWorkout
         do {
             guard let fetchedWorkout = try await HealthKitManager.shared
                 .workoutForUUID(uuid) else {
-                return .noLongerNeeded
+                return .retryLater
             }
             workout = fetchedWorkout
         } catch {
@@ -1440,7 +1052,7 @@ struct RunLogView: View {
         if needs.needsRoute || needs.needsElevation {
             if let locs = try? await HealthKitManager.shared
                 .routeLocations(for: workout), !locs.isEmpty {
-                let reduced = downsampleLocations(locs)
+                let reduced = RunTracker.downsampleRouteForStorage(locs, maxPoints: 1200, minDistance: 0)
                 let coords = reduced.map {
                     RunCoordinate(
                         latitude: $0.coordinate.latitude,
@@ -1529,12 +1141,12 @@ struct RunLogView: View {
                 : nil
         }
 
-        let didCommit: Bool? = await MainActor.run {
+        let didCommit = await MainActor.run { () -> Bool in
             guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
                 expectedPurgeGeneration, context: modelContext
             ) else { return false }
-            guard let session = sessionForHealthUUID(uuid) else {
-                return nil
+            guard let session = sessionForHealthUUID(uuid), session.persistentModelID == needs.recordID else {
+                return false
             }
 
             if let calories, calories > 0 { session.calories = calories }
@@ -1610,7 +1222,6 @@ struct RunLogView: View {
                 action: "enrich run details"
             )
         }
-        guard let didCommit else { return .noLongerNeeded }
         return didCommit ? .completed : .retryLater
     }
 
@@ -1621,6 +1232,7 @@ struct RunLogView: View {
     ) -> RunEnrichmentNeeds? {
         guard let session = sessionForHealthUUID(uuid) else { return nil }
         return RunEnrichmentNeeds(
+            recordID: session.persistentModelID,
             needsCalories: forceHealthMetrics || (session.calories ?? 0) <= 0,
             needsRoute: session.locations.isEmpty,
             needsHeartRate: forceHealthMetrics || session.avgHeartRate == nil || session.maxHeartRate == nil || session.minHeartRate == nil,
@@ -1659,201 +1271,8 @@ struct RunLogView: View {
     }
 }
 
-struct SameBatchCardioReplacement {
-    let deletedUUID: String
-    let addedWorkoutUUID: String
-    let sessionID: UUID
-}
-
-struct CardioReplacementSessionSnapshot {
-    let healthWorkoutUUID: String
-    let sessionID: UUID
-    let date: Date
-    let distance: Double
-    let distanceUnit: String
-    let duration: TimeInterval
-    let activityType: String
-}
-
-enum SameBatchCardioReplacementReconciler {
-    static func matches(
-        changes: HealthKitManager.CardioWorkoutChanges,
-        addedWorkouts: [HKWorkout],
-        existingSessions: [CardioReplacementSessionSnapshot]
-    ) -> [SameBatchCardioReplacement] {
-        let sessionsByHealthUUID = Dictionary(
-            grouping: existingSessions,
-            by: { $0.healthWorkoutUUID }
-        )
-
-        var addedBySyncIdentifier: [String: [HKWorkout]] = [:]
-        for workout in addedWorkouts {
-            guard let syncIdentifier = syncIdentifier(
-                in: workout.metadata
-            ) else { continue }
-            addedBySyncIdentifier[syncIdentifier, default: []].append(workout)
-        }
-
-        var deletedBySyncIdentifier:
-            [String: [HealthKitManager.CardioWorkoutChanges.DeletedWorkout]] = [:]
-        for deleted in changes.deleted {
-            guard let syncIdentifier = normalized(deleted.syncIdentifier) else {
-                continue
-            }
-            deletedBySyncIdentifier[syncIdentifier, default: []].append(deleted)
-        }
-
-        var matches: [SameBatchCardioReplacement] = []
-        for syncIdentifier in deletedBySyncIdentifier.keys.sorted() {
-            guard let deletedObjects = deletedBySyncIdentifier[syncIdentifier],
-                  let addedCandidates = addedBySyncIdentifier[syncIdentifier]
-            else { continue }
-
-            let linkedDeletedObjects = deletedObjects.compactMap { deleted -> (
-                deleted: HealthKitManager.CardioWorkoutChanges.DeletedWorkout,
-                session: CardioReplacementSessionSnapshot
-            )? in
-                guard let sessions = sessionsByHealthUUID[deleted.uuid],
-                      sessions.count == 1,
-                      let session = sessions.first else { return nil }
-                return (deleted, session)
-            }
-            guard linkedDeletedObjects.count == 1,
-                  let linkedDeletion = linkedDeletedObjects.first else {
-                continue
-            }
-
-            let availableCandidates = addedCandidates.filter {
-                sessionsByHealthUUID[$0.uuid.uuidString] == nil &&
-                    semanticallyMatches(
-                        $0,
-                        session: linkedDeletion.session
-                    )
-            }
-            guard let replacement = preferredCandidate(
-                from: availableCandidates
-            ) else { continue }
-
-            matches.append(
-                SameBatchCardioReplacement(
-                    deletedUUID: linkedDeletion.deleted.uuid,
-                    addedWorkoutUUID: replacement.uuid.uuidString,
-                    sessionID: linkedDeletion.session.sessionID
-                )
-            )
-        }
-        return matches
-    }
-
-    private static func semanticallyMatches(
-        _ workout: HKWorkout,
-        session: CardioReplacementSessionSnapshot
-    ) -> Bool {
-        guard let activityType = activityKey(for: workout.workoutActivityType),
-              activityType == session.activityType ||
-                (activityType == "stairClimbing" &&
-                    session.activityType == "stairStepper") else {
-            return false
-        }
-
-        let candidateMeters = HealthKitManager.recordedDistanceMeters(
-            for: workout
-        )
-        let sessionMeters = session.distanceUnit == "mi"
-            ? session.distance * 1609.34
-            : session.distance * 1000
-        return abs(session.date.timeIntervalSince(workout.endDate)) <= 120 &&
-            abs(session.duration - workout.duration) <= 120 &&
-            abs(sessionMeters - candidateMeters) <= 100
-    }
-
-    private static func activityKey(
-        for type: HKWorkoutActivityType
-    ) -> String? {
-        switch type {
-        case .running: return "running"
-        case .walking: return "walking"
-        case .hiking: return "hiking"
-        case .cycling: return "cycling"
-        case .rowing: return "rowing"
-        case .elliptical: return "elliptical"
-        case .stairClimbing: return "stairClimbing"
-        default: return nil
-        }
-    }
-
-    private static func preferredCandidate(
-        from candidates: [HKWorkout]
-    ) -> HKWorkout? {
-        guard !candidates.isEmpty else { return nil }
-
-        // Deleted HealthKit objects do not retain their source. Do not guess if
-        // two source apps happen to reuse the same source-scoped sync identifier.
-        let candidatesBySource = Dictionary(
-            grouping: candidates,
-            by: { $0.sourceRevision.source.bundleIdentifier.lowercased() }
-        )
-        guard candidatesBySource.count == 1,
-              let sameSourceCandidates = candidatesBySource.values.first else {
-            return nil
-        }
-        if sameSourceCandidates.count == 1 {
-            return sameSourceCandidates[0]
-        }
-
-        let versionedCandidates = sameSourceCandidates.compactMap { workout -> (
-            workout: HKWorkout,
-            version: Int
-        )? in
-            guard let version = syncVersion(in: workout.metadata) else {
-                return nil
-            }
-            return (workout, version)
-        }
-        guard let highestVersion = versionedCandidates.map(\.version).max() else {
-            return nil
-        }
-        let newestCandidates = versionedCandidates.filter {
-            $0.version == highestVersion
-        }
-        guard newestCandidates.count == 1 else { return nil }
-        return newestCandidates[0].workout
-    }
-
-    private static func syncIdentifier(
-        in metadata: [String: Any]?
-    ) -> String? {
-        normalized(metadata?[HKMetadataKeySyncIdentifier] as? String)
-    }
-
-    private static func syncVersion(
-        in metadata: [String: Any]?
-    ) -> Int? {
-        if let number = metadata?[HKMetadataKeySyncVersion] as? NSNumber {
-            return number.intValue
-        }
-        return metadata?[HKMetadataKeySyncVersion] as? Int
-    }
-
-    private static func normalized(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-private struct ExistingRunSnapshot {
-    let id: UUID
-    let recordID: PersistentIdentifier
-    let date: Date
-    let distance: Double
-    let distanceUnit: String
-    let duration: TimeInterval
-    let healthWorkoutUUID: String?
-    let activityType: String
-}
-
 private struct RunEnrichmentNeeds {
+    let recordID: PersistentIdentifier
     let needsCalories: Bool
     let needsRoute: Bool
     let needsHeartRate: Bool
@@ -1888,12 +1307,13 @@ private struct RunSessionRowContent: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.date.formatted(date: .abbreviated, time: .shortened))
                     .font(.headline)
-                Text("\(String(format: "%.1f", displayDistance)) \(preferredDistanceUnit) • \(String(format: "%.0f", calories)) kcal")
+                let distance = session.hasMeasuredDistance ? String(format: "%.1f %@", displayDistance, preferredDistanceUnit) : "Distance unavailable"
+                Text("\(distance) • \(String(format: "%.0f", calories)) kcal")
                     .font(.subheadline)
                 HStack(spacing: 4) {
-                    Text(formattedDuration)
+                    Text(runTimeText(session.duration))
                     Text("•")
-                    Text(formattedPace)
+                    Text(runPaceText(session, distance: displayDistance, unit: preferredDistanceUnit))
                 }
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.secondaryTextColor)
@@ -1913,40 +1333,10 @@ private struct RunSessionRowContent: View {
         }
     }
     
-    private var formattedDuration: String {
-        let hours = Int(session.duration) / 3600
-        let minutes = Int(session.duration) / 60 % 60
-        let seconds = Int(session.duration) % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            return String(format: "%02d:%02d", minutes, seconds)
-        }
-    }
-    
-    private var formattedPace: String {
-        guard displayDistance > 0, session.duration > 0 else { return "—" }
-        let minutesPerUnit = (session.duration / 60.0) / displayDistance
-        let mins = Int(minutesPerUnit)
-        let secs = Int((minutesPerUnit - Double(mins)) * 60)
-        return String(format: "%d:%02d/%@", mins, secs, preferredDistanceUnit)
-    }
-
     private var displayDistance: Double {
         UnitConverter.distance(session.distance, from: session.distanceUnit, to: preferredDistanceUnit)
     }
     
-    private func activityIcon(for type: String) -> String {
-        switch type {
-        case "walking": return "figure.walk"
-        case "hiking": return "figure.hiking"
-        case "cycling": return "bicycle"
-        case "rowing": return "figure.rower"
-        case "elliptical": return "figure.core.training"
-        case "stairStepper", "stairClimbing": return "figure.stairs"
-        default: return "figure.run"
-        }
-    }
 }
 
 private struct RunQuickViewSheet: View {
@@ -1957,26 +1347,6 @@ private struct RunQuickViewSheet: View {
 
     private var displayDistance: Double {
         UnitConverter.distance(session.distance, from: session.distanceUnit, to: preferredDistanceUnit)
-    }
-
-    private var formattedDuration: String {
-        let hours = Int(session.duration) / 3600
-        let minutes = Int(session.duration) / 60 % 60
-        let seconds = Int(session.duration) % 60
-
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-
-        return String(format: "%02d:%02d", minutes, seconds)
-    }
-
-    private var formattedPace: String {
-        guard displayDistance > 0, session.duration > 0 else { return "—" }
-        let minutesPerUnit = (session.duration / 60.0) / displayDistance
-        let mins = Int(minutesPerUnit)
-        let secs = Int((minutesPerUnit - Double(mins)) * 60)
-        return String(format: "%d:%02d/%@", mins, secs, preferredDistanceUnit)
     }
 
     var body: some View {
@@ -1996,13 +1366,13 @@ private struct RunQuickViewSheet: View {
                 }
 
                 HStack(spacing: 12) {
-                    quickMetric(title: "Distance", value: session.hasMeasuredDistance ? String(format: "%.2f %@", displayDistance, preferredDistanceUnit) : "Not available")
-                    quickMetric(title: "Time", value: formattedDuration)
+                    QuickMetric(title: "Distance", value: session.hasMeasuredDistance ? String(format: "%.2f %@", displayDistance, preferredDistanceUnit) : "Not available")
+                    QuickMetric(title: "Time", value: runTimeText(session.duration))
                 }
 
                 HStack(spacing: 12) {
-                    quickMetric(title: "Pace", value: formattedPace)
-                    quickMetric(title: "Calories", value: "\(String(format: "%.0f", calories)) kcal")
+                    QuickMetric(title: "Pace", value: runPaceText(session, distance: displayDistance, unit: preferredDistanceUnit))
+                    QuickMetric(title: "Calories", value: "\(String(format: "%.0f", calories)) kcal")
                 }
 
                 if let locationName, !locationName.isEmpty {
@@ -2029,34 +1399,6 @@ private struct RunQuickViewSheet: View {
         .foregroundStyle(AppTheme.textColor)
     }
 
-    @ViewBuilder
-    private func quickMetric(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryTextColor)
-            Text(value)
-                .font(.headline)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(AppTheme.secondaryBackgroundColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private func activityIcon(for type: String) -> String {
-        switch type {
-        case "walking": return "figure.walk"
-        case "hiking": return "figure.hiking"
-        case "cycling": return "bicycle"
-        case "rowing": return "figure.rower"
-        case "elliptical": return "figure.core.training"
-        case "stairStepper", "stairClimbing": return "figure.stairs"
-        default: return "figure.run"
-        }
-    }
-
     private func activityTitle(for type: String) -> String {
         switch type {
         case "walking": return "Walk"
@@ -2073,7 +1415,10 @@ private struct RunQuickViewSheet: View {
 // MARK: - Elevation Calculator
 struct ElevationCalculator {
     static func calculateElevationMetrics(from coordinates: [RunCoordinate]) -> (ascent: Double, descent: Double, min: Double, max: Double)? {
-        let altitudes = coordinates.compactMap { $0.altitude }
+        calculateElevationMetrics(altitudes: coordinates.compactMap(\.altitude))
+    }
+
+    static func calculateElevationMetrics(altitudes: [Double]) -> (ascent: Double, descent: Double, min: Double, max: Double)? {
         guard altitudes.count >= 2 else { return nil }
         
         var totalAscent: Double = 0
@@ -2113,15 +1458,8 @@ struct RunSessionDetailView: View {
     // Build map region around the route
     @State private var camera: MapCameraPosition = .automatic
 
-    // Segment representation
-    private struct Segment: Identifiable {
-        let id = UUID()
-        let points: [CLLocationCoordinate2D]
-        let pace: RoutePaceClass
-    }
-    
     @State private var decodedCoordinates: [RunCoordinate] = []
-    @State private var cachedSegments: [Segment] = []
+    @State private var cachedSegments: [RouteRenderSegment] = []
     @State private var elevationProfile: ElevationProfile?
     // True from the moment a route needs decoding until the background
     // preparation lands, so the tile shows a spinner instead of flashing the
@@ -2181,7 +1519,7 @@ struct RunSessionDetailView: View {
                         // Prominent Time & Distance Display
                         HStack(spacing: 40) {
                             VStack(spacing: 4) {
-                                Text(formatDuration(session.duration))
+                                Text(runTimeText(session.duration))
                                     .font(.system(size: 36, weight: .bold, design: .rounded))
                                     .foregroundColor(AppTheme.textColor)
                                 Text("Time")
@@ -2314,10 +1652,20 @@ struct RunSessionDetailView: View {
                         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
                             expectedPurgeGeneration, context: modelContext
                         ) else { return }
-                        let reduced = downsampleLocations(locs)
-                        let coords = reduced.map { RunCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
+                        let reduced = RunTracker.downsampleRouteForStorage(locs, maxPoints: 1200, minDistance: 0)
+                        guard session.modelContext != nil, !session.isDeleted, session.locations.isEmpty, session.healthWorkoutUUID == uuid else { return }
+                        let coords = reduced.map {
+                            RunCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
+                                          altitude: $0.altitude, timestamp: $0.timestamp)
+                        }
                         if let data = try? JSONEncoder().encode(coords) {
                             session.locations = data
+                            if let elevation = ElevationCalculator.calculateElevationMetrics(from: coords) {
+                                session.totalAscent = session.totalAscent ?? elevation.ascent
+                                session.totalDescent = session.totalDescent ?? elevation.descent
+                                session.minElevation = session.minElevation ?? elevation.min
+                                session.maxElevation = session.maxElevation ?? elevation.max
+                            }
                             _ = PersistenceSave.commit(modelContext, action: "cache run route from Health")
                             refreshDecodedRouteCaches()
                         }
@@ -2355,20 +1703,6 @@ struct RunSessionDetailView: View {
         }
     }
 
-    // Reduce number of points to speed map rendering/storage. Keep up to ~1200 points and at least 5 m apart
-    private func downsampleLocations(_ locs: [CLLocation], maxPoints: Int = 1200, minDistance: Double = 5.0) -> [CLLocation] {
-        if locs.count <= maxPoints { return locs }
-        var reduced: [CLLocation] = []
-        var last: CLLocation? = nil
-        for l in locs {
-            if let last, l.distance(from: last) < minDistance { continue }
-            reduced.append(l)
-            last = l
-            if reduced.count >= maxPoints { break }
-        }
-        return reduced
-    }
-
     /// Decodes and simplifies the stored route on a background task, then applies
     /// the result on the main actor. Model access happens up front so the
     /// SwiftData object never crosses actors; a newer request cancels any
@@ -2377,7 +1711,6 @@ struct RunSessionDetailView: View {
         routePreparationTask?.cancel()
 
         let locations = session.locations
-        let duration = session.duration
         guard !locations.isEmpty else {
             decodedCoordinates = []
             cachedSegments = []
@@ -2391,12 +1724,12 @@ struct RunSessionDetailView: View {
         let parameters = RouteRenderParameters(scale: speedScale)
         routePreparationTask = Task { @MainActor in
             let prepared = await Task.detached(priority: .userInitiated) {
-                RouteRenderPreparation.make(from: locations, duration: duration, parameters: parameters)
+                RouteRenderPreparation.make(from: locations, parameters: parameters)
             }.value
             guard !Task.isCancelled else { return }
 
             decodedCoordinates = prepared.decoded
-            cachedSegments = prepared.segments.map { Segment(points: $0.points, pace: $0.pace) }
+            cachedSegments = prepared.segments
             elevationProfile = prepared.elevation
             isPreparingRoute = false
 
@@ -2444,14 +1777,6 @@ struct RunSessionDetailView: View {
         }
     }
 
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let hours = Int(duration) / 3600
-        let minutes = Int(duration) / 60 % 60
-        let seconds = Int(duration) % 60
-        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
-        else { return String(format: "%02d:%02d", minutes, seconds) }
-    }
-
 }
 
 // MARK: - Run Stats View
@@ -2464,7 +1789,6 @@ struct RunStatsView: View {
     let heartRateSamples: [(timestamp: Date, bpm: Double)]
     let isLoadingHeartRate: Bool
     
-    @State private var loadError: String? = nil
     
     private var usesImperial: Bool { measurementSystem == "imperial" }
     
@@ -2476,10 +1800,8 @@ struct RunStatsView: View {
     // Returns: (distance in units, display text, elevation in meters above sea level)
     private var splits: [(distance: Double, pace: String, elevation: Double?)] {
         // Validate basic session data first
-        guard runDistance.value > 0,
+        guard session.hasMeasuredDistance, runDistance.value > 0,
               session.duration > 0,
-              !runDistance.value.isNaN,
-              !session.duration.isNaN,
               runDistance.value.isFinite,
               session.duration.isFinite else {
             print("⚠️ Invalid session data - distance: \(runDistance.value), duration: \(session.duration)")
@@ -2503,9 +1825,15 @@ struct RunStatsView: View {
         return calculateSplitsFromRoute(fullCoordinates)
     }
     
+    // Restored distances cannot be allowed to allocate an unbounded number of split rows.
+    private var completeSplitCount: Int? {
+        guard (0...10_000).contains(runDistance.value) else { return nil }
+        return Int(runDistance.value)
+    }
+
     // Fallback to average pace if no GPS data available
     private func fallbackSplits() -> [(distance: Double, pace: String, elevation: Double?)] {
-        let totalUnits = Int(runDistance.value)
+        guard let totalUnits = completeSplitCount else { return [] }
         guard totalUnits > 0, runDistance.value > 0, session.duration > 0 else { return [] }
         
         let pace = formatPaceTime(session.duration / runDistance.value)
@@ -2528,7 +1856,7 @@ struct RunStatsView: View {
         }
         
         let metersPerUnit = runDistance.unit == "mi" ? 1609.34 : 1000.0
-        let completeUnits = Int(runDistance.value) // Number of complete miles/km
+        guard let completeUnits = completeSplitCount else { return [] }
         
         // Validate we have at least one complete unit to display
         guard completeUnits > 0 else {
@@ -2656,22 +1984,18 @@ struct RunStatsView: View {
             result.append((runDistance.value, partialTimeStr, coords.last?.altitude))
         }
         
-        // If we didn't get any valid splits, fall back to average
         return result.isEmpty ? fallbackSplits() : result
     }
     
     private func formatPaceTime(_ seconds: Double) -> String {
-        let mins = Int(seconds) / 60
-        let secs = Int(seconds) % 60
+        guard let total = Int32(exactly: seconds.rounded()), total >= 0 else { return "—" }
+        let mins = total / 60
+        let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
     }
     
     private func formatSplitDuration(_ duration: TimeInterval) -> String {
-        let hours = Int(duration) / 3600
-        let minutes = Int(duration) / 60 % 60
-        let seconds = Int(duration) % 60
-        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
-        else { return String(format: "%d:%02d", minutes, seconds) }
+        runTimeText(duration, padMinutes: false)
     }
 
     private func formatElevation(_ meters: Double) -> String {
@@ -2712,10 +2036,9 @@ struct RunStatsView: View {
     
     // Average speed
     private var averageSpeed: String {
-        guard session.duration > 0 else { return "N/A" }
-        let speedMPS = (runDistance.value * (runDistance.unit == "mi" ? 1609.34 : 1000)) / session.duration
-        let speedMPH = speedMPS * 2.23694 // Convert m/s to mph
-        return String(format: "%.1f mph", speedMPH)
+        guard session.hasMeasuredDistance, session.duration > 0 else { return "N/A" }
+        let distance = UnitConverter.distance(runDistance.value, from: runDistance.unit, to: usesImperial ? "mi" : "km")
+        return String(format: "%.1f %@", distance * 3600 / session.duration, usesImperial ? "mph" : "km/h")
     }
     
     // Calories per mile/km
@@ -2725,11 +2048,6 @@ struct RunStatsView: View {
         return String(format: "%.0f kcal/%@", perUnit, runDistance.unit)
     }
     
-    // Estimated elevation (placeholder - can be enhanced with actual altitude data)
-    private var totalElevation: String {
-        // TODO: Calculate from altitude in coordinates if available
-        return "N/A"
-    }
     
     var body: some View {
         ScrollView {
@@ -2747,8 +2065,9 @@ struct RunStatsView: View {
                         GridItem(.flexible(minimum: 150)),
                         GridItem(.flexible(minimum: 150))
                     ], spacing: 12) {
-                        StatCard(title: "Duration", value: formatDuration(session.duration), subtitle: "")
-                        StatCard(title: "Distance", value: String(format: "%.2f", runDistance.value), subtitle: runDistance.unit)
+                        StatCard(title: "Duration", value: runTimeText(session.duration), subtitle: "")
+                        StatCard(title: "Distance", value: session.hasMeasuredDistance ? String(format: "%.2f", runDistance.value) : "Not available",
+                                 subtitle: session.hasMeasuredDistance ? runDistance.unit : "")
                         StatCard(title: "Activity", value: session.activityType.capitalized, subtitle: "")
                         StatCard(title: "Date", value: session.date.formatted(date: .abbreviated, time: .omitted), subtitle: "")
                     }
@@ -2882,7 +2201,8 @@ struct RunStatsView: View {
                 }
                 
                 // Running Dynamics - only show if data exists
-                if session.avgCadence != nil || session.avgStrideLength != nil {
+                if session.avgCadence != nil || session.maxCadence != nil || session.avgStrideLength != nil
+                    || session.verticalOscillation != nil || session.groundContactTime != nil {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 8) {
                             Image(systemName: "figure.run")
@@ -2953,7 +2273,7 @@ struct RunStatsView: View {
                                 AxisGridLine()
                                 AxisValueLabel {
                                     if let elevation = value.as(Double.self) {
-                                        Text("\(Int(elevation))m")
+                                        Text("\(elevation.formatted(.number.precision(.fractionLength(0))))m")
                                     }
                                 }
                             }
@@ -2978,7 +2298,7 @@ struct RunStatsView: View {
                                 .font(.headline)
                             Spacer()
                             if let avg = session.avgHeartRate {
-                                Text("Avg: \(Int(avg)) bpm")
+                                Text("Avg: \(avg.formatted(.number.precision(.fractionLength(0)))) bpm")
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                             }
@@ -3009,7 +2329,7 @@ struct RunStatsView: View {
                                 AxisGridLine()
                                 AxisValueLabel {
                                     if let bpm = value.as(Double.self) {
-                                        Text("\(Int(bpm))")
+                                        Text("\(bpm.formatted(.number.precision(.fractionLength(0))))")
                                     }
                                 }
                             }
@@ -3071,14 +2391,6 @@ struct RunStatsView: View {
         }
     }
     
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let hours = Int(duration) / 3600
-        let minutes = Int(duration) / 60 % 60
-        let seconds = Int(duration) % 60
-        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
-        else { return String(format: "%02d:%02d", minutes, seconds) }
-    }
-    
     // Compare a split pace with the average pace
     private func isSplitSlowerThanAverage(_ paceString: String) -> Bool? {
         // Convert pace strings "MM:SS" to seconds
@@ -3137,21 +2449,6 @@ private struct StatCard: View {
     }
 }
 
-private struct SummaryRow: View {
-    let label: String
-    let value: String
-    
-    var body: some View {
-        HStack {
-            Text(label)
-                .font(.subheadline)
-            Spacer()
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.secondaryTextColor)
-        }
-    }
-}
 
 private struct DynamicRow: View {
     let label: String
@@ -3185,31 +2482,18 @@ private struct SplitRow: View {
     
     // Check if this is a partial segment (last segment with fractional distance)
     private var isPartial: Bool {
-        guard distance.isFinite, totalDistance.isFinite, distance > 0, totalDistance > 0 else {
-            return false
-        }
-        let wholePart = floor(distance)
-        let fractionalPart = distance - wholePart
-        return fractionalPart >= 0.05 && distance >= totalDistance - 0.01
+        partialDistance >= 0.05 && distance >= totalDistance - 0.01
     }
-    
+
     private var splitNumber: Int {
-        guard distance.isFinite, distance > 0 else { return 0 }
-        return Int(distance)
+        return Int(exactly: distance.rounded(.towardZero)) ?? 0
     }
     
     private var partialDistance: Double {
-        guard distance.isFinite, distance > 0 else { return 0 }
         return distance - floor(distance)
     }
     
     var body: some View {
-        // Validate data before rendering
-        guard distance > 0, distance.isFinite, !timeOrPace.isEmpty else {
-            return AnyView(EmptyView())
-        }
-        
-        return AnyView(
         HStack(alignment: .center, spacing: 12) {
             // Split number badge or partial indicator
             ZStack {
@@ -3286,6 +2570,29 @@ private struct SplitRow: View {
             }
         }
         .padding(.vertical, 4)
-        )
     }
+}
+
+private func activityIcon(for type: String) -> String {
+    switch type {
+    case "walking": return "figure.walk"
+    case "hiking": return "figure.hiking"
+    case "cycling": return "bicycle"
+    case "rowing": return "figure.rower"
+    case "elliptical": return "figure.core.training"
+    case "stairStepper", "stairClimbing": return "figure.stairs"
+    default: return "figure.run"
+    }
+}
+
+private func runPaceText(_ session: RunningSession, distance: Double, unit: String) -> String {
+    guard session.hasMeasuredDistance, distance > 0, session.duration > 0 else { return "—" }
+    guard let total = Int32(exactly: (session.duration / distance).rounded()) else { return "—" }
+    return String(format: "%d:%02d/%@", total / 60, total % 60, unit)
+}
+
+private func runTimeText(_ duration: TimeInterval, padMinutes: Bool = true) -> String {
+    guard let total = Int32(exactly: duration.rounded(.towardZero)), total >= 0 else { return "—" }
+    if total >= 3600 { return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) }
+    return String(format: padMinutes ? "%02d:%02d" : "%d:%02d", total / 60, total % 60)
 }

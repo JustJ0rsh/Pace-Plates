@@ -19,19 +19,18 @@ from __future__ import annotations
 
 import argparse
 import base64
-import binascii
 import datetime as dt
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple, NoReturn
+from typing import Any, Dict, List, Optional, Tuple, NoReturn
 
 
 ASC_API = "https://api.appstoreconnect.apple.com/v1"
@@ -91,9 +90,6 @@ def der_parse_ecdsa_sig(der: bytes) -> Tuple[int, int]:
 
     r, i = read_int(der, i)
     s, i = read_int(der, i)
-    if i != end:
-        # allow trailing bytes inside SEQ? no.
-        pass
     return r, s
 
 
@@ -148,7 +144,7 @@ def asc_get(path: str, token: str, params: Optional[Dict[str, str]] = None) -> D
         url += "?" + urllib.parse.urlencode(params)
     code, data = http_request("GET", url, token)
     if code >= 400:
-        die(f"ASC GET {path} failed ({code}): {data.decode('utf-8', 'replace')[:2000]}")
+        die(f"ASC GET failed ({code})")
     return json.loads(data.decode("utf-8"))
 
 
@@ -156,20 +152,13 @@ def asc_post(path: str, token: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     code, data = http_request("POST", ASC_API + path, token, body=body)
     if code >= 400:
-        die(f"ASC POST {path} failed ({code}): {data.decode('utf-8', 'replace')[:2000]}")
-    return json.loads(data.decode("utf-8"))
-
-def asc_patch(path: str, token: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    code, data = http_request("PATCH", ASC_API + path, token, body=body)
-    if code >= 400:
-        die(f"ASC PATCH {path} failed ({code}): {data.decode('utf-8', 'replace')[:2000]}")
+        die(f"ASC POST failed ({code})")
     return json.loads(data.decode("utf-8"))
 
 def asc_delete(path: str, token: str) -> None:
     code, data = http_request("DELETE", ASC_API + path, token)
     if code not in (200, 202, 204):
-        die(f"ASC DELETE {path} failed ({code}): {data.decode('utf-8', 'replace')[:2000]}")
+        die(f"ASC DELETE failed ({code})")
 
 def asc_get_optional(path: str, token: str, params: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
     url = ASC_API + path
@@ -179,7 +168,7 @@ def asc_get_optional(path: str, token: str, params: Optional[Dict[str, str]] = N
     if code == 404:
         return None
     if code >= 400:
-        die(f"ASC GET {path} failed ({code}): {data.decode('utf-8', 'replace')[:2000]}")
+        die(f"ASC GET failed ({code})")
     return json.loads(data.decode("utf-8"))
 
 
@@ -191,7 +180,7 @@ def asc_list(path: str, token: str, params: Optional[Dict[str, str]] = None) -> 
     while url:
         code, data = http_request("GET", url, token)
         if code >= 400:
-            die(f"ASC GET {url} failed ({code}): {data.decode('utf-8', 'replace')[:2000]}")
+            die(f"ASC GET failed ({code})")
         j = json.loads(data.decode("utf-8"))
         out.extend(j.get("data") or [])
         url = (j.get("links") or {}).get("next")
@@ -206,11 +195,13 @@ def find_app_id(token: str, bundle_id: str) -> str:
     return data[0]["id"]
 
 
-def get_or_create_game_center_detail(token: str, app_id: str) -> str:
+def get_or_create_game_center_detail(token: str, app_id: str, *, dry_run: bool) -> Optional[str]:
     j = asc_get(f"/apps/{app_id}/relationships/gameCenterDetail", token)
     rel = j.get("data")
     if rel and isinstance(rel, dict) and rel.get("id"):
         return rel["id"]
+    if dry_run:
+        return None
     created = asc_post(
         "/gameCenterDetails",
         token,
@@ -222,7 +213,6 @@ def get_or_create_game_center_detail(token: str, app_id: str) -> str:
 @dataclass(frozen=True)
 class ImageMapping:
     local_id: str
-    url: str  # relative to GameCenterResources.gamekit/
     file_path: Path  # resolved on disk
 
 
@@ -245,25 +235,10 @@ def load_gamekit_image_mappings(gamekit_json: Path) -> Tuple[List[ImageMapping],
                 if not (isinstance(lid, str) and isinstance(url, str)):
                     continue
                 file_path = gamekit_json.parent / url
-                out.append(ImageMapping(local_id=lid, url=url, file_path=file_path))
+                out.append(ImageMapping(local_id=lid, file_path=file_path))
         return out
 
     return flatten(ach), flatten(lbs)
-
-def find_localization_relationship_key(localization_resource: Dict[str, Any], preferred: str) -> str:
-    rels = ((localization_resource.get("data") or {}).get("relationships") or {})
-    if preferred in rels:
-        return preferred
-    image_keys = [k for k in rels.keys() if "Image" in k or k.lower().endswith("image")]
-    if len(image_keys) == 1:
-        return image_keys[0]
-    if image_keys:
-        # Best-effort: prefer exact suffix match.
-        for k in image_keys:
-            if k.lower().endswith("image"):
-                return k
-    die(f"Could not determine image relationship key for localization; relationships: {sorted(rels.keys())}")
-
 
 def upload_via_operations(file_bytes: bytes, operations: List[Dict[str, Any]]) -> None:
     if not operations:
@@ -273,7 +248,7 @@ def upload_via_operations(file_bytes: bytes, operations: List[Dict[str, Any]]) -
         method = op.get("method") or "PUT"
         url = op.get("url")
         if not isinstance(url, str) or not url:
-            die(f"Invalid upload operation url: {op!r}")
+            die("Upload failed (missing destination)")
         headers_list = op.get("headers") or []
         headers: Dict[str, str] = {}
         if isinstance(headers_list, list):
@@ -288,16 +263,15 @@ def upload_via_operations(file_bytes: bytes, operations: List[Dict[str, Any]]) -
         else:
             chunk = file_bytes
 
-        req = urllib.request.Request(url, method=method)
-        for k, v in headers.items():
-            req.add_header(k, v)
-        req.data = chunk
         try:
+            req = urllib.request.Request(url, data=chunk, headers=headers, method=method)
             with urllib.request.urlopen(req, timeout=120) as resp:
                 if resp.status >= 400:
-                    die(f"Upload failed ({resp.status}) to {url}")
+                    die(f"Upload failed ({resp.status})")
         except urllib.error.HTTPError as e:
-            die(f"Upload failed ({e.code}) to {url}: {e.read().decode('utf-8', 'replace')[:2000]}")
+            die(f"Upload failed ({e.code})")
+        except (OSError, ValueError, http.client.HTTPException):
+            die("Upload failed (invalid request or connection error)")
 
 
 def parse_vendor_identifier_from_local_id(local_id: str) -> str:
@@ -312,97 +286,42 @@ def autodetect_p8_and_key_id(explicit_p8: Optional[str], explicit_key_id: Option
         p8_path = Path(explicit_p8).expanduser().resolve()
         if not p8_path.exists():
             die(f"Missing .p8 file: {p8_path}")
-        key_id = explicit_key_id
-        if not key_id:
-            m = re.search(r"AuthKey_([A-Z0-9]{10})\\.p8$", p8_path.name)
-            if not m:
-                die("Missing --key-id (and could not infer from .p8 filename)")
-            key_id = m.group(1)
-        return p8_path, key_id
-
-    candidates = sorted(REPO_ROOT.glob("AuthKey_*.p8"))
-    if not candidates:
-        die("No AuthKey_*.p8 found in repo root; pass --p8")
-    if len(candidates) > 1:
-        names = ", ".join([c.name for c in candidates])
-        die(f"Multiple AuthKey_*.p8 found ({names}); pass --p8 to choose one")
-    p8_path = candidates[0].resolve()
+    else:
+        candidates = sorted(REPO_ROOT.glob("AuthKey_*.p8"))
+        if not candidates:
+            die("No AuthKey_*.p8 found in repo root; pass --p8")
+        if len(candidates) > 1:
+            names = ", ".join([c.name for c in candidates])
+            die(f"Multiple AuthKey_*.p8 found ({names}); pass --p8 to choose one")
+        p8_path = candidates[0].resolve()
     if explicit_key_id:
         return p8_path, explicit_key_id
-    m = re.search(r"AuthKey_([A-Z0-9]{10})\\.p8$", p8_path.name)
+    m = re.search(r"AuthKey_([A-Z0-9]{10})\.p8$", p8_path.name)
     if not m:
+        if explicit_p8:
+            die("Missing --key-id (and could not infer from .p8 filename)")
         die("Could not infer key id from AuthKey_*.p8 filename; pass --key-id")
     return p8_path, m.group(1)
 
 
-def load_existing_achievement_localizations(token: str, gc_detail_id: str) -> Dict[Tuple[str, str], str]:
-    # Map (vendorIdentifier, locale) -> localization_id
+def load_localizations(token: str, gc_detail_id: str, resource: str) -> Dict[Tuple[str, str], str]:
     out: Dict[Tuple[str, str], str] = {}
-    achievements = asc_list(f"/gameCenterDetails/{gc_detail_id}/gameCenterAchievements", token, params={"limit": "200"})
-    for a in achievements:
-        ach_id = a.get("id")
-        vendor = ((a.get("attributes") or {}).get("vendorIdentifier"))
-        if not (isinstance(ach_id, str) and isinstance(vendor, str)):
+    items = asc_list(f"/gameCenterDetails/{gc_detail_id}/{resource}s", token, params={"limit": "200"})
+    for item in items:
+        item_id = item.get("id")
+        vendor = (item.get("attributes") or {}).get("vendorIdentifier")
+        if not (isinstance(item_id, str) and isinstance(vendor, str)):
             continue
-        # Relationship name is `localizations` (not `gameCenterAchievementLocalizations`).
-        locs = asc_list(f"/gameCenterAchievements/{ach_id}/localizations", token, params={"limit": "200"})
-        for loc in locs:
+        for loc in asc_list(f"/{resource}s/{item_id}/localizations", token, params={"limit": "200"}):
             loc_id = loc.get("id")
-            locale = ((loc.get("attributes") or {}).get("locale"))
+            locale = (loc.get("attributes") or {}).get("locale")
             if isinstance(loc_id, str) and isinstance(locale, str):
                 out[(vendor, locale)] = loc_id
     return out
 
 
-def load_existing_leaderboard_localizations(token: str, gc_detail_id: str) -> Dict[Tuple[str, str], str]:
-    # Map (vendorIdentifier, locale) -> localization_id
-    out: Dict[Tuple[str, str], str] = {}
-    boards = asc_list(f"/gameCenterDetails/{gc_detail_id}/gameCenterLeaderboards", token, params={"limit": "200"})
-    for b in boards:
-        lb_id = b.get("id")
-        vendor = ((b.get("attributes") or {}).get("vendorIdentifier"))
-        if not (isinstance(lb_id, str) and isinstance(vendor, str)):
-            continue
-        # Relationship name is `localizations` (not `gameCenterLeaderboardLocalizations`).
-        locs = asc_list(f"/gameCenterLeaderboards/{lb_id}/localizations", token, params={"limit": "200"})
-        for loc in locs:
-            loc_id = loc.get("id")
-            locale = ((loc.get("attributes") or {}).get("locale"))
-            if isinstance(loc_id, str) and isinstance(locale, str):
-                out[(vendor, locale)] = loc_id
-    return out
-
-
-def get_localization(token: str, kind: str, localization_id: str) -> Dict[str, Any]:
-    if kind == "achievement":
-        return asc_get(f"/gameCenterAchievementLocalizations/{localization_id}", token)
-    return asc_get(f"/gameCenterLeaderboardLocalizations/{localization_id}", token)
-
-
-def set_localization_image_relationship(token: str, kind: str, localization_id: str, image_id: str) -> None:
-    if kind == "achievement":
-        loc = get_localization(token, kind, localization_id)
-        rel_key = find_localization_relationship_key(loc, preferred="gameCenterAchievementImage")
-        asc_patch(
-            f"/gameCenterAchievementLocalizations/{localization_id}",
-            token,
-            {"data": {"type": "gameCenterAchievementLocalizations", "id": localization_id, "relationships": {rel_key: {"data": {"type": "gameCenterAchievementImages", "id": image_id}}}}},
-        )
-    else:
-        loc = get_localization(token, kind, localization_id)
-        rel_key = find_localization_relationship_key(loc, preferred="gameCenterLeaderboardImage")
-        asc_patch(
-            f"/gameCenterLeaderboardLocalizations/{localization_id}",
-            token,
-            {"data": {"type": "gameCenterLeaderboardLocalizations", "id": localization_id, "relationships": {rel_key: {"data": {"type": "gameCenterLeaderboardImages", "id": image_id}}}}},
-        )
-
-
-def get_existing_image_id(token: str, kind: str, localization_id: str) -> Optional[str]:
-    if kind == "achievement":
-        j = asc_get_optional(f"/gameCenterAchievementLocalizations/{localization_id}/gameCenterAchievementImage", token)
-    else:
-        j = asc_get_optional(f"/gameCenterLeaderboardLocalizations/{localization_id}/gameCenterLeaderboardImage", token)
+def get_existing_image_id(token: str, resource: str, localization_id: str) -> Optional[str]:
+    j = asc_get_optional(f"/{resource}Localizations/{localization_id}/{resource}Image", token)
     if not j:
         return None
     data = j.get("data")
@@ -411,34 +330,18 @@ def get_existing_image_id(token: str, kind: str, localization_id: str) -> Option
     return None
 
 
-def create_and_upload_image(token: str, kind: str, localization_id: str, image_file: Path) -> str:
+def create_and_upload_image(token: str, resource: str, localization_id: str, image_file: Path) -> str:
     file_bytes = image_file.read_bytes()
-    filename = image_file.name
-    file_size = len(file_bytes)
-
-    if kind == "achievement":
-        payload = {
-            "data": {
-                "type": "gameCenterAchievementImages",
-                "attributes": {"fileName": filename, "fileSize": file_size},
-                "relationships": {"gameCenterAchievementLocalization": {"data": {"type": "gameCenterAchievementLocalizations", "id": localization_id}}},
-            }
-        }
-        created = asc_post("/gameCenterAchievementImages", token, payload)
-        image_id = created["data"]["id"]
-        attrs = (created.get("data") or {}).get("attributes") or {}
-        upload_ops = attrs.get("uploadOperations") or []
-        upload_via_operations(file_bytes, upload_ops)
-        return image_id
-
+    collection = f"{resource}Images"
+    relationship = f"{resource}Localization"
     payload = {
         "data": {
-            "type": "gameCenterLeaderboardImages",
-            "attributes": {"fileName": filename, "fileSize": file_size},
-            "relationships": {"gameCenterLeaderboardLocalization": {"data": {"type": "gameCenterLeaderboardLocalizations", "id": localization_id}}},
+            "type": collection,
+            "attributes": {"fileName": image_file.name, "fileSize": len(file_bytes)},
+            "relationships": {relationship: {"data": {"type": f"{relationship}s", "id": localization_id}}},
         }
     }
-    created = asc_post("/gameCenterLeaderboardImages", token, payload)
+    created = asc_post(f"/{collection}", token, payload)
     image_id = created["data"]["id"]
     attrs = (created.get("data") or {}).get("attributes") or {}
     upload_ops = attrs.get("uploadOperations") or []
@@ -478,64 +381,45 @@ def main() -> int:
     token = make_jwt_es256(args.issuer_id, key_id, p8_path)
 
     app_id = find_app_id(token, args.bundle_id)
-    gc_detail_id = get_or_create_game_center_detail(token, app_id)
+    gc_detail_id = get_or_create_game_center_detail(token, app_id, dry_run=args.dry_run)
+    if gc_detail_id is None:
+        print("Dry run: would create Game Center detail. No localizations to inspect yet.")
+        return 0
     print(f"App: {args.bundle_id} -> {app_id}")
     print(f"GameCenterDetail -> {gc_detail_id}")
 
-    ach_loc_map = load_existing_achievement_localizations(token, gc_detail_id)
-    lb_loc_map = load_existing_leaderboard_localizations(token, gc_detail_id)
+    # Resolve both lists before any replacement deletes an existing image.
+    groups = [
+        (kind, mappings, resource, load_localizations(token, gc_detail_id, resource))
+        for kind, mappings, resource in (
+            ("achievement", ach_imgs, "gameCenterAchievement"),
+            ("leaderboard", lb_imgs, "gameCenterLeaderboard"),
+        )
+    ]
+    uploaded = skipped_missing = skipped_existing = 0
+    for kind, mappings, resource, localizations in groups:
+        for m in mappings:
+            vendor = parse_vendor_identifier_from_local_id(m.local_id)
+            loc_id = localizations.get((vendor, "en-US"))
+            if not loc_id:
+                print(f"! Skip {kind} (not found in ASC): {vendor}")
+                skipped_missing += 1
+                continue
 
-    # Upload achievement images
-    uploaded = 0
-    skipped_missing = 0
-    skipped_existing = 0
+            existing_image_id = get_existing_image_id(token, resource, loc_id)
+            if existing_image_id and not args.force:
+                print(f"= Skip {kind} (image already set): {vendor}")
+                skipped_existing += 1
+                continue
+            if existing_image_id:
+                print(f"- Delete existing {kind} image: {vendor} ({existing_image_id})")
+                if not args.dry_run:
+                    asc_delete(f"/{resource}Images/{existing_image_id}", token)
 
-    for m in ach_imgs:
-        vendor = parse_vendor_identifier_from_local_id(m.local_id)
-        loc_id = ach_loc_map.get((vendor, "en-US"))
-        if not loc_id:
-            print(f"! Skip achievement (not found in ASC): {vendor}")
-            skipped_missing += 1
-            continue
-
-        existing_image_id = get_existing_image_id(token, "achievement", loc_id)
-        if existing_image_id and not args.force:
-            print(f"= Skip achievement (image already set): {vendor}")
-            skipped_existing += 1
-            continue
-        if existing_image_id and args.force:
-            print(f"- Delete existing achievement image: {vendor} ({existing_image_id})")
+            print(f"-> Upload {kind} image: {vendor} ({m.file_path.name})")
             if not args.dry_run:
-                asc_delete(f"/gameCenterAchievementImages/{existing_image_id}", token)
-
-        print(f"-> Upload achievement image: {vendor} ({m.file_path.name})")
-        if not args.dry_run:
-            create_and_upload_image(token, "achievement", loc_id, m.file_path)
-        uploaded += 1
-
-    # Upload leaderboard images
-    for m in lb_imgs:
-        vendor = parse_vendor_identifier_from_local_id(m.local_id)
-        loc_id = lb_loc_map.get((vendor, "en-US"))
-        if not loc_id:
-            print(f"! Skip leaderboard (not found in ASC): {vendor}")
-            skipped_missing += 1
-            continue
-
-        existing_image_id = get_existing_image_id(token, "leaderboard", loc_id)
-        if existing_image_id and not args.force:
-            print(f"= Skip leaderboard (image already set): {vendor}")
-            skipped_existing += 1
-            continue
-        if existing_image_id and args.force:
-            print(f"- Delete existing leaderboard image: {vendor} ({existing_image_id})")
-            if not args.dry_run:
-                asc_delete(f"/gameCenterLeaderboardImages/{existing_image_id}", token)
-
-        print(f"-> Upload leaderboard image: {vendor} ({m.file_path.name})")
-        if not args.dry_run:
-            create_and_upload_image(token, "leaderboard", loc_id, m.file_path)
-        uploaded += 1
+                create_and_upload_image(token, resource, loc_id, m.file_path)
+            uploaded += 1
 
     print(f"\nDone. queued={uploaded} skipped_existing={skipped_existing} skipped_missing={skipped_missing} dry_run={args.dry_run}")
     return 0

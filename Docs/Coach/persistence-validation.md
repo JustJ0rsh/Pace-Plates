@@ -56,7 +56,7 @@ Reproduction commands from the repository root:
 ```sh
 xcrun swiftc WorkingOut/Features/Coach/Data/CoachHistoryArchive.swift WorkingOut/Features/Coach/Data/CoachPhotoStore.swift scripts/coach_archive_test_main.swift -o /tmp/coach-archive-tests
 /tmp/coach-archive-tests
-xcrun swiftc WorkingOut/Data/CoachLocalOwnership.swift WorkingOut/Data/CoachLocalOwnership+Assets.swift scripts/coach_migration_test_main.swift -o /tmp/coach-migration-tests
+xcrun swiftc WorkingOut/Data/CoachLocalOwnership.swift WorkingOut/Data/CoachLocalOwnership+Assets.swift WorkingOut/Data/CoachLocalOwnership+Migration.swift WorkingOut/Data/CoachSQLiteReadSnapshot.swift scripts/coach_migration_test_main.swift -o /tmp/coach-migration-tests
 /tmp/coach-migration-tests
 ```
 

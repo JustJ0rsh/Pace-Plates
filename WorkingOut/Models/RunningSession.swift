@@ -43,6 +43,13 @@ final class RunningSession {
     
     // Activity type: "running", "walking", or "hiking"
     var activityType: String = "running"
+
+    var isRunningActivity: Bool {
+        switch activityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running", "run": return true
+        default: return false
+        }
+    }
     
     // Heart Rate metrics
     var avgHeartRate: Double? = nil // bpm

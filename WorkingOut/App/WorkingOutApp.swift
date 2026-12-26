@@ -10,9 +10,6 @@ import SwiftData
 
 @main
 struct WorkingOutXApp: App {
-    // Persistence controller might not be directly needed here anymore,
-    // but ContentView might need it passed in or accessed via Environment.
-    // Let's keep it for now, ContentView accesses it via static shared instance.
     let persistenceController = PersistenceController.shared
 
     init() {
@@ -23,7 +20,6 @@ struct WorkingOutXApp: App {
             try? FileManager.default.removeItem(at: ExerciseCatalogPreferencesStore.defaultFileURL())
         }
         #endif
-        // Apply the global theme settings on app initialization
         AppTheme.applyGlobalTheme()
     }
     

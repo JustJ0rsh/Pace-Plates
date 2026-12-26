@@ -44,17 +44,21 @@ struct CoachSessionDetailView: View {
                         if let notes = session.notes ?? template.notes, !notes.isEmpty {
                             Section("Session notes") { Text(notes) }
                         }
-                        if let execution, let data = execution.snapshotData,
-                           let snapshot = try? JSONDecoder().decode(CoachExecutionSnapshot.self, from: data),
+                        if let execution, let snapshot = try? CoachExecutionCoordinator.snapshot(execution),
                            let intervals = snapshot.intervalState {
                             Section("Recorded intervals") {
-                                if let runID = execution.runSessionID, let run = try? context.fetch(FetchDescriptor<RunningSession>(predicate: #Predicate { $0.id == runID })).first {
-                                    NavigationLink("Review or edit actual interval measurements") { CoachSavedRunResultsView(session: run) }
+                                if execution.runSessionID != nil {
+                                    if let run = try? CoachExecutionCoordinator.linkedRun(execution, context: context) {
+                                        NavigationLink("Review or edit actual interval measurements") { CoachSavedRunResultsView(session: run) }
+                                    } else {
+                                        Text("The saved run could not be uniquely identified. Interval editing is unavailable.")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                                 ForEach(intervals.results) { result in
                                     VStack(alignment: .leading) {
                                         Text(intervals.steps.first(where: { $0.id == result.stepID })?.label ?? "Interval")
-                                        Text("\(result.state.rawValue.capitalized) · \(Int(result.activeDuration)) sec · \(result.distanceMeters.map { "\($0.rounded(.towardZero).formatted(.number.grouping(.never).precision(.fractionLength(0)))) m" } ?? "Distance unavailable")")
+                                        Text("\(result.state.rawValue.capitalized) · \(result.activeDuration.rounded(.towardZero).formatted(.number.grouping(.never))) sec · \(result.distanceMeters.map { "\($0.rounded(.towardZero).formatted(.number.grouping(.never).precision(.fractionLength(0)))) m" } ?? "Distance unavailable")")
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
@@ -162,7 +166,7 @@ struct CoachSessionDetailView: View {
                     ForEach(steps) { step in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(step.label).font(.headline)
-                            Text(step.targetSeconds.map { "\(Int($0)) sec" } ?? step.targetMeters.map { "\(Int($0)) m" } ?? "Manual")
+                            Text(step.targetSeconds.map { "\($0.rounded(.towardZero).formatted(.number.grouping(.never))) sec" } ?? step.targetMeters.map { "\($0.rounded(.towardZero).formatted(.number.grouping(.never))) m" } ?? "Manual")
                             if let guidance = step.guidance { Text(guidance).font(.caption).foregroundStyle(.secondary) }
                         }
                     }
@@ -241,7 +245,7 @@ struct CoachSessionDetailView: View {
                 return
             }
             let record = try CoachRepository(context: context).beginExecution(occurrenceID: session.id)
-            try CoachRepository(context: context).finishExecution(executionID: record.id, status: .completed,
+            try CoachRepository(context: context).finishExecution(record, status: .completed,
                 notes: explanation, provenance: "manual_attestation")
             execution = record
         } catch { self.error = error.localizedDescription }

@@ -22,35 +22,8 @@ struct WeightLogView: View {
     @State private var quickViewEntry: WeightEntry? = nil
     @State private var historySearchText: String = ""
     @State private var historyRange: HistoryRange = .all
-    @State private var historyCategory: String? = nil
 
-    // Time filter
-    private enum TimeRange: String, CaseIterable, Identifiable {
-        case days7 = "7 Days"
-        case month1 = "1 Month"
-        case months6 = "6 Months"
-        case year1 = "1 Year"
-        var id: String { rawValue }
-        var days: Int {
-            switch self {
-            case .days7: return 7
-            case .month1: return 30
-            case .months6: return 180
-            case .year1: return 365
-            }
-        }
-    }
-    @State private var selectedRange: TimeRange = .days7
-    
-    // Dynamic domain for chart X-axis based on selected filter
-    private var chartDomain: ClosedRange<Date> {
-        let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
-        let days = max(1, selectedRange.days - 1)
-        let start = cal.date(byAdding: .day, value: -days, to: todayStart) ?? todayStart
-        let end = cal.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
-        return start...end
-    }
+    @State private var selectedRange: HistoryChartRange = .days7
 
     private var filteredWeightEntries: [WeightEntry] {
         let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,19 +58,7 @@ struct WeightLogView: View {
                         if !weightEntries.isEmpty {
                             // Filters row
                             HStack(spacing: 8) {
-                                Menu {
-                                    ForEach(TimeRange.allCases) { r in
-                                        Button(r.rawValue) { selectedRange = r }
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "calendar")
-                                        Text(selectedRange.rawValue)
-                                    }
-                                    .padding(8)
-                                    .background(AppTheme.secondaryBackgroundColor)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
+                                HistoryChartMenu(selectedRange: $selectedRange)
                                 Spacer(minLength: 0)
                             }
                             HStack(spacing: 8) {
@@ -107,7 +68,7 @@ struct WeightLogView: View {
                                     .font(.headline)
                                     .foregroundStyle(AppTheme.textColor)
                             }
-                            let domain = chartDomain
+                            let domain = selectedRange.domain()
                             let points = WeightChartPoint.project(weightEntries, within: domain, unit: preferredWeightUnit)
                             Text(weightTrendSummary(entries: points))
                                 .font(.subheadline)
@@ -155,7 +116,7 @@ struct WeightLogView: View {
                             HistoryFilterBar(
                                 searchText: $historySearchText,
                                 selectedRange: $historyRange,
-                                selectedCategory: $historyCategory,
+                                selectedCategory: .constant(nil),
                                 resultCount: historyEntries.count,
                                 searchPrompt: "Search dates or weights",
                                 accessibilityIdentifier: "weight.history.filters"
@@ -172,32 +133,21 @@ struct WeightLogView: View {
                                 LazyVStack(spacing: 0) {
                                     ForEach(historyEntries) { entry in
                                         Group {
-                                            if isEditing {
-                                                WeightEntryRowContent(
-                                                    entry: entry,
-                                                    preferredWeightUnit: preferredWeightUnit,
-                                                    isEditing: true,
-                                                    onDelete: {
-                                                        pendingDeleteEntry = entry
-                                                        showDeleteConfirm = true
-                                                    }
-                                                )
-                                            } else {
-                                                Button {
-                                                    quickViewEntry = entry
-                                                } label: {
-                                                    WeightEntryRowContent(
-                                                        entry: entry,
-                                                        preferredWeightUnit: preferredWeightUnit,
-                                                        isEditing: false,
-                                                        onDelete: {
-                                                            pendingDeleteEntry = entry
-                                                            showDeleteConfirm = true
-                                                        }
-                                                    )
+                                            let row = WeightEntryRowContent(
+                                                entry: entry,
+                                                preferredWeightUnit: preferredWeightUnit,
+                                                isEditing: isEditing,
+                                                onDelete: {
+                                                    pendingDeleteEntry = entry
+                                                    showDeleteConfirm = true
                                                 }
-                                                .buttonStyle(.plain)
-                                                .accessibilityHint("Opens weight details")
+                                            )
+                                            if isEditing {
+                                                row
+                                            } else {
+                                                Button { quickViewEntry = entry } label: { row }
+                                                    .buttonStyle(.plain)
+                                                    .accessibilityHint("Opens weight details")
                                             }
                                         }
                                         .padding(.vertical, 8)
@@ -240,7 +190,7 @@ struct WeightLogView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .tint(AppTheme.accentColor)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
@@ -324,7 +274,7 @@ struct WeightLogView: View {
             }
         }
         .background {
-            Color.clear.alert("Save Failed", isPresented: Binding(
+            Color.clear.alert("Weight Log", isPresented: Binding(
                 get: { saveErrorMessage != nil },
                 set: { if !$0 { saveErrorMessage = nil } }
             )) {
@@ -339,7 +289,6 @@ struct WeightLogView: View {
     private func clearWeightHistoryFilters() {
         historySearchText = ""
         historyRange = .all
-        historyCategory = nil
     }
 
     /// Silent auto-import on view appear (like runs/hikes/walks)
@@ -438,7 +387,7 @@ struct WeightLogView: View {
                     }
                 }
             } catch {
-                // Silently ignore errors (like runs/hikes/walks)
+                if force { saveErrorMessage = "Unable to import weight entries from Apple Health. Please try again." }
             }
         }
     }
@@ -487,14 +436,7 @@ struct WeightLogView: View {
         return "\(direction) \(formatted) \(preferredWeightUnit) over \(rangeDescription)."
     }
 
-    private var rangeDescription: String {
-        switch selectedRange {
-        case .days7: return "7 days"
-        case .month1: return "1 month"
-        case .months6: return "6 months"
-        case .year1: return "1 year"
-        }
-    }
+    private var rangeDescription: String { selectedRange.rawValue.lowercased() }
 }
 
 // MARK: - Optimized Weight Entry Row Content
@@ -548,14 +490,13 @@ private struct WeightQuickViewSheet: View {
                         .foregroundStyle(AppTheme.secondaryTextColor)
                 }
 
-                quickMetric(
+                QuickMetric(
                     title: "Recorded Weight",
                     value: String(format: "%.1f %@", convertedWeight, preferredWeightUnit)
                 )
 
                 if let weightChange {
-                    let isUp = weightChange >= 0
-                    let isGoodChange = (weightGoal == "gain") ? isUp : !isUp
+                    let trend = WeightTrend(change: weightChange, goal: weightGoal)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Change From Previous Entry")
@@ -563,12 +504,12 @@ private struct WeightQuickViewSheet: View {
                             .foregroundStyle(AppTheme.secondaryTextColor)
 
                         HStack(spacing: 6) {
-                            Image(systemName: isUp ? "arrow.up" : "arrow.down")
+                            Image(systemName: trend.icon)
                             Text(String(format: "%.1f %@", abs(weightChange), preferredWeightUnit))
                                 .font(.headline)
                                 .monospacedDigit()
                         }
-                        .foregroundStyle(isGoodChange ? .green : .red)
+                        .foregroundStyle(trend.color)
                     }
                     .padding(12)
                     .background(AppTheme.secondaryBackgroundColor)
@@ -579,22 +520,6 @@ private struct WeightQuickViewSheet: View {
         }
         .appBackground(AppTheme.gradientWeight)
         .foregroundStyle(AppTheme.textColor)
-    }
-
-    @ViewBuilder
-    private func quickMetric(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryTextColor)
-            Text(value)
-                .font(.headline)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(AppTheme.secondaryBackgroundColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -722,20 +647,19 @@ private struct WeightChartSection: View {
 
                         if let prev = previousEntry {
                             let change = selectedEntry.weight - prev.weight
-                            let isUp = change >= 0
-                            let isGoodChange = (weightGoal == "gain") ? isUp : !isUp
+                            let trend = WeightTrend(change: change, goal: weightGoal)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Change")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondaryTextColor)
                                 HStack(spacing: 4) {
-                                    Image(systemName: isUp ? "arrow.up" : "arrow.down")
+                                    Image(systemName: trend.icon)
                                         .font(.caption)
                                     Text(String(format: "%.1f %@", abs(change), preferredWeightUnit))
                                         .font(.subheadline.bold())
                                 }
-                                .foregroundStyle(isGoodChange ? .green : .red)
+                                .foregroundStyle(trend.color)
                             }
                         }
                     }
@@ -747,7 +671,6 @@ private struct WeightChartSection: View {
                             .foregroundStyle(AppTheme.secondaryTextColor)
                     }
 
-                    // WeightEntry has no notes field
                 }
                 .padding(12)
                 .background(AppTheme.secondaryBackgroundColor)
@@ -767,17 +690,30 @@ private struct WeightChartSection: View {
                     Spacer()
                     if entries.count >= 2 {
                         let delta = latest.weight - oldest.weight
-                        let isUp = delta >= 0
-                        let arrow = isUp ? "arrow.up" : "arrow.down"
+                        let trend = WeightTrend(change: delta, goal: weightGoal)
                         let deltaText = String(format: "%.1f", abs(delta))
-                        let isGoodChange: Bool = (weightGoal == "gain") ? isUp : !isUp
-                        Label("\(deltaText) \(preferredWeightUnit)", systemImage: arrow)
+                        Label("\(deltaText) \(preferredWeightUnit)", systemImage: trend.icon)
                             .font(.subheadline)
-                            .foregroundStyle(isGoodChange ? .green : .red)
+                            .foregroundStyle(trend.color)
                     }
                 }
                 .padding(.top, 4)
             }
+        }
+    }
+}
+
+struct WeightTrend {
+    let icon: String
+    let color: Color
+
+    init(change: Double, goal: String) {
+        let delta = (change * 10).rounded()
+        icon = delta == 0 ? "minus" : delta > 0 ? "arrow.up" : "arrow.down"
+        if goal == "maintain" || delta == 0 {
+            color = .secondary
+        } else {
+            color = (goal == "gain") == (delta > 0) ? .green : .orange
         }
     }
 }

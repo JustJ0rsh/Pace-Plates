@@ -18,7 +18,7 @@ struct ThemePickerView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Circle()
-                                .fill(swatchColor(for: option))
+                                .fill(AppTheme.accentColor(for: option))
                                 .frame(width: 14, height: 14)
                                 .overlay(Circle().stroke(AppTheme.textColor.opacity(0.2), lineWidth: 1))
 
@@ -47,7 +47,7 @@ struct ThemePickerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .appBackground(AppTheme.gradientSettings)
         .tint(AppTheme.accentColor)
         .toolbar {
@@ -55,26 +55,6 @@ struct ThemePickerView: View {
                 Button("Done") { dismiss() }
             }
         }
-    }
-
-    private func swatchColor(for option: AppThemeOption) -> Color {
-        switch option {
-        case .appDefault: return Color(hex: 0x008CFF)
-        case .light: return Color(hex: 0x0A84FF)
-        case .dark: return Color(hex: 0x0A84FF)
-        case .ocean: return Color(hex: 0x00C2FF)
-        case .sunset: return Color(hex: 0xFF7A00)
-        case .forest: return Color(hex: 0x34C759)
-        }
-    }
-}
-
-private extension Color {
-    init(hex: UInt32) {
-        let red = Double((hex >> 16) & 0xFF) / 255.0
-        let green = Double((hex >> 8) & 0xFF) / 255.0
-        let blue = Double(hex & 0xFF) / 255.0
-        self.init(red: red, green: green, blue: blue)
     }
 }
 

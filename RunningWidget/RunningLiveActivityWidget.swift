@@ -3,9 +3,7 @@ import WidgetKit
 import SwiftUI
 
 // MARK: - Live Activity Widget
-@available(iOS 16.1, *)
 struct RunningLiveActivity: Widget {
-    let kind: String = "Jorsh.WorkingOut.RunningWidget"
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RunningActivityAttributes.self) { context in
@@ -44,13 +42,7 @@ struct RunningLiveActivity: Widget {
                         Text(context.attributes.title)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Group {
-                            if context.state.isPaused {
-                                Text(context.state.formattedDuration)
-                            } else {
-                                Text(context.state.timerReferenceDate, style: .timer)
-                            }
-                        }
+                        context.state.timerText
                         .font(.title)
                         .fontWeight(.bold)
                         .monospacedDigit()
@@ -73,15 +65,7 @@ struct RunningLiveActivity: Widget {
                         Spacer()
                         
                         // Live indicator
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(context.state.isPaused ? .orange : .red)
-                                .frame(width: 6, height: 6)
-                            Text(context.state.isPaused ? "PAUSED" : "LIVE")
-                                .font(.caption2)
-                                .fontWeight(.semibold)
-                                .foregroundColor(context.state.isPaused ? .orange : .red)
-                        }
+                        context.state.liveBadge
                     }
                     .padding(.horizontal)
                 }
@@ -91,13 +75,7 @@ struct RunningLiveActivity: Widget {
                     .foregroundColor(.green)
             } compactTrailing: {
                 // Compact trailing (right side of Dynamic Island)
-                Group {
-                    if context.state.isPaused {
-                        Text(context.state.formattedDuration)
-                    } else {
-                        Text(context.state.timerReferenceDate, style: .timer)
-                    }
-                }
+                context.state.timerText
                 .font(.caption2)
                 .fontWeight(.semibold)
                 .monospacedDigit()
@@ -114,7 +92,6 @@ struct RunningLiveActivity: Widget {
 }
 
 // MARK: - Lock Screen View
-@available(iOS 16.1, *)
 struct LockScreenLiveActivityView: View {
     let context: ActivityViewContext<RunningActivityAttributes>
     
@@ -128,15 +105,7 @@ struct LockScreenLiveActivityView: View {
                 Text(context.attributes.title)
                     .font(.headline)
                 Spacer()
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(context.state.isPaused ? .orange : .red)
-                        .frame(width: 6, height: 6)
-                    Text(context.state.isPaused ? "PAUSED" : "LIVE")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundColor(context.state.isPaused ? .orange : .red)
-                }
+                context.state.liveBadge
             }
             
             // Main stats
@@ -163,17 +132,10 @@ struct LockScreenLiveActivityView: View {
                     Label("Time", systemImage: "clock.fill")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if context.state.isPaused {
-                        Text(context.state.formattedDuration)
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .monospacedDigit()
-                    } else {
-                        Text(context.state.timerReferenceDate, style: .timer)
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .monospacedDigit()
-                    }
+                    context.state.timerText
+                        .font(.title2)
+                        .fontWeight(.bold)
+                        .monospacedDigit()
                 }
                 .frame(maxWidth: .infinity)
                 
@@ -201,8 +163,18 @@ struct LockScreenLiveActivityView: View {
     }
 }
 
-// MARK: - Widget Registration
-// Note: Live Activities don't need a WidgetBundle with @main when embedded in the app.
-// The ActivityConfiguration is automatically discovered by ActivityKit when
-// Activity.request() is called in LiveActivityManager. The widget UI is rendered
-// by the system based on this configuration.
+private extension RunningActivityAttributes.ContentState {
+    var timerText: Text {
+        isPaused ? Text(formattedDuration) : Text(timerReferenceDate, style: .timer)
+    }
+
+    var liveBadge: some View {
+        HStack(spacing: 4) {
+            Circle().frame(width: 6, height: 6)
+            Text(isPaused ? "PAUSED" : "LIVE")
+                .font(.caption2)
+                .fontWeight(.semibold)
+        }
+        .foregroundColor(isPaused ? .orange : .red)
+    }
+}

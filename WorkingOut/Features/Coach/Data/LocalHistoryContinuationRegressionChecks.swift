@@ -113,7 +113,12 @@ enum LocalHistoryContinuationRegressionChecks {
         let deadline = Date().addingTimeInterval(5)
         while !waiting && cancelable.isPreparingStorage && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         try require(waiting, "explicit inspection reaches its pending network check")
+        let repair = offlineRoot.appendingPathComponent("CloudHistoryRepair")
+        try CoachLocalOwnership.prepareDirectory(repair)
+        let corruptAuthorization = repair.appendingPathComponent("restore-authorization.json")
+        try Data("unreadable authorization".utf8).write(to: corruptAuthorization)
         cancelable.continueWithoutCloudCheck()
+        try require(cancelable.cloudCancellationError != nil, "an undurable cancellation warns before opening local history")
         await pending.value
         try require(!cancelable.isPreparingStorage && cancelable.storageError == nil && !cancelable.isCloudBacked,
                     "skipping the pending cloud check opens normal local history")

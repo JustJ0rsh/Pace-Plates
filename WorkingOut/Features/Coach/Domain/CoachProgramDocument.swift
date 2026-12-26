@@ -25,201 +25,101 @@ struct CoachEffort: Codable, Equatable, Sendable {
 struct CoachWeight: Codable, Equatable, Sendable {
     var value: Double
     var unit: CoachWeightUnit
-
-    init(value: Double, unit: CoachWeightUnit) {
-        self.value = value
-        self.unit = unit
-    }
 }
 
 struct CoachDistance: Codable, Equatable, Sendable {
     var value: Double
     var unit: CoachDistanceUnit
-
-    init(value: Double, unit: CoachDistanceUnit) {
-        self.value = value
-        self.unit = unit
-    }
 }
 
 struct CoachExerciseChoice: Codable, Equatable, Sendable {
     var key: String
     var name: String
-    var equipment: [String]
+    var equipment: [String] = []
     var catalogExerciseId: String?
-
-    init(key: String, name: String, equipment: [String] = [], catalogExerciseId: String? = nil) {
-        self.key = key
-        self.name = name
-        self.equipment = equipment
-        self.catalogExerciseId = catalogExerciseId
-    }
 }
 
 struct CoachStrengthSet: Codable, Equatable, Sendable, Identifiable {
-    var id: String
+    var id: String = UUID().uuidString
     var role: CoachSetRole
     var target: CoachSetTarget
     var load: CoachWeight?
     var effort: CoachEffort?
     var restAfterSeconds: Int?
     var notes: String?
-
-    init(id: String = UUID().uuidString, role: CoachSetRole, target: CoachSetTarget, load: CoachWeight? = nil, effort: CoachEffort? = nil, restAfterSeconds: Int? = nil, notes: String? = nil) {
-        self.id = id
-        self.role = role
-        self.target = target
-        self.load = load
-        self.effort = effort
-        self.restAfterSeconds = restAfterSeconds
-        self.notes = notes
-    }
 }
 
 struct CoachStrengthExercise: Codable, Equatable, Sendable, Identifiable {
-    var id: String
+    var id: String = UUID().uuidString
     var exercise: CoachExerciseChoice
     var prescriptionBasis: CoachPrescriptionBasis
     var loadBasis: CoachLoadBasis
-    var sets: [CoachStrengthSet]
+    var sets: [CoachStrengthSet] = []
     var substitutions: [CoachExerciseChoice]?
     var notes: String?
-
-    init(id: String = UUID().uuidString, exercise: CoachExerciseChoice, prescriptionBasis: CoachPrescriptionBasis, loadBasis: CoachLoadBasis, sets: [CoachStrengthSet] = [], substitutions: [CoachExerciseChoice]? = nil, notes: String? = nil) {
-        self.id = id
-        self.exercise = exercise
-        self.prescriptionBasis = prescriptionBasis
-        self.loadBasis = loadBasis
-        self.sets = sets
-        self.substitutions = substitutions
-        self.notes = notes
-    }
 }
 
 struct CoachPaceRange: Codable, Equatable, Sendable {
     var minSeconds: Int
     var maxSeconds: Int
     var per: CoachPreferredDistanceUnit
-
-    init(minSeconds: Int, maxSeconds: Int, per: CoachPreferredDistanceUnit) {
-        self.minSeconds = minSeconds
-        self.maxSeconds = maxSeconds
-        self.per = per
-    }
 }
 
 struct CoachSegmentIntensity: Codable, Equatable, Sendable {
     var rpe: CoachEffort?
     var pace: CoachPaceRange?
     var cue: String?
-
-    init(rpe: CoachEffort? = nil, pace: CoachPaceRange? = nil, cue: String? = nil) {
-        self.rpe = rpe
-        self.pace = pace
-        self.cue = cue
-    }
 }
 
 struct CoachSegment: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "segment"
+    var id: String = UUID().uuidString
     var title: String?
     var activity: CoachActivity
     var target: CoachSegmentTarget
     var intensity: CoachSegmentIntensity?
     var notes: String?
-
-    init(kind: String = "segment", id: String = UUID().uuidString, title: String? = nil, activity: CoachActivity, target: CoachSegmentTarget, intensity: CoachSegmentIntensity? = nil, notes: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.activity = activity
-        self.target = target
-        self.intensity = intensity
-        self.notes = notes
-    }
 }
 
 struct CoachRepeatBlock: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "repeat"
+    var id: String = UUID().uuidString
     var count: Int
-    var segments: [CoachSegment]
+    var segments: [CoachSegment] = []
     var notes: String?
-
-    init(kind: String = "repeat", id: String = UUID().uuidString, count: Int, segments: [CoachSegment] = [], notes: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.count = count
-        self.segments = segments
-        self.notes = notes
-    }
 }
 
 struct CoachStrengthSession: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "strength"
+    var id: String = UUID().uuidString
     var title: String
-    var exercises: [CoachStrengthExercise]
+    var exercises: [CoachStrengthExercise] = []
     var notes: String?
-
-    init(kind: String = "strength", id: String = UUID().uuidString, title: String, exercises: [CoachStrengthExercise] = [], notes: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.exercises = exercises
-        self.notes = notes
-    }
 }
 
 struct CoachCardioSession: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "cardio"
+    var id: String = UUID().uuidString
     var title: String
-    var warmup: [CoachIntervalBlock]
-    var main: [CoachIntervalBlock]
-    var cooldown: [CoachIntervalBlock]
+    var warmup: [CoachIntervalBlock] = []
+    var main: [CoachIntervalBlock] = []
+    var cooldown: [CoachIntervalBlock] = []
     var notes: String?
-
-    init(kind: String = "cardio", id: String = UUID().uuidString, title: String, warmup: [CoachIntervalBlock] = [], main: [CoachIntervalBlock] = [], cooldown: [CoachIntervalBlock] = [], notes: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.warmup = warmup
-        self.main = main
-        self.cooldown = cooldown
-        self.notes = notes
-    }
 }
 
 struct CoachRecoverySession: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "recovery"
+    var id: String = UUID().uuidString
     var title: String
     var durationSeconds: Int?
     var instructions: String
-
-    init(kind: String = "recovery", id: String = UUID().uuidString, title: String, durationSeconds: Int? = nil, instructions: String) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.durationSeconds = durationSeconds
-        self.instructions = instructions
-    }
 }
 
 struct CoachRestSession: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "rest"
+    var id: String = UUID().uuidString
     var title: String
     var notes: String?
-
-    init(kind: String = "rest", id: String = UUID().uuidString, title: String, notes: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.notes = notes
-    }
 }
 
 struct CoachNutritionTargets: Codable, Equatable, Sendable {
@@ -228,62 +128,33 @@ struct CoachNutritionTargets: Codable, Equatable, Sendable {
     var carbohydrateGrams: Double?
     var fatGrams: Double?
     var notes: String?
-
-    init(caloriesKcal: Int? = nil, proteinGrams: Double? = nil, carbohydrateGrams: Double? = nil, fatGrams: Double? = nil, notes: String? = nil) {
-        self.caloriesKcal = caloriesKcal
-        self.proteinGrams = proteinGrams
-        self.carbohydrateGrams = carbohydrateGrams
-        self.fatGrams = fatGrams
-        self.notes = notes
-    }
 }
 
 struct CoachRecoveryTargets: Codable, Equatable, Sendable {
     var sleepHours: CoachNumericRange?
     var checkInFields: [CoachCheckInField]?
     var notes: String?
-
-    init(sleepHours: CoachNumericRange? = nil, checkInFields: [CoachCheckInField]? = nil, notes: String? = nil) {
-        self.sleepHours = sleepHours
-        self.checkInFields = checkInFields
-        self.notes = notes
-    }
 }
 
 struct CoachPhase: Codable, Equatable, Sendable, Identifiable {
-    var id: String
+    var id: String = UUID().uuidString
     var title: String
     var overview: String?
     var advanceMode: CoachAdvanceMode
     var nutritionTargets: CoachNutritionTargets?
     var recoveryTargets: CoachRecoveryTargets?
-
-    init(id: String = UUID().uuidString, title: String, overview: String? = nil, advanceMode: CoachAdvanceMode, nutritionTargets: CoachNutritionTargets? = nil, recoveryTargets: CoachRecoveryTargets? = nil) {
-        self.id = id
-        self.title = title
-        self.overview = overview
-        self.advanceMode = advanceMode
-        self.nutritionTargets = nutritionTargets
-        self.recoveryTargets = recoveryTargets
-    }
 }
 
 struct CoachSlot: Codable, Equatable, Sendable, Identifiable {
-    var id: String
+    var id: String = UUID().uuidString
     var dayOffset: Int
     var sessionTemplateId: String
     var label: String?
     var notes: String?
-    var optional: Bool
+    var optional: Bool = false
+}
 
-    init(id: String = UUID().uuidString, dayOffset: Int, sessionTemplateId: String, label: String? = nil, notes: String? = nil, optional: Bool = false) {
-        self.id = id
-        self.dayOffset = dayOffset
-        self.sessionTemplateId = sessionTemplateId
-        self.label = label
-        self.notes = notes
-        self.optional = optional
-    }
+extension CoachSlot {
     private enum CodingKeys: String, CodingKey { case id, dayOffset, sessionTemplateId, label, notes, optional }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -297,111 +168,57 @@ struct CoachSlot: Codable, Equatable, Sendable, Identifiable {
 }
 
 struct CoachWeekPattern: Codable, Equatable, Sendable, Identifiable {
-    var id: String
+    var id: String = UUID().uuidString
     var title: String
-    var slots: [CoachSlot]
-
-    init(id: String = UUID().uuidString, title: String, slots: [CoachSlot] = []) {
-        self.id = id
-        self.title = title
-        self.slots = slots
-    }
+    var slots: [CoachSlot] = []
 }
 
 struct CoachWeek: Codable, Equatable, Sendable, Identifiable {
-    var id: String
+    var id: String = UUID().uuidString
     var phaseId: String
     var weekPatternId: String
     var label: String?
-
-    init(id: String = UUID().uuidString, phaseId: String, weekPatternId: String, label: String? = nil) {
-        self.id = id
-        self.phaseId = phaseId
-        self.weekPatternId = weekPatternId
-        self.label = label
-    }
 }
 
 struct CoachDoubleProgressionRule: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "doubleProgression"
+    var id: String = UUID().uuidString
     var title: String
     var sessionTemplateId: String
     var exerciseId: String
     var requiredSuccessfulOccurrences: Int
     var minimumRIR: Double
     var increment: CoachWeight
-    var reviewRequired: Bool
+    var reviewRequired: Bool = true
     var notes: String?
-
-    init(kind: String = "doubleProgression", id: String = UUID().uuidString, title: String, sessionTemplateId: String, exerciseId: String, requiredSuccessfulOccurrences: Int, minimumRIR: Double, increment: CoachWeight, reviewRequired: Bool = true, notes: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.sessionTemplateId = sessionTemplateId
-        self.exerciseId = exerciseId
-        self.requiredSuccessfulOccurrences = requiredSuccessfulOccurrences
-        self.minimumRIR = minimumRIR
-        self.increment = increment
-        self.reviewRequired = reviewRequired
-        self.notes = notes
-    }
 }
 
 struct CoachManualReviewRule: Codable, Equatable, Sendable, Identifiable {
-    var kind: String
-    var id: String
+    var kind: String = "manualReview"
+    var id: String = UUID().uuidString
     var title: String
-    var sessionTemplateIds: [String]
+    var sessionTemplateIds: [String] = []
     var instructions: String
-    var reviewRequired: Bool
-
-    init(kind: String = "manualReview", id: String = UUID().uuidString, title: String, sessionTemplateIds: [String] = [], instructions: String, reviewRequired: Bool = true) {
-        self.kind = kind
-        self.id = id
-        self.title = title
-        self.sessionTemplateIds = sessionTemplateIds
-        self.instructions = instructions
-        self.reviewRequired = reviewRequired
-    }
+    var reviewRequired: Bool = true
 }
 
 struct CoachProgramDocumentV1: Codable, Equatable, Sendable {
-    var format: String
-    var schemaVersion: Int
-    var programId: String
-    var revision: Int
+    var format: String = "pace-and-plates.coach-program"
+    var schemaVersion: Int = 1
+    var programId: String = UUID().uuidString
+    var revision: Int = 1
     var title: String
     var goal: String
     var overview: String?
     var guidance: String?
-    var preferredUnits: CoachPreferredUnits
+    var preferredUnits: CoachPreferredUnits = CoachPreferredUnits()
     var nutritionTargets: CoachNutritionTargets?
     var recoveryTargets: CoachRecoveryTargets?
-    var phases: [CoachPhase]
-    var sessionTemplates: [CoachSessionTemplate]
-    var weekPatterns: [CoachWeekPattern]
-    var weeks: [CoachWeek]
+    var phases: [CoachPhase] = []
+    var sessionTemplates: [CoachSessionTemplate] = []
+    var weekPatterns: [CoachWeekPattern] = []
+    var weeks: [CoachWeek] = []
     var progressionRules: [CoachProgressionRule]?
-
-    init(format: String = "pace-and-plates.coach-program", schemaVersion: Int = 1, programId: String = UUID().uuidString, revision: Int = 1, title: String, goal: String, overview: String? = nil, guidance: String? = nil, preferredUnits: CoachPreferredUnits = CoachPreferredUnits(), nutritionTargets: CoachNutritionTargets? = nil, recoveryTargets: CoachRecoveryTargets? = nil, phases: [CoachPhase] = [], sessionTemplates: [CoachSessionTemplate] = [], weekPatterns: [CoachWeekPattern] = [], weeks: [CoachWeek] = [], progressionRules: [CoachProgressionRule]? = nil) {
-        self.format = format
-        self.schemaVersion = schemaVersion
-        self.programId = programId
-        self.revision = revision
-        self.title = title
-        self.goal = goal
-        self.overview = overview
-        self.guidance = guidance
-        self.preferredUnits = preferredUnits
-        self.nutritionTargets = nutritionTargets
-        self.recoveryTargets = recoveryTargets
-        self.phases = phases
-        self.sessionTemplates = sessionTemplates
-        self.weekPatterns = weekPatterns
-        self.weeks = weeks
-        self.progressionRules = progressionRules
-    }
 }
 
 typealias CoachPlanDocument = CoachProgramDocumentV1

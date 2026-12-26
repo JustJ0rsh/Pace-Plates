@@ -1,9 +1,7 @@
 import Foundation
 import CoreLocation
 import SwiftUI
-#if canImport(WeatherKit)
 import WeatherKit
-#endif
 
 struct WeatherSummary: Equatable {
     var temperatureC: Double
@@ -19,24 +17,14 @@ final class WeatherClient: WeatherProviding {
     static let shared: WeatherProviding = WeatherClient()
     private init() {}
 
-    enum WeatherError: Error { case unavailable }
-
     func currentWeather(at coordinate: CLLocationCoordinate2D) async throws -> WeatherSummary {
-        #if canImport(WeatherKit)
-        if #available(iOS 16.0, *) {
-            let service = WeatherKit.WeatherService()
-            let loc = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            let weather = try await service.weather(for: loc)
-            let tempC = weather.currentWeather.temperature.converted(to: .celsius).value
-            let condition = weather.currentWeather.condition.description
-            let symbol = weather.currentWeather.symbolName
-            return WeatherSummary(temperatureC: tempC, condition: condition, symbolName: symbol)
-        } else {
-            throw WeatherError.unavailable
-        }
-        #else
-        throw WeatherError.unavailable
-        #endif
+        let service = WeatherKit.WeatherService()
+        let loc = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        let weather = try await service.weather(for: loc)
+        let tempC = weather.currentWeather.temperature.converted(to: .celsius).value
+        let condition = weather.currentWeather.condition.description
+        let symbol = weather.currentWeather.symbolName
+        return WeatherSummary(temperatureC: tempC, condition: condition, symbolName: symbol)
     }
 }
 

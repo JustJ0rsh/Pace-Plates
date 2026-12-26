@@ -2,7 +2,6 @@
 // disposable fixtures; no application container or user path is accepted.
 import Foundation
 import SQLite3
-import CryptoKit
 import Darwin
 
 private enum ProbeError: Error { case failed(String), interrupted }

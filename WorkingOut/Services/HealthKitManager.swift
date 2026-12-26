@@ -10,7 +10,7 @@ private let workoutAnchorDefaultsKey = "healthKit.cardioWorkoutAnchor"
 private let strengthWorkoutAnchorDefaultsKey = "healthKit.strengthWorkoutAnchor"
 
 @MainActor
-final class HealthKitManager: ObservableObject {
+final class HealthKitManager {
     enum WorkoutDeletionError: LocalizedError {
         case missingIdentifier
         case invalidIdentifier
@@ -49,9 +49,6 @@ final class HealthKitManager: ObservableObject {
 
     struct SleepScoreBreakdown {
         let totalScore: Int
-        let durationScore: Int
-        let bedtimeScore: Int
-        let interruptionScore: Int
         let sleepDurationSeconds: TimeInterval
     }
 
@@ -164,97 +161,25 @@ final class HealthKitManager: ObservableObject {
         return set
     }()
 
-    @Published private(set) var isAuthorized = false
-
     private init() {}
 
     // MARK: - Authorization
     func requestAuthorization() async throws {
-        guard HKHealthStore.isHealthDataAvailable() else {
-            isAuthorized = false
-            return
-        }
+        guard HKHealthStore.isHealthDataAvailable() else { return }
         try await healthStore.requestAuthorization(toShare: writeTypes, read: readTypes)
-        await refreshAuthorizationState()
-    }
-
-    func refreshAuthorizationState() async {
-        guard HKHealthStore.isHealthDataAvailable() else {
-            isAuthorized = false
-            return
-        }
-        isAuthorized = authorizationStatusOK()
-    }
-
-    func authorizationRequiresRequest() async -> Bool {
-        guard HKHealthStore.isHealthDataAvailable() else { return false }
-        do {
-            let status = try await authorizationRequestStatus()
-            switch status {
-            case .shouldRequest, .unknown:
-                return true
-            case .unnecessary:
-                return false
-            @unknown default:
-                return true
-            }
-        } catch {
-            return false
-        }
     }
 
     func persistCardioWorkoutAnchor(_ anchor: HKQueryAnchor?) {
-        storeWorkoutAnchor(anchor)
+        storeAnchor(anchor, key: workoutAnchorDefaultsKey)
     }
 
     func persistStrengthWorkoutAnchor(_ anchor: HKQueryAnchor?) {
         storeAnchor(anchor, key: strengthWorkoutAnchorDefaultsKey)
     }
 
-    private func authorizationRequestStatus() async throws -> HKAuthorizationRequestStatus {
-        try await withCheckedThrowingContinuation { continuation in
-            healthStore.getRequestStatusForAuthorization(toShare: writeTypes, read: readTypes) { status, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                continuation.resume(returning: status)
-            }
-        }
-    }
-
-    private var requiredWorkoutWriteTypes: [HKSampleType] {
-        var types: [HKSampleType] = [
-            HKObjectType.workoutType(),
-            HKSeriesType.workoutRoute(),
-            HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)!
-        ]
-        if let cycling = HKObjectType.quantityType(forIdentifier: .distanceCycling) {
-            types.append(cycling)
-        }
-        if let rowing = HKObjectType.quantityType(forIdentifier: .distanceRowing) {
-            types.append(rowing)
-        }
-        return types
-    }
-
-    private func authorizationStatusOK() -> Bool {
-        requiredWorkoutWriteTypes.allSatisfy { sampleType in
-            healthStore.authorizationStatus(for: sampleType) == .sharingAuthorized
-        }
-    }
-
-    private func cardioWorkoutsPredicate() -> NSPredicate {
-        let predicates = supportedCardioTypes.map { HKQuery.predicateForWorkouts(with: $0) }
+    private func workoutsPredicate(for types: Set<HKWorkoutActivityType>) -> NSPredicate {
+        let predicates = types.map { HKQuery.predicateForWorkouts(with: $0) }
         return NSCompoundPredicate(orPredicateWithSubpredicates: predicates)
-    }
-
-    nonisolated private func storedWorkoutAnchor() -> HKQueryAnchor? {
-        storedAnchor(key: workoutAnchorDefaultsKey)
-    }
-
-    nonisolated private func storeWorkoutAnchor(_ anchor: HKQueryAnchor?) {
-        storeAnchor(anchor, key: workoutAnchorDefaultsKey)
     }
 
     nonisolated private func storedAnchor(key: String) -> HKQueryAnchor? {
@@ -293,25 +218,15 @@ final class HealthKitManager: ObservableObject {
         healthStore.enableBackgroundDelivery(for: sampleType, frequency: .immediate) { _, _ in }
     }
 
-    func stopWorkoutChangeObservation() {
-        guard let query = workoutObserverQuery else { return }
-        healthStore.stop(query)
-        workoutObserverQuery = nil
-    }
-
     // MARK: - Save Workout
     func saveRunWorkout(
         start: Date,
         end: Date,
         distanceMeters: Double,
-        energyBurned: Double? = nil,
         activityType: String = "running",
         localSessionID: UUID? = nil,
         pauseIntervals: [DateInterval] = []
     ) async throws -> HKWorkout {
-        let store = self.healthStore
-
-        // Prepare quantities
         let distanceType: HKQuantityType? = {
             switch activityType {
             case "cycling": return HKQuantityType.quantityType(forIdentifier: .distanceCycling)
@@ -327,17 +242,6 @@ final class HealthKitManager: ObservableObject {
             additionalSamples.append(HKQuantitySample(type: distanceType, quantity: distanceQuantity, start: start, end: end))
         }
 
-        if let energyBurned {
-            let energyType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned)!
-            let energyQuantity = HKQuantity(unit: .kilocalorie(), doubleValue: energyBurned)
-            let energySample = HKQuantitySample(type: energyType,
-                                                quantity: energyQuantity,
-                                                start: start,
-                                                end: end)
-            additionalSamples.append(energySample)
-        }
-
-        // Map activity type to HKWorkoutActivityType
         let hkActivityType: HKWorkoutActivityType
         switch activityType {
         case "walking": hkActivityType = .walking
@@ -350,13 +254,11 @@ final class HealthKitManager: ObservableObject {
         default: hkActivityType = .other
         }
 
-        // Define the workout configuration
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = hkActivityType
         configuration.locationType = ["running", "walking", "hiking", "cycling"].contains(activityType) ? .outdoor : .unknown
 
-        // Build the workout using HKWorkoutBuilder (iOS 17+ recommended)
-        let builder = HKWorkoutBuilder(healthStore: store, configuration: configuration, device: .local())
+        let builder = HKWorkoutBuilder(healthStore: healthStore, configuration: configuration, device: .local())
 
         // Add samples before ending collection so the builder lifecycle stays consistent.
         try await builder.beginCollection(at: start)
@@ -381,8 +283,7 @@ final class HealthKitManager: ObservableObject {
         if !events.isEmpty { try await builder.addWorkoutEvents(events) }
         try await builder.endCollection(at: end)
 
-        // Finish and save the workout
-        let workout: HKWorkout = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HKWorkout, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HKWorkout, Error>) in
             builder.finishWorkout { workout, error in
                 if let error = error { continuation.resume(throwing: error); return }
                 guard let workout = workout else {
@@ -392,8 +293,6 @@ final class HealthKitManager: ObservableObject {
                 continuation.resume(returning: workout)
             }
         }
-
-        return workout
     }
 
     func saveRunRoute(_ route: [CLLocation], for workout: HKWorkout) async throws {
@@ -419,25 +318,12 @@ final class HealthKitManager: ObservableObject {
 
     // MARK: - Steps
     func todayStepCount() async throws -> Int {
-        let store = self.healthStore
-        guard let stepType = HKQuantityType.quantityType(forIdentifier: .stepCount) else { return 0 }
-        let calendar = Calendar.current
-        let startOfDay = calendar.startOfDay(for: Date())
-        let predicate = HKQuery.predicateForSamples(withStart: startOfDay, end: Date(), options: .strictStartDate)
-
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
-            let query = HKStatisticsQuery(quantityType: stepType, quantitySamplePredicate: predicate, options: .cumulativeSum) { _, stats, error in
-                if let error = error { continuation.resume(throwing: error); return }
-                let value = stats?.sumQuantity()?.doubleValue(for: HKUnit.count()) ?? 0
-                continuation.resume(returning: Int(value))
-            }
-            store.execute(query)
-        }
+        Int(try await todaySum(for: .stepCount, unit: .count()))
     }
 
     // MARK: - Queries
-    func fetchRecentRuns(limit: Int = 50) async throws -> [HKWorkout] {
-        let predicate = cardioWorkoutsPredicate()
+    func fetchRecentRuns(limit: Int = 50, runningOnly: Bool = false) async throws -> [HKWorkout] {
+        let predicate = runningOnly ? HKQuery.predicateForWorkouts(with: .running) : workoutsPredicate(for: supportedCardioTypes)
         let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
         return try await withCheckedThrowingContinuation { continuation in
             let query = HKSampleQuery(sampleType: .workoutType(), predicate: predicate, limit: limit, sortDescriptors: [sort]) { _, samples, error in
@@ -492,81 +378,41 @@ final class HealthKitManager: ObservableObject {
         limit: Int = HKObjectQueryNoLimit,
         since: Date? = nil
     ) async throws -> CardioWorkoutChanges {
-        let anchor = resetAnchor ? nil : storedWorkoutAnchor()
-        let activityPredicate = cardioWorkoutsPredicate()
-        let predicate: NSPredicate
-        if let since {
-            predicate = NSCompoundPredicate(
-                andPredicateWithSubpredicates: [
-                    activityPredicate,
-                    HKQuery.predicateForSamples(
-                        withStart: since,
-                        end: nil,
-                        options: []
-                    )
-                ]
-            )
-        } else {
-            predicate = activityPredicate
-        }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(
-                type: .workoutType(),
-                predicate: predicate,
-                anchor: anchor,
-                limit: limit
-            ) { _, samples, deleted, newAnchor, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-
-                let workouts = (samples as? [HKWorkout]) ?? []
-                let added = workouts.filter { self.supportedCardioTypes.contains($0.workoutActivityType) }
-                let deletedWorkouts = (deleted ?? []).map { deletedObject in
-                    CardioWorkoutChanges.DeletedWorkout(
-                        uuid: deletedObject.uuid.uuidString,
-                        syncIdentifier: deletedObject.metadata?[HKMetadataKeySyncIdentifier] as? String,
-                        syncVersion: (deletedObject.metadata?[HKMetadataKeySyncVersion] as? NSNumber)?.intValue
-                    )
-                }
-                continuation.resume(
-                    returning: CardioWorkoutChanges(
-                        added: added,
-                        deleted: deletedWorkouts,
-                        newAnchor: newAnchor
-                    )
-                )
-            }
-            self.healthStore.execute(query)
-        }
+        try await fetchWorkoutChanges(
+            types: supportedCardioTypes, since: since, limit: limit,
+            anchor: resetAnchor ? nil : storedAnchor(key: workoutAnchorDefaultsKey)
+        )
     }
 
-    /// Anchored fetch of non-cardio wearable workouts (strength, HIIT, yoga, …) for the inbox.
-    /// `since` bounds the first scan; subsequent calls advance via the stored anchor.
     func fetchStrengthWorkoutChanges(since: Date, resetAnchor: Bool = false, limit: Int = HKObjectQueryNoLimit) async throws -> CardioWorkoutChanges {
-        let anchor = resetAnchor ? nil : storedAnchor(key: strengthWorkoutAnchorDefaultsKey)
-        let typePredicates = Self.supportedStrengthTypes.map { HKQuery.predicateForWorkouts(with: $0) }
-        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
-            NSCompoundPredicate(orPredicateWithSubpredicates: typePredicates),
-            HKQuery.predicateForSamples(withStart: since, end: nil, options: [])
-        ])
+        try await fetchWorkoutChanges(
+            types: Self.supportedStrengthTypes, since: since, limit: limit,
+            anchor: resetAnchor ? nil : storedAnchor(key: strengthWorkoutAnchorDefaultsKey)
+        )
+    }
+
+    private func fetchWorkoutChanges(
+        types: Set<HKWorkoutActivityType>,
+        since: Date?,
+        limit: Int,
+        anchor: HKQueryAnchor?
+    ) async throws -> CardioWorkoutChanges {
+        var predicate = workoutsPredicate(for: types)
+        if let since {
+            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                predicate, HKQuery.predicateForSamples(withStart: since, end: nil, options: [])
+            ])
+        }
 
         return try await withCheckedThrowingContinuation { continuation in
             let query = HKAnchoredObjectQuery(
-                type: .workoutType(),
-                predicate: predicate,
-                anchor: anchor,
-                limit: limit
+                type: .workoutType(), predicate: predicate, anchor: anchor, limit: limit
             ) { _, samples, deleted, newAnchor, error in
                 if let error {
                     continuation.resume(throwing: error)
                     return
                 }
-
                 let workouts = (samples as? [HKWorkout]) ?? []
-                let added = workouts.filter { Self.supportedStrengthTypes.contains($0.workoutActivityType) }
                 let deletedWorkouts = (deleted ?? []).map { deletedObject in
                     CardioWorkoutChanges.DeletedWorkout(
                         uuid: deletedObject.uuid.uuidString,
@@ -574,15 +420,13 @@ final class HealthKitManager: ObservableObject {
                         syncVersion: (deletedObject.metadata?[HKMetadataKeySyncVersion] as? NSNumber)?.intValue
                     )
                 }
-                continuation.resume(
-                    returning: CardioWorkoutChanges(
-                        added: added,
-                        deleted: deletedWorkouts,
-                        newAnchor: newAnchor
-                    )
-                )
+                continuation.resume(returning: CardioWorkoutChanges(
+                    added: workouts.filter { types.contains($0.workoutActivityType) },
+                    deleted: deletedWorkouts,
+                    newAnchor: newAnchor
+                ))
             }
-            self.healthStore.execute(query)
+            healthStore.execute(query)
         }
     }
 
@@ -618,11 +462,8 @@ final class HealthKitManager: ObservableObject {
     }
 
     func routeLocationsForUUID(_ uuidString: String) async throws -> [CLLocation] {
-        let runs = try await fetchRecentRuns(limit: 100)
-        if let w = runs.first(where: { $0.uuid.uuidString == uuidString }) {
-            return try await routeLocations(for: w)
-        }
-        return []
+        guard let workout = try await workoutForUUID(uuidString) else { return [] }
+        return try await routeLocations(for: workout)
     }
 
     // MARK: - Active Energy for a Workout
@@ -645,66 +486,8 @@ final class HealthKitManager: ObservableObject {
 
     // MARK: - Workout Metrics
 
-    /// Returns heart-rate aggregates associated with a Health workout. Oura can
-    /// write samples for the workout's exact source and interval without an
-    /// HKWorkout association, so a conservative source/time fallback is used
-    /// only for recognized Oura sources with adequate sample coverage.
     func heartRateSummary(for workout: HKWorkout) async throws -> WorkoutHeartRateSummary {
-        guard let heartRateType = HKQuantityType.quantityType(
-            forIdentifier: .heartRate
-        ) else {
-            return WorkoutHeartRateSummary(
-                average: nil,
-                maximum: nil,
-                minimum: nil
-            )
-        }
-
-        let associated = validHeartRateSamples(
-            try await heartRateQuantitySamples(
-                type: heartRateType,
-                predicate: HKQuery.predicateForObjects(from: workout)
-            )
-        )
-        if !associated.isEmpty {
-            return heartRateSummary(from: associated)
-        }
-
-        guard isRecognizedOuraSource(workout.sourceRevision.source) else {
-            return WorkoutHeartRateSummary(
-                average: nil,
-                maximum: nil,
-                minimum: nil
-            )
-        }
-
-        let interval = HKQuery.predicateForSamples(
-            withStart: workout.startDate,
-            end: workout.endDate,
-            options: [.strictStartDate, .strictEndDate]
-        )
-        let source = HKQuery.predicateForObjects(
-            from: Set([workout.sourceRevision.source])
-        )
-        let fallback = validHeartRateSamples(
-            try await heartRateQuantitySamples(
-                type: heartRateType,
-                predicate: NSCompoundPredicate(
-                    andPredicateWithSubpredicates: [interval, source]
-                )
-            )
-        )
-        guard hasAdequateOuraFallbackCoverage(
-            fallback,
-            workoutDuration: workout.duration
-        ) else {
-            return WorkoutHeartRateSummary(
-                average: nil,
-                maximum: nil,
-                minimum: nil
-            )
-        }
-        return heartRateSummary(from: fallback)
+        heartRateSummary(from: try await selectedHeartRateSamples(for: workout))
     }
 
     private func heartRateSummary(
@@ -762,8 +545,7 @@ final class HealthKitManager: ObservableObject {
         let name = source.name
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return bundle == "com.ouraring.oura" ||
-            bundle.hasPrefix("com.ouraring.") ||
+        return bundle.hasPrefix("com.ouraring.") ||
             name == "oura" || name == "oura ring"
     }
 
@@ -793,60 +575,40 @@ final class HealthKitManager: ObservableObject {
         }
     }
     
-    /// Fetch average heart rate for a workout
+    private func statistics(
+        for workout: HKWorkout,
+        quantity: HKQuantityTypeIdentifier,
+        options: HKStatisticsOptions
+    ) async throws -> HKStatistics? {
+        guard let type = HKQuantityType.quantityType(forIdentifier: quantity) else { return nil }
+        let predicate = HKQuery.predicateForObjects(from: workout)
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: options) { _, stats, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                continuation.resume(returning: stats)
+            }
+            healthStore.execute(query)
+        }
+    }
+
     func averageHeartRate(for workout: HKWorkout) async throws -> Double? {
-        guard let heartRateType = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-        
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: heartRateType, quantitySamplePredicate: predicate, options: .discreteAverage) { _, stats, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let value = stats?.averageQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-                continuation.resume(returning: value)
-            }
-            self.healthStore.execute(query)
-        }
+        try await statistics(for: workout, quantity: .heartRate, options: .discreteAverage)?
+            .averageQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
     }
-    
-    /// Fetch maximum heart rate for a workout
+
     func maxHeartRate(for workout: HKWorkout) async throws -> Double? {
-        guard let heartRateType = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-        
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: heartRateType, quantitySamplePredicate: predicate, options: .discreteMax) { _, stats, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let value = stats?.maximumQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-                continuation.resume(returning: value)
-            }
-            self.healthStore.execute(query)
-        }
+        try await statistics(for: workout, quantity: .heartRate, options: .discreteMax)?
+            .maximumQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
     }
-    
-    /// Fetch minimum heart rate for a workout
+
     func minHeartRate(for workout: HKWorkout) async throws -> Double? {
-        guard let heartRateType = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-        
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: heartRateType, quantitySamplePredicate: predicate, options: .discreteMin) { _, stats, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let value = stats?.minimumQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-                continuation.resume(returning: value)
-            }
-            self.healthStore.execute(query)
-        }
+        try await statistics(for: workout, quantity: .heartRate, options: .discreteMin)?
+            .minimumQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
     }
-    
+
     /// Fetch average cadence in steps/minute.
     /// HealthKit does not provide a dedicated running cadence type, so we derive cadence from step samples.
     func averageCadence(for workout: HKWorkout) async throws -> Double? {
@@ -915,97 +677,35 @@ final class HealthKitManager: ObservableObject {
         }
     }
 
-    /// Fetch average stride length in meters.
     func averageStrideLength(for workout: HKWorkout) async throws -> Double? {
-        guard let strideType = HKQuantityType.quantityType(forIdentifier: .runningStrideLength) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: strideType, quantitySamplePredicate: predicate, options: .discreteAverage) { _, stats, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let value = stats?.averageQuantity()?.doubleValue(for: .meter())
-                continuation.resume(returning: value)
-            }
-            self.healthStore.execute(query)
-        }
+        try await statistics(for: workout, quantity: .runningStrideLength, options: .discreteAverage)?
+            .averageQuantity()?.doubleValue(for: .meter())
     }
 
-    /// Fetch average vertical oscillation in centimeters.
+    /// Vertical oscillation in centimeters.
     func averageVerticalOscillation(for workout: HKWorkout) async throws -> Double? {
-        guard let type = HKQuantityType.quantityType(forIdentifier: .runningVerticalOscillation) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .discreteAverage) { _, stats, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let meters = stats?.averageQuantity()?.doubleValue(for: .meter())
-                continuation.resume(returning: meters.map { $0 * 100.0 })
-            }
-            self.healthStore.execute(query)
-        }
+        let meters = try await statistics(for: workout, quantity: .runningVerticalOscillation, options: .discreteAverage)?
+            .averageQuantity()?.doubleValue(for: .meter())
+        return meters.map { $0 * 100.0 }
     }
 
-    /// Fetch average ground contact time in milliseconds.
+    /// Ground contact time in milliseconds.
     func averageGroundContactTime(for workout: HKWorkout) async throws -> Double? {
-        guard let type = HKQuantityType.quantityType(forIdentifier: .runningGroundContactTime) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
+        let seconds = try await statistics(for: workout, quantity: .runningGroundContactTime, options: .discreteAverage)?
+            .averageQuantity()?.doubleValue(for: .second())
+        return seconds.map { $0 * 1000.0 }
+    }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .discreteAverage) { _, stats, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let seconds = stats?.averageQuantity()?.doubleValue(for: .second())
-                continuation.resume(returning: seconds.map { $0 * 1000.0 })
-            }
-            self.healthStore.execute(query)
-        }
-    }
-    
-    /// Fetch average running power for a workout
     func averagePower(for workout: HKWorkout) async throws -> Double? {
-        // Running power requires compatible devices (Stryd, some Garmin watches, etc.)
-        guard let powerType = HKQuantityType.quantityType(forIdentifier: .runningPower) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-        
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: powerType, quantitySamplePredicate: predicate, options: .discreteAverage) { _, stats, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let value = stats?.averageQuantity()?.doubleValue(for: .watt())
-                continuation.resume(returning: value)
-            }
-            self.healthStore.execute(query)
-        }
+        try await statistics(for: workout, quantity: .runningPower, options: .discreteAverage)?
+            .averageQuantity()?.doubleValue(for: .watt())
     }
-    
-    /// Fetch maximum running power for a workout
+
     func maxPower(for workout: HKWorkout) async throws -> Double? {
-        guard let powerType = HKQuantityType.quantityType(forIdentifier: .runningPower) else { return nil }
-        let predicate = HKQuery.predicateForObjects(from: workout)
-        
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: powerType, quantitySamplePredicate: predicate, options: .discreteMax) { _, stats, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let value = stats?.maximumQuantity()?.doubleValue(for: .watt())
-                continuation.resume(returning: value)
-            }
-            self.healthStore.execute(query)
-        }
+        try await statistics(for: workout, quantity: .runningPower, options: .discreteMax)?
+            .maximumQuantity()?.doubleValue(for: .watt())
     }
-    
+
     // MARK: - Delete linked run
     //
     // Health deletion is intentionally exact-ID only. A time/duration proximity
@@ -1167,11 +867,6 @@ final class HealthKitManager: ObservableObject {
         }.sorted { ($0.sourceName, $0.id) < ($1.sourceName, $1.id) }
     }
 
-    func lastNightSleepDuration() async throws -> TimeInterval {
-        guard let breakdown = try await lastNightSleepScoreBreakdown() else { return 0 }
-        return breakdown.sleepDurationSeconds
-    }
-
     func lastNightSleepScoreBreakdown(matchingSourceHints sourceHints: [String] = []) async throws -> SleepScoreBreakdown? {
         let calendar = Calendar.current
         let now = Date()
@@ -1196,10 +891,7 @@ final class HealthKitManager: ObservableObject {
         let awakeValues: Set<Int> = [HKCategoryValueSleepAnalysis.awake.rawValue]
 
         let mergedAsleep = mergeIntervals(intervals: intervals(from: samples, matching: asleepValues))
-        guard !mergedAsleep.isEmpty else { return nil }
-
         let sessions = detectSleepSessions(fromMergedAsleepIntervals: mergedAsleep)
-        guard !sessions.isEmpty else { return nil }
 
         let lastNightCandidates = sessions.filter { $0.end >= todayStart }
         guard let lastNightSession = lastNightCandidates.max(by: { $0.asleepSeconds < $1.asleepSeconds }) else { return nil }
@@ -1230,9 +922,6 @@ final class HealthKitManager: ObservableObject {
 
         return SleepScoreBreakdown(
             totalScore: total,
-            durationScore: durationScore,
-            bedtimeScore: bedtimeScore,
-            interruptionScore: interruptionScore,
             sleepDurationSeconds: lastNightSession.asleepSeconds
         )
     }
@@ -1402,23 +1091,7 @@ final class HealthKitManager: ObservableObject {
     
     /// Get user's height from HealthKit (returns value in inches)
     func getHeight() async throws -> Double? {
-        guard let heightType = HKQuantityType.quantityType(forIdentifier: .height) else { return nil }
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
-        let pred = HKQuery.predicateForSamples(withStart: .distantPast, end: Date(), options: [])
-
-        return try await withCheckedThrowingContinuation { cont in
-            let query = HKSampleQuery(sampleType: heightType, predicate: pred, limit: 1, sortDescriptors: [sort]) { _, samples, err in
-                if let err = err { cont.resume(throwing: err); return }
-                if let sample = samples?.first as? HKQuantitySample {
-                    // Return height in inches
-                    let heightInInches = sample.quantity.doubleValue(for: HKUnit.inch())
-                    cont.resume(returning: heightInInches)
-                } else {
-                    cont.resume(returning: nil)
-                }
-            }
-            healthStore.execute(query)
-        }
+        try await latestQuantitySample(for: .height)?.quantity.doubleValue(for: .inch())
     }
 
     /// Link the sample before saving so a concurrent import recognizes it.
@@ -1445,22 +1118,7 @@ final class HealthKitManager: ObservableObject {
 
     /// Get user's latest body weight from HealthKit (returns value in pounds)
     func getBodyWeight() async throws -> Double? {
-        guard let bodyMassType = HKQuantityType.quantityType(forIdentifier: .bodyMass) else { return nil }
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
-        let pred = HKQuery.predicateForSamples(withStart: .distantPast, end: Date(), options: [])
-
-        return try await withCheckedThrowingContinuation { cont in
-            let query = HKSampleQuery(sampleType: bodyMassType, predicate: pred, limit: 1, sortDescriptors: [sort]) { _, samples, err in
-                if let err = err { cont.resume(throwing: err); return }
-                if let sample = samples?.first as? HKQuantitySample {
-                    let weightInPounds = sample.quantity.doubleValue(for: HKUnit.pound())
-                    cont.resume(returning: weightInPounds)
-                } else {
-                    cont.resume(returning: nil)
-                }
-            }
-            healthStore.execute(query)
-        }
+        try await latestQuantitySample(for: .bodyMass)?.quantity.doubleValue(for: .pound())
     }
 
     /// Fetch weight entries from HealthKit within a date range
@@ -1499,37 +1157,19 @@ final class HealthKitManager: ObservableObject {
         return latestByDay.values.sorted { $0.date < $1.date }
     }
 
-    // MARK: - Run similarity (shared dedup / link matching)
+    // MARK: - Cardio distance conversion
 
-    /// Meters represented by a stored distance value in the given unit. Uses the
-    /// same conversion factors as the rest of the app (1609.34 m/mi, 1000 m/km).
     static func metersFor(distance: Double, unit: String) -> Double {
-        (unit == "mi") ? (distance * 1609.34) : (distance * 1000.0)
-    }
-
-    /// Shared time window for treating two runs as "the same run" during import
-    /// matching and deduplication. Applied consistently in all sites.
-    static let runMatchDateWindow: TimeInterval = 120
-    static let runMatchDurationTolerance: TimeInterval = 120
-    /// Physical distance tolerance in meters — unit-independent so a run logged in
-    /// "mi" still matches after the user switches the app to "km".
-    static let runMatchDistanceToleranceMeters: Double = 100
-
-    /// Unit-independent similarity test for two runs. All distances are converted to
-    /// meters before comparison so unit switches don't produce duplicate rows.
-    static func runsAreSimilar(
-        aDate: Date, aDuration: TimeInterval, aDistance: Double, aUnit: String,
-        bDate: Date, bDuration: TimeInterval, bDistance: Double, bUnit: String
-    ) -> Bool {
-        let aMeters = metersFor(distance: aDistance, unit: aUnit)
-        let bMeters = metersFor(distance: bDistance, unit: bUnit)
-        return abs(aDate.timeIntervalSince(bDate)) <= runMatchDateWindow &&
-            abs(aDuration - bDuration) <= runMatchDurationTolerance &&
-            abs(aMeters - bMeters) <= runMatchDistanceToleranceMeters
+        UnitConverter.distance(distance, from: unit, to: "m")
     }
 
     /// Fetch all heart rate samples for a workout with timestamps
     func heartRateSamples(for workout: HKWorkout) async throws -> [(timestamp: Date, bpm: Double)] {
+        timestampedHeartRateValues(from: try await selectedHeartRateSamples(for: workout))
+    }
+
+    /// Oura may omit workout associations. Require both the exact source and adequate interval coverage.
+    private func selectedHeartRateSamples(for workout: HKWorkout) async throws -> [HKQuantitySample] {
         guard let heartRateType = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return [] }
         let associated = validHeartRateSamples(
             try await heartRateQuantitySamples(
@@ -1538,7 +1178,7 @@ final class HealthKitManager: ObservableObject {
             )
         )
         if !associated.isEmpty {
-            return timestampedHeartRateValues(from: associated)
+            return associated
         }
 
         guard isRecognizedOuraSource(workout.sourceRevision.source) else {
@@ -1565,7 +1205,7 @@ final class HealthKitManager: ObservableObject {
             fallback,
             workoutDuration: workout.duration
         ) else { return [] }
-        return timestampedHeartRateValues(from: fallback)
+        return fallback
     }
 
     private func timestampedHeartRateValues(
@@ -1602,17 +1242,6 @@ final class HealthKitManager: ObservableObject {
     /// Get a workout by UUID string
     func workoutForUUID(_ uuidString: String) async throws -> HKWorkout? {
         guard let uuid = UUID(uuidString: uuidString) else { return nil }
-        let predicate = HKQuery.predicateForObject(with: uuid)
-        
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKSampleQuery(sampleType: .workoutType(), predicate: predicate, limit: 1, sortDescriptors: nil) { _, samples, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                continuation.resume(returning: samples?.first as? HKWorkout)
-            }
-            self.healthStore.execute(query)
-        }
+        return try await workout(with: uuid)
     }
 }

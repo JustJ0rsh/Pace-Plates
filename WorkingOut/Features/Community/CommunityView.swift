@@ -4,8 +4,6 @@ struct CommunityView: View {
     @State private var showSignInError: String? = nil
     @State private var isAuthenticating = false
     @State private var authTimeoutTask: Task<Void, Never>?
-    // Drives which state (explainer vs. enabled) is shown. Seeded from the
-    // persisted opt-in flag so existing opted-in users see the enabled UI.
     @State private var isCommunityEnabled = GameCenterService.shared.isCommunityAccessEnabled
 
     var body: some View {
@@ -29,12 +27,14 @@ struct CommunityView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .alert("Notice", isPresented: Binding(get: { showSignInError != nil }, set: { if !$0 { showSignInError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(showSignInError ?? "") }
         .onDisappear {
             authTimeoutTask?.cancel()
+            isAuthenticating = false
+            isCommunityEnabled = GameCenterService.shared.isCommunityAccessEnabled
         }
     }
 
@@ -122,14 +122,16 @@ struct CommunityView: View {
 
         authTimeoutTask?.cancel()
         authTimeoutTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(for: GameCenterService.signInTimeout)
             guard !Task.isCancelled, isAuthenticating else { return }
             isAuthenticating = false
+            isCommunityEnabled = GameCenterService.shared.isCommunityAccessEnabled
             showSignInError = "Game Center is taking longer than expected. You can keep using the app and try again from Leaderboards or Achievements."
         }
 
         GameCenterService.shared.enableCommunityAccessAndAuthenticate { error in
             Task { @MainActor in
+                guard isAuthenticating else { return }
                 authTimeoutTask?.cancel()
                 isAuthenticating = false
                 isCommunityEnabled = GameCenterService.shared.isCommunityAccessEnabled

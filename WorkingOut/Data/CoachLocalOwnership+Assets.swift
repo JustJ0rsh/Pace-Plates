@@ -55,7 +55,7 @@ extension CoachLocalOwnership {
         if let traversalError { throw traversalError }
     }
 
-    private static func auxiliaryDigest(_ url: URL) throws -> Data {
+    static func auxiliaryDigest(_ url: URL) throws -> Data {
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         var digest = SHA256()
         while true {

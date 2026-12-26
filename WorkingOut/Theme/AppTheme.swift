@@ -50,19 +50,10 @@ enum AppTheme {
 
     static var preferredColorScheme: ColorScheme? { option.preferredColorScheme }
 
-    static var toolbarColorScheme: ColorScheme? {
-        switch option {
-        case .light:
-            return .light
-        case .appDefault, .dark, .ocean, .sunset, .forest:
-            return .dark
-        }
-    }
-
     // Navigation bar buttons stay white on dark toolbars; the Light theme uses
     // the palette's dark text color instead so buttons don't vanish on a light bar.
     static var toolbarButtonColor: Color {
-        toolbarColorScheme == .light ? palette.textColor : .white
+        preferredColorScheme == .light ? palette.textColor : .white
     }
 
     static var backgroundColor: Color { palette.backgroundColor }
@@ -75,8 +66,7 @@ enum AppTheme {
     }
     static var accentColor: Color { palette.accentColor }
     
-    // A set of dark, but visible gradients tuned per section
-    static var backgroundGradient: LinearGradient { palette.backgroundGradient }
+    static func accentColor(for theme: AppThemeOption) -> Color { palette(for: theme).accentColor }
 
     static var gradientHome: LinearGradient { palette.gradientHome }
 
@@ -90,18 +80,14 @@ enum AppTheme {
 
     static var gradientSettings: LinearGradient { palette.gradientSettings }
     
-    static let cornerRadius: CGFloat = 10
     static let padding: CGFloat = 16
     
-    static let buttonStyle = BorderedProminentButtonStyle()
-
     private struct Palette {
         let backgroundColor: Color
         let secondaryBackgroundColor: Color
         let textColor: Color
         let accentColor: Color
 
-        let backgroundGradient: LinearGradient
         let gradientHome: LinearGradient
         let gradientWorkouts: LinearGradient
         let gradientRuns: LinearGradient
@@ -131,6 +117,10 @@ enum AppTheme {
         }
     }
 
+    private static func diagonal(_ start: Color, _ end: Color) -> LinearGradient {
+        LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
     private static func makePalette(for option: AppThemeOption) -> Palette {
         switch option {
         case .appDefault:
@@ -139,62 +129,12 @@ enum AppTheme {
                 secondaryBackgroundColor: Color(hex: 0x252D3A),
                 textColor: Color(hex: 0xE2E8F0),
                 accentColor: Color(hex: 0x008CFF),
-                backgroundGradient: LinearGradient(
-                    colors: [
-                        Color(red: 0.05, green: 0.07, blue: 0.11),
-                        Color(red: 0.02, green: 0.03, blue: 0.06)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientHome: LinearGradient(
-                    colors: [
-                        Color(red: 0.10, green: 0.08, blue: 0.25),
-                        Color(red: 0.02, green: 0.08, blue: 0.18)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWorkouts: LinearGradient(
-                    colors: [
-                        Color(red: 0.18, green: 0.08, blue: 0.24),
-                        Color(red: 0.05, green: 0.06, blue: 0.14)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientRuns: LinearGradient(
-                    colors: [
-                        Color(red: 0.00, green: 0.18, blue: 0.30),
-                        Color(red: 0.02, green: 0.04, blue: 0.10)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientAI: LinearGradient(
-                    colors: [
-                        Color(red: 0.09, green: 0.04, blue: 0.18),
-                        Color(red: 0.01, green: 0.08, blue: 0.20)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWeight: LinearGradient(
-                    colors: [
-                        Color(red: 0.16, green: 0.20, blue: 0.10),
-                        Color(red: 0.05, green: 0.06, blue: 0.12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientSettings: LinearGradient(
-                    colors: [
-                        Color(red: 0.18, green: 0.08, blue: 0.08),
-                        Color(red: 0.05, green: 0.06, blue: 0.12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                gradientHome: diagonal(Color(red: 0.10, green: 0.08, blue: 0.25), Color(red: 0.02, green: 0.08, blue: 0.18)),
+                gradientWorkouts: diagonal(Color(red: 0.18, green: 0.08, blue: 0.24), Color(red: 0.05, green: 0.06, blue: 0.14)),
+                gradientRuns: diagonal(Color(red: 0.00, green: 0.18, blue: 0.30), Color(red: 0.02, green: 0.04, blue: 0.10)),
+                gradientAI: diagonal(Color(red: 0.09, green: 0.04, blue: 0.18), Color(red: 0.01, green: 0.08, blue: 0.20)),
+                gradientWeight: diagonal(Color(red: 0.16, green: 0.20, blue: 0.10), Color(red: 0.05, green: 0.06, blue: 0.12)),
+                gradientSettings: diagonal(Color(red: 0.18, green: 0.08, blue: 0.08), Color(red: 0.05, green: 0.06, blue: 0.12))
             )
         case .light:
             return Palette(
@@ -202,62 +142,12 @@ enum AppTheme {
                 secondaryBackgroundColor: Color(hex: 0xE9ECF3),
                 textColor: Color(hex: 0x141824),
                 accentColor: Color(hex: 0x0A84FF),
-                backgroundGradient: LinearGradient(
-                    colors: [
-                        Color(hex: 0xF6F7FB),
-                        Color(hex: 0xEAF0FF)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientHome: LinearGradient(
-                    colors: [
-                        Color(hex: 0xEEF3FF),
-                        Color(hex: 0xF6F7FB)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWorkouts: LinearGradient(
-                    colors: [
-                        Color(hex: 0xF1F7FF),
-                        Color(hex: 0xF6F7FB)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientRuns: LinearGradient(
-                    colors: [
-                        Color(hex: 0xEAFBFF),
-                        Color(hex: 0xF6F7FB)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientAI: LinearGradient(
-                    colors: [
-                        Color(hex: 0xF4F0FF),
-                        Color(hex: 0xF6F7FB)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWeight: LinearGradient(
-                    colors: [
-                        Color(hex: 0xF0FFF6),
-                        Color(hex: 0xF6F7FB)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientSettings: LinearGradient(
-                    colors: [
-                        Color(hex: 0xFFF1F1),
-                        Color(hex: 0xF6F7FB)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                gradientHome: diagonal(Color(hex: 0xEEF3FF), Color(hex: 0xF6F7FB)),
+                gradientWorkouts: diagonal(Color(hex: 0xF1F7FF), Color(hex: 0xF6F7FB)),
+                gradientRuns: diagonal(Color(hex: 0xEAFBFF), Color(hex: 0xF6F7FB)),
+                gradientAI: diagonal(Color(hex: 0xF4F0FF), Color(hex: 0xF6F7FB)),
+                gradientWeight: diagonal(Color(hex: 0xF0FFF6), Color(hex: 0xF6F7FB)),
+                gradientSettings: diagonal(Color(hex: 0xFFF1F1), Color(hex: 0xF6F7FB))
             )
         case .dark:
             return Palette(
@@ -265,62 +155,12 @@ enum AppTheme {
                 secondaryBackgroundColor: Color(hex: 0x1A1F2A),
                 textColor: Color(hex: 0xF3F5F7),
                 accentColor: Color(hex: 0x0A84FF),
-                backgroundGradient: LinearGradient(
-                    colors: [
-                        Color(hex: 0x10131A),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientHome: LinearGradient(
-                    colors: [
-                        Color(hex: 0x141828),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWorkouts: LinearGradient(
-                    colors: [
-                        Color(hex: 0x1B1533),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientRuns: LinearGradient(
-                    colors: [
-                        Color(hex: 0x001C2E),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientAI: LinearGradient(
-                    colors: [
-                        Color(hex: 0x120B22),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWeight: LinearGradient(
-                    colors: [
-                        Color(hex: 0x122015),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientSettings: LinearGradient(
-                    colors: [
-                        Color(hex: 0x221010),
-                        Color(hex: 0x07090D)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                gradientHome: diagonal(Color(hex: 0x141828), Color(hex: 0x07090D)),
+                gradientWorkouts: diagonal(Color(hex: 0x1B1533), Color(hex: 0x07090D)),
+                gradientRuns: diagonal(Color(hex: 0x001C2E), Color(hex: 0x07090D)),
+                gradientAI: diagonal(Color(hex: 0x120B22), Color(hex: 0x07090D)),
+                gradientWeight: diagonal(Color(hex: 0x122015), Color(hex: 0x07090D)),
+                gradientSettings: diagonal(Color(hex: 0x221010), Color(hex: 0x07090D))
             )
         case .ocean:
             return Palette(
@@ -328,62 +168,12 @@ enum AppTheme {
                 secondaryBackgroundColor: Color(hex: 0x122334),
                 textColor: Color(hex: 0xE6F2FF),
                 accentColor: Color(hex: 0x00C2FF),
-                backgroundGradient: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0A1B2C),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientHome: LinearGradient(
-                    colors: [
-                        Color(hex: 0x082C3A),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWorkouts: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0B2438),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientRuns: LinearGradient(
-                    colors: [
-                        Color(hex: 0x00324D),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientAI: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0B1833),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWeight: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0D2A26),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientSettings: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0D1F2B),
-                        Color(hex: 0x050A12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                gradientHome: diagonal(Color(hex: 0x082C3A), Color(hex: 0x050A12)),
+                gradientWorkouts: diagonal(Color(hex: 0x0B2438), Color(hex: 0x050A12)),
+                gradientRuns: diagonal(Color(hex: 0x00324D), Color(hex: 0x050A12)),
+                gradientAI: diagonal(Color(hex: 0x0B1833), Color(hex: 0x050A12)),
+                gradientWeight: diagonal(Color(hex: 0x0D2A26), Color(hex: 0x050A12)),
+                gradientSettings: diagonal(Color(hex: 0x0D1F2B), Color(hex: 0x050A12))
             )
         case .sunset:
             return Palette(
@@ -391,62 +181,12 @@ enum AppTheme {
                 secondaryBackgroundColor: Color(hex: 0x2A1420),
                 textColor: Color(hex: 0xFFF1F4),
                 accentColor: Color(hex: 0xFF7A00),
-                backgroundGradient: LinearGradient(
-                    colors: [
-                        Color(hex: 0x2A0E1A),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientHome: LinearGradient(
-                    colors: [
-                        Color(hex: 0x3A1431),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWorkouts: LinearGradient(
-                    colors: [
-                        Color(hex: 0x2E1030),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientRuns: LinearGradient(
-                    colors: [
-                        Color(hex: 0x3A140E),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientAI: LinearGradient(
-                    colors: [
-                        Color(hex: 0x240A2E),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWeight: LinearGradient(
-                    colors: [
-                        Color(hex: 0x2E1A0A),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientSettings: LinearGradient(
-                    colors: [
-                        Color(hex: 0x3A140E),
-                        Color(hex: 0x0D0508)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                gradientHome: diagonal(Color(hex: 0x3A1431), Color(hex: 0x0D0508)),
+                gradientWorkouts: diagonal(Color(hex: 0x2E1030), Color(hex: 0x0D0508)),
+                gradientRuns: diagonal(Color(hex: 0x3A140E), Color(hex: 0x0D0508)),
+                gradientAI: diagonal(Color(hex: 0x240A2E), Color(hex: 0x0D0508)),
+                gradientWeight: diagonal(Color(hex: 0x2E1A0A), Color(hex: 0x0D0508)),
+                gradientSettings: diagonal(Color(hex: 0x3A140E), Color(hex: 0x0D0508))
             )
         case .forest:
             return Palette(
@@ -454,62 +194,12 @@ enum AppTheme {
                 secondaryBackgroundColor: Color(hex: 0x11261A),
                 textColor: Color(hex: 0xECFFF4),
                 accentColor: Color(hex: 0x34C759),
-                backgroundGradient: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0B2317),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientHome: LinearGradient(
-                    colors: [
-                        Color(hex: 0x12331F),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWorkouts: LinearGradient(
-                    colors: [
-                        Color(hex: 0x162B1A),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientRuns: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0A2E22),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientAI: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0C1F18),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientWeight: LinearGradient(
-                    colors: [
-                        Color(hex: 0x112B15),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                gradientSettings: LinearGradient(
-                    colors: [
-                        Color(hex: 0x0F2417),
-                        Color(hex: 0x050A07)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                gradientHome: diagonal(Color(hex: 0x12331F), Color(hex: 0x050A07)),
+                gradientWorkouts: diagonal(Color(hex: 0x162B1A), Color(hex: 0x050A07)),
+                gradientRuns: diagonal(Color(hex: 0x0A2E22), Color(hex: 0x050A07)),
+                gradientAI: diagonal(Color(hex: 0x0C1F18), Color(hex: 0x050A07)),
+                gradientWeight: diagonal(Color(hex: 0x112B15), Color(hex: 0x050A07)),
+                gradientSettings: diagonal(Color(hex: 0x0F2417), Color(hex: 0x050A07))
             )
         }
     }
@@ -560,15 +250,9 @@ enum AppTheme {
 // MARK: - View Helpers
 
 extension View {
-    func appCardStyle() -> some View {
-        self
-    }
-    
-    /// Applies the app's gradient background consistently.
-    /// - Parameter gradient: Optional gradient override; defaults to the base background gradient.
-    func appBackground(_ gradient: LinearGradient? = nil) -> some View {
+    func appBackground(_ gradient: LinearGradient) -> some View {
         self.background {
-            (gradient ?? AppTheme.backgroundGradient)
+            gradient
                 .ignoresSafeArea(.all, edges: .bottom)
         }
     }

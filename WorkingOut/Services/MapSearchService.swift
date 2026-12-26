@@ -3,15 +3,14 @@ import MapKit
 import CoreLocation
 
 // Global throttled MapKit search helper to avoid PlaceRequest throttling.
-// Serializes MKLocalSearch calls and enforces a minimum delay between requests.
 actor MapSearchService {
     static let shared = MapSearchService()
 
     // Cache by rounded coordinate key to coalesce nearby points
     private var cache: [String: String] = [:]
+    private var generation = UUID()
     private var lastRequestAt: Date? = nil
 
-    // Persistent cache using UserDefaults
     private let cacheKey = "MapSearchService.locationCache"
     // Each entry is a rounded coordinate the user has been to. Bounding the map
     // keeps the on-disk location history finite and keeps the UserDefaults
@@ -38,21 +37,20 @@ actor MapSearchService {
     /// Drops every cached coordinate-to-place mapping. Called from "Delete All
     /// Data" so the derived location history goes away with the runs it came from.
     func clearAll() {
+        generation = UUID()
+        lastRequestAt = nil
         cache.removeAll()
         UserDefaults.standard.removeObject(forKey: cacheKey)
     }
 
-    // Allow up to ~25 requests/minute (minDelay ~2.4s between calls) to stay well under Apple's limits
-    // Apple allows ~400 requests per 10 minutes, so we target ~150 requests per 10 minutes for safety
     private let minDelay: TimeInterval = 4.0
 
     func reverseAddressName(near coordinate: CLLocationCoordinate2D) async -> String? {
+        let started = generation
         let key = Self.key(for: coordinate)
 
-        // Check in-memory cache first
         if let cached = cache[key] { return cached }
 
-        // Check persistent cache
         if let cached = persistentCache[key] {
             cache[key] = cached // Promote to in-memory cache
             return cached
@@ -73,7 +71,7 @@ actor MapSearchService {
             }
         }
 
-        guard let request = MKReverseGeocodingRequest(
+        guard started == generation, let request = MKReverseGeocodingRequest(
             location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         ) else {
             return nil
@@ -89,7 +87,7 @@ actor MapSearchService {
                     }
                 }
             }
-            if let item = mapItems.first, let name = item.name, !name.isEmpty {
+            if started == generation, let item = mapItems.first, let name = item.name, !name.isEmpty {
                 cache[key] = name
                 var persistent = persistentCache
                 persistent[key] = name

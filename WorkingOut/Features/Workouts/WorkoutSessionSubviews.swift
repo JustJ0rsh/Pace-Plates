@@ -116,7 +116,7 @@ struct WearableMetricsTile: View {
 
             HStack(spacing: 0) {
                 if let duration = session.healthDuration {
-                    wearableMetric(icon: "clock", value: durationText(duration), label: "Duration")
+                    wearableMetric(icon: "clock", value: wearableDurationText(duration), label: "Duration")
                 }
                 if let calories = session.healthCalories {
                     wearableMetric(icon: "flame", value: "\(Int(calories.rounded()))", label: "kcal")
@@ -142,14 +142,6 @@ struct WearableMetricsTile: View {
         }
         .frame(maxWidth: .infinity)
     }
-
-    private func durationText(_ duration: TimeInterval) -> String {
-        let totalMinutes = Int(duration / 60)
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(max(totalMinutes, 1))m"
-    }
 }
 
 struct WorkoutExercisesTile: View {
@@ -157,8 +149,8 @@ struct WorkoutExercisesTile: View {
     @State private var workoutEquipment: [String] = []
     let session: WorkoutSession
     @Binding var showingAddExercise: Bool
-    @Binding var editingLog: ExerciseLog?
-    @Binding var editingLogIsNew: Bool
+    let onEditLog: (ExerciseLog) -> Void
+    let onAddSet: (ExerciseLog) -> Void
     let onStartPlan: () -> Void
     
     let onDeleteLog: (ExerciseLog) -> Void
@@ -232,8 +224,7 @@ struct WorkoutExercisesTile: View {
                                         next.isIsolated = base.isIsolated
                                         if var arr = session.exerciseLogs { arr.append(next); session.exerciseLogs = arr } else { session.exerciseLogs = [next] }
                                         _ = PersistenceSave.commit(modelContext, action: "save changes")
-                                        editingLog = next
-                                        editingLogIsNew = true
+                                        onAddSet(next)
                                     }
                                 } label: {
                                     Label("Add Set", systemImage: "plus")
@@ -248,10 +239,7 @@ struct WorkoutExercisesTile: View {
                                     WorkoutSessionExerciseRow(
                                         session: session,
                                         log: log,
-                                        onEdit: {
-                                            editingLog = log
-                                            editingLogIsNew = false
-                                        },
+                                        onEdit: { onEditLog(log) },
                                         onDelete: { onDeleteLog(log) },
                                         onDuplicate: { onDuplicateLog(log) }
                                     )

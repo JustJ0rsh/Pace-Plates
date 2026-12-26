@@ -25,15 +25,13 @@ enum CoachBackupReminder {
 
     /// A reminder is due when there is Coach data and either nothing was
     /// exported in the last `staleAfterDays` days or at least
-    /// `newRecordThreshold` Coach records were added since the last export. A
-    /// clock moved backwards never hides the reminder for longer than the
-    /// stale window.
+    /// `newRecordThreshold` Coach records were added since the last export. Allow up to two days for clock corrections.
     static func isDue(lastExport: Date?, hasCoachRecords: Bool, newRecordsSinceExport: Int = 0, now: Date = Date()) -> Bool {
         guard hasCoachRecords else { return false }
         guard let lastExport else { return true }
         if newRecordsSinceExport >= newRecordThreshold { return true }
         let age = now.timeIntervalSince(lastExport)
-        return age < 0 ? -age > Double(staleAfterDays) * 86_400 : age >= Double(staleAfterDays) * 86_400
+        return age < -2 * 86_400 || age >= Double(staleAfterDays) * 86_400
     }
 
     static func statusText(lastExport: Date?, now: Date = Date()) -> String {

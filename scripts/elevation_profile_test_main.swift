@@ -123,7 +123,7 @@ enum ElevationProfileChecks {
 
         // The full route still reaches the map and splits, and heart rate uses the same limit.
         let long = route(20_000, altitude: hills, time: everySecond)
-        let prepared = RouteRenderPreparation.make(from: try JSONEncoder().encode(long), duration: 20_000)
+        let prepared = RouteRenderPreparation.make(from: try JSONEncoder().encode(long))
         require(prepared.decoded.count == 20_000, "stored route is not thinned")
         require(prepared.elevation!.points.count <= ChartThinning.maximumPoints, "prepared profile")
         let heart = (0..<20_000).map { (timestamp: origin.addingTimeInterval(Double($0)), bpm: 140 + sin(Double($0) / 40) * 20) }

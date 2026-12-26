@@ -48,6 +48,7 @@ private final class ActualHistoryCloudVerificationRunner {
         var sourceTotal = 0
         var downloadedTotal = 0
         var missingTotal = 0
+        var extraCopiesOfSourceIDs = 0
         var sourceSnapshotClosed = false
         var freshStoreCreated = false
         var accountAvailable = false
@@ -198,19 +199,17 @@ private final class ActualHistoryCloudVerificationRunner {
                     receipt.downloadedCounts = counts(downloaded)
                     receipt.downloadedTotal = receipt.downloadedCounts.values.reduce(0, +)
                     var missingByEntity = expected.mapValues { _ in 0 }
+                    receipt.extraCopiesOfSourceIDs = 0
                     var projection: Inventory = [:]
                     for (entity, identifiers) in expected {
-                        var present: [UUID: Int] = [:]
-                        for (id, required) in identifiers {
-                            let found = min(required, downloaded[entity]?[id] ?? 0)
-                            missingByEntity[entity, default: 0] += required - found
-                            if found > 0 { present[id] = found }
-                        }
-                        projection[entity] = present
+                        let observed = CloudVerificationEvidence.sourceCounts(identifiers, in: downloaded[entity] ?? [:])
+                        missingByEntity[entity] = observed.missing
+                        receipt.extraCopiesOfSourceIDs += observed.excess
+                        projection[entity] = observed.present
                     }
                     receipt.missingCounts = missingByEntity
                     receipt.missingTotal = missingByEntity.values.reduce(0, +)
-                    receipt.sourceIDMultiplicitiesPresent = receipt.missingTotal == 0
+                    receipt.sourceIDMultiplicitiesPresent = receipt.missingTotal == 0 && receipt.extraCopiesOfSourceIDs == 0
                     receipt.sourceIDMultisetDigestMatches = fingerprint(projection) == expectedDigest
                     receipt.action = "checkingDownloadedHistory"
                     try writeReceipt()
@@ -220,7 +219,11 @@ private final class ActualHistoryCloudVerificationRunner {
                         update("PASS: All \(receipt.sourceTotal) source records downloaded with their original ID multiplicities.")
                         break
                     }
-                    update("iCloud download verified \(receipt.sourceTotal - receipt.missingTotal) of \(receipt.sourceTotal) source records…")
+                    if receipt.extraCopiesOfSourceIDs > 0 {
+                        update("Checking \(receipt.extraCopiesOfSourceIDs) extra copies of source records…")
+                    } else {
+                        update("iCloud download verified \(receipt.sourceTotal - receipt.missingTotal) of \(receipt.sourceTotal) source records…")
+                    }
                 }
                 try await Task.sleep(for: .seconds(2))
             }

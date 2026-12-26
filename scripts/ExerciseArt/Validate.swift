@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import SwiftData
 
 /// Host-only checks. Run with scripts/run_workout_statistics_checks.py.
 enum ExerciseArtChecks {
@@ -25,9 +26,29 @@ enum ExerciseArtChecks {
             let key = resolve(entry.name)
             try require(key.hasFormPreview && key == entry.illustration, "Picker mismatch for \(entry.name)")
         }
-        for item in ExerciseLibrary.beginnerExercises + ExerciseLibrary.predefinedExercises {
-            try require(resolve(item.name).hasFormPreview, "Missing library demo for \(item.name)")
-        }
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let store = try ModelContainer(for: WorkoutSession.self, ExerciseLog.self, ExerciseDefinition.self,
+                                       configurations: configuration)
+        let context = store.mainContext
+        let custom = ExerciseDefinition(name: " PUSH—UPS ", muscleGroup: "Chest", isUserDefined: true)
+        context.insert(custom)
+        try ExerciseLibrary.populateInitialExercises(context: context)
+        try context.save()
+        try ExerciseLibrary.populateInitialExercises(context: context)
+        let seeded = try context.fetch(FetchDescriptor<ExerciseDefinition>())
+        try require(!context.hasChanges && seeded.contains { $0 === custom && $0.isUserDefined },
+                    "Seeding must preserve a matching custom name and be safe to repeat")
+        let onDemand: Set<String> = [
+            "Hip Adduction", "Hip Abduction", "Kettlebell Swing", "Kettlebell Goblet Squat",
+            "Cable Chest Fly", "Kettlebell Clean & Press", "Cable Bicep Curls", "Cable Crunch"
+        ]
+        let defaults = Catalog.entries.filter { !onDemand.contains($0.name) }
+        try require(Set(seeded.map { Catalog.normalize($0.name) }) == Set(defaults.map(\.normalizedName)) &&
+                    defaults.count == 111 &&
+                    Dictionary(grouping: seeded, by: \.muscleGroup).mapValues(\.count) == [
+                        "Legs": 17, "Chest": 19, "Back": 18, "Shoulders": 13, "Biceps": 7,
+                        "Triceps": 7, "Forearms": 3, "Core": 14, "Cardio": 13
+                    ], "Review the default exercise library when changing catalog membership")
         for aliases in Catalog.searchAliasesByNormalizedName.values {
             for alias in aliases {
                 try require(resolve(alias).hasFormPreview, "Unhandled search alias \(alias)")

@@ -61,6 +61,9 @@ enum ReminderService {
         }
     }
 
+    @MainActor private static var pendingAuthorization: [UUID: UUID] = [:]
+
+    @MainActor
     static func scheduleRunningPlanReminders(planID: UUID, weekdays: [Int], hour: Int, minute: Int, title: String) {
         let cleanedWeekdays = Array(Set(weekdays.filter { (1...7).contains($0) })).sorted()
         guard !cleanedWeekdays.isEmpty else {
@@ -68,36 +71,58 @@ enum ReminderService {
             return
         }
 
+        let token = UUID()
+        pendingAuthorization[planID] = token
         requestAuthorization { ok in
-            guard ok else { return }
+            Task { @MainActor in
+                guard pendingAuthorization[planID] == token else { return }
+                cancelRunningPlanReminders(planID: planID)
+                guard ok else { return }
+                addRunningPlanReminders(planID: planID, weekdays: cleanedWeekdays, hour: hour, minute: minute, title: title)
+            }
+        }
+    }
 
-            cancelRunningPlanReminders(planID: planID)
+    private static func addRunningPlanReminders(planID: UUID, weekdays: [Int], hour: Int, minute: Int, title: String) {
+        let center = UNUserNotificationCenter.current()
+        for weekday in weekdays {
+            let content = UNMutableNotificationContent()
+            content.title = "Running Assistant"
+            content.body = "\(title): planned run today."
+            content.sound = .default
 
-            let center = UNUserNotificationCenter.current()
-            for weekday in cleanedWeekdays {
-                let content = UNMutableNotificationContent()
-                content.title = "Running Assistant"
-                content.body = "\(title): planned run today."
-                content.sound = .default
+            var comps = DateComponents()
+            comps.weekday = weekday
+            comps.hour = hour
+            comps.minute = minute
 
-                var comps = DateComponents()
-                comps.weekday = weekday
-                comps.hour = hour
-                comps.minute = minute
-
-                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-                let identifier = runningPlanIdentifier(planID: planID, weekday: weekday)
-                let req = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
-                center.add(req) { error in
-                    if let error {
-                        print("Running plan reminder error: \(error.localizedDescription)")
-                    }
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+            let identifier = runningPlanIdentifier(planID: planID, weekday: weekday)
+            let req = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+            center.add(req) { error in
+                if let error {
+                    print("Running plan reminder error: \(error.localizedDescription)")
                 }
             }
         }
     }
 
+    @MainActor
+    static func cancelAllRunningPlanReminders(planIDs: Set<UUID>) {
+        pendingAuthorization.removeAll()
+        for id in planIDs { cancelRunningPlanReminders(planID: id) }
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { requests in
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(runningPlanPrefix) })
+        }
+        center.getDeliveredNotifications { items in
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: items.map(\.request.identifier).filter { $0.hasPrefix(runningPlanPrefix) })
+        }
+    }
+
+    @MainActor
     static func cancelRunningPlanReminders(planID: UUID) {
+        pendingAuthorization[planID] = nil
         let identifiers = (1...7).map { runningPlanIdentifier(planID: planID, weekday: $0) }
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: identifiers)

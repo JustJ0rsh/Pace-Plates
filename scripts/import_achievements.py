@@ -31,7 +31,7 @@ import json
 import os
 import sys
 import time
-from typing import Dict, Any, List, Tuple
+from typing import Dict
 
 import jwt  # PyJWT
 import requests
@@ -66,13 +66,17 @@ def die(msg: str):
     sys.exit(1)
 
 
+def check_status(response):
+    try:
+        response.raise_for_status()
+    except requests.HTTPError:
+        print(response.text, file=sys.stderr)
+        raise
+
+
 def get_app_id(sess: requests.Session, bundle_id: str) -> str:
     r = sess.get(f"{ASC_API}/apps", params={"filter[bundleId]": bundle_id})
-    try:
-        r.raise_for_status()
-    except requests.HTTPError:
-        print(r.text, file=sys.stderr)
-        raise
+    check_status(r)
     data = r.json().get("data", [])
     if not data:
         die(f"No app found for bundle id {bundle_id}")
@@ -82,11 +86,7 @@ def get_app_id(sess: requests.Session, bundle_id: str) -> str:
 def get_or_create_game_center_detail(sess: requests.Session, app_id: str) -> str:
     # Try to read the app's Game Center Detail relation first
     rel = sess.get(f"{ASC_API}/apps/{app_id}/relationships/gameCenterDetail")
-    try:
-        rel.raise_for_status()
-    except requests.HTTPError:
-        print(rel.text, file=sys.stderr)
-        raise
+    check_status(rel)
     rel_data = rel.json().get("data")
     if rel_data:
         return rel_data["id"]
@@ -101,11 +101,7 @@ def get_or_create_game_center_detail(sess: requests.Session, app_id: str) -> str
         }
     }
     r = sess.post(f"{ASC_API}/gameCenterDetails", json=payload)
-    try:
-        r.raise_for_status()
-    except requests.HTTPError:
-        print(r.text, file=sys.stderr)
-        raise
+    check_status(r)
     return r.json()["data"]["id"]
 
 
@@ -113,12 +109,18 @@ def list_existing_achievements(sess: requests.Session, game_center_detail_id: st
     # Attempt via relationship endpoint first
     url = f"{ASC_API}/gameCenterDetails/{game_center_detail_id}/gameCenterAchievements"
     existing: Dict[str, str] = {}
+    visited = set()
     while url:
+        if url in visited:
+            die("Repeated achievement pagination link")
+        visited.add(url)
         r = sess.get(url)
         try:
             r.raise_for_status()
         except requests.HTTPError:
-            # Fallback to filter endpoint
+            if len(visited) != 1:
+                raise
+            # Only the initial relationship endpoint may need a fallback.
             r = sess.get(f"{ASC_API}/gameCenterAchievements", params={"filter[gameCenterDetail]": game_center_detail_id})
             r.raise_for_status()
         j = r.json()
@@ -153,11 +155,7 @@ def create_achievement(sess: requests.Session, game_center_detail_id: str,
         }
     }
     r = sess.post(f"{ASC_API}/gameCenterAchievements", json=payload)
-    try:
-        r.raise_for_status()
-    except requests.HTTPError:
-        print(r.text, file=sys.stderr)
-        raise
+    check_status(r)
     return r.json()["data"]["id"]
 
 
@@ -181,11 +179,7 @@ def create_localization(sess: requests.Session, achievement_api_id: str,
         }
     }
     r = sess.post(f"{ASC_API}/gameCenterAchievementLocalizations", json=payload)
-    try:
-        r.raise_for_status()
-    except requests.HTTPError:
-        print(r.text, file=sys.stderr)
-        raise
+    check_status(r)
     return r.json()["data"]["id"]
 
 
@@ -204,24 +198,15 @@ def create_release(sess: requests.Session, game_center_detail_id: str, achieveme
         }
     }
     r = sess.post(f"{ASC_API}/gameCenterAchievementReleases", json=payload)
-    try:
-        r.raise_for_status()
-    except requests.HTTPError:
-        print(r.text, file=sys.stderr)
-        raise
+    check_status(r)
     return r.json()["data"]["id"]
-
-
-def load_gamekit_json(path: str) -> Dict[str, Any]:
-    with open(path, "r") as f:
-        return json.load(f)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle-id", required=True)
     ap.add_argument("--json", required=True, help="Path to gameCenterResources.json (inside .gamekit)")
-    ap.add_argument("--create-release", action="store_true", help="Also create releases for each achievement")
+    ap.add_argument("--create-release", action="store_true", help="Also create releases for each new achievement")
     args = ap.parse_args()
 
     issuer_id = os.getenv("ASC_ISSUER_ID")
@@ -233,12 +218,11 @@ def main():
     token = make_jwt(issuer_id, key_id, p8_path)
     sess = asc_session(token)
 
-    # 1) App + Game Center Detail
     app_id = get_app_id(sess, args.bundle_id)
     gc_detail_id = get_or_create_game_center_detail(sess, app_id)
 
-    # 2) Parse your .gamekit JSON
-    j = load_gamekit_json(args.json)
+    with open(args.json) as source:
+        j = json.load(source)
     res = j.get("resources", {}) if isinstance(j.get("resources"), dict) else {}
     achievements = j.get("achievements", []) or res.get("achievements", [])
     localizations_map = j.get("achievementLocalizations", {}) or res.get("achievementLocalizations", {})
@@ -246,10 +230,9 @@ def main():
     if not achievements:
         die("No achievements in JSON.")
 
-    # 3) Skip already-existing achievements by achievementId
     existing = list_existing_achievements(sess, gc_detail_id)
 
-    created: List[Tuple[str, str, str]] = []
+    created = 0
     for ach in achievements:
         ref_name = ach.get("referenceName") or ach.get("name") or "Achievement"
         ach_id = ach.get("vendorIdentifier") or ach.get("achievementId")
@@ -258,20 +241,19 @@ def main():
 
         if ach_id in existing:
             print(f"= Skipping existing achievement {ach_id} ({ref_name})")
-            api_id = existing[ach_id]
-        else:
-            api_id = create_achievement(
-                sess, gc_detail_id,
-                reference_name=ref_name,
-                vendor_identifier=ach_id,
-                points=int(ach.get("points", 10)),
-                repeatable=bool(ach.get("repeatable", False)),
-                show_before=bool(ach.get("showBeforeEarned", True)),
-            )
-            print(f"+ Created achievement {ach_id} ({ref_name}) -> {api_id}")
-        created.append((ach_id, api_id, ref_name))
+            continue
+        api_id = create_achievement(
+            sess, gc_detail_id,
+            reference_name=ref_name,
+            vendor_identifier=ach_id,
+            points=int(ach.get("points", 10)),
+            repeatable=bool(ach.get("repeatable", False)),
+            show_before=bool(ach.get("showBeforeEarned", True)),
+        )
+        existing[ach_id] = api_id
+        print(f"+ Created achievement {ach_id} ({ref_name}) -> {api_id}")
+        created += 1
 
-        # 4) Create localizations, if any
         locs = localizations_map.get(ach_id, [])
         for loc in locs:
             try:
@@ -284,13 +266,12 @@ def main():
             loc_id = create_localization(sess, api_id, locale, name, before_desc, after_desc)
             print(f"  + Localization [{locale}] -> {loc_id}")
 
-        # 5) Optionally, create a release to hook the achievement to the GC detail now
         if args.create_release:
             rel_id = create_release(sess, gc_detail_id, api_id)
             print(f"  + Release -> {rel_id}")
 
     print("\nDone.")
-    print(f"Processed {len(created)} achievements.")
+    print(f"Created {created} achievements.")
     print("If not already, associate your Game Center group with this app version in App Store Connect.")
 
 

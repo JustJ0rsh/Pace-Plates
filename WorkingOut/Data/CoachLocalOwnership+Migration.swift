@@ -332,64 +332,6 @@ extension CoachLocalOwnership {
         }
     }
 
-    /// Verify the full persisted graph after dividing a disposable snapshot.
-    /// Each original table must have one owner; comparing raw columns also
-    /// covers persisted fields that are absent from the portable backup DTOs.
-    @MainActor
-    static func verifySplitColumns(_ checkpoint: RawCheckpoint, legacyURL: URL, coachURL: URL) throws {
-        let modelTables = Set((PersistenceController.legacyModelTypes + CoachPersistence.modelTypes)
-            .map { "Z" + String(describing: $0).uppercased() })
-        try withReadableSource(legacyURL) { legacyDB in
-            try withReadableSource(coachURL) { coachDB in
-                let stores = [
-                    (database: legacyDB, tables: try tableNames(legacyDB), names: try entityNameMap(legacyDB)),
-                    (database: coachDB, tables: try tableNames(coachDB), names: try entityNameMap(coachDB))
-                ]
-                for store in stores {
-                    for table in store.tables.subtracting(checkpoint.schemaTables) {
-                        if knownBookkeepingTables.contains(table) || table.hasPrefix("ANSCK") { continue }
-                        guard modelTables.contains(table), try diagnosticRowCount(store.database, table: table) == 0 else {
-                            throw migrationError("Splitting the history added an unknown or populated app table. The copy was not selected.")
-                        }
-                    }
-                }
-                var records = ""
-                let coachTables = Set(CoachPersistence.modelTypes.map { "Z" + String(describing: $0).uppercased() })
-                for table in checkpoint.columns.keys.sorted() {
-                    // Lightweight migration can retain an empty table for a
-                    // removed entity. Only the configured owner may retain rows.
-                    let ownerIndex = coachTables.contains(table) ? 1 : 0
-                    let owner = stores[ownerIndex]
-                    let other = stores[1 - ownerIndex]
-                    guard owner.tables.contains(table) else {
-                        throw migrationError("An original app table is missing from its split store. The copy was not selected.")
-                    }
-                    if other.tables.contains(table), try diagnosticRowCount(other.database, table: table) != 0 {
-                        throw migrationError("An original app table still has records in both split stores. The copy was not selected.")
-                    }
-                    let row = try tableDigest(owner.database, table: table, columns: nil, entityNames: owner.names)
-                    guard row.columns == checkpoint.columns[table] else {
-                        throw migrationError("Splitting the history changed an original table's columns. The copy was not selected.")
-                    }
-                    records += "\(table.utf8.count):\(table)\(row.digest)"
-                }
-                guard hash(Data(records.utf8)) == checkpoint.recordDigest else {
-                    throw migrationError("Splitting the history changed an original record or relationship. The copy was not selected.")
-                }
-            }
-        }
-        var assets = try assetFingerprints(legacyURL)
-        for (path, digest) in try assetFingerprints(coachURL) {
-            guard assets[path] == nil || assets[path] == digest else {
-                throw migrationError("The split stores contain conflicting external data assets. The copy was not selected.")
-            }
-            assets[path] = digest
-        }
-        guard assetFingerprintDigest(assets) == checkpoint.assetDigest else {
-            throw migrationError("Splitting the history changed an original external data asset. The copy was not selected.")
-        }
-    }
-
     /// Exact framework tables observed changing during the full-schema open.
     /// They remain in the literal pre-copy/source checksum above. None of the
     /// application's columns, row IDs or foreign keys are excluded here.
@@ -596,14 +538,7 @@ extension CoachLocalOwnership {
                 throw migrationError("A data asset was outside its storage directory.")
             }
             let relative = String(canonicalFile.path.dropFirst(support.path.count))
-            let handle = try FileHandle(forReadingFrom: canonicalFile); defer { try? handle.close() }
-            var digest = SHA256()
-            while true {
-                try Task.checkCancellation()
-                let part = try handle.read(upToCount: 1_048_576) ?? Data()
-                if part.isEmpty { break }; digest.update(data: part)
-            }
-            rows[relative] = digest.finalize().map { String(format: "%02x", $0) }.joined()
+            rows[relative] = try auxiliaryDigest(canonicalFile).map { String(format: "%02x", $0) }.joined()
         }
         if let enumerationError { throw enumerationError }
         return rows

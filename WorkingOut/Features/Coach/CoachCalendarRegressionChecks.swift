@@ -63,10 +63,15 @@ enum CoachCalendarRegressionChecks {
             checks += 1
             if !value { throw CoachRepositoryError.invalidValue("Calendar regression: " + message) }
         }
-        func reject(_ message: String, _ action: () async throws -> Void) async throws {
+        func reject(_ message: String, _ expected: CoachCalendarProjection.ProjectionError, _ action: () async throws -> Void) async throws {
             do { try await action() }
-            catch { checks += 1; return }
+            catch let error as CoachCalendarProjection.ProjectionError where error == expected { checks += 1; return }
             throw CoachRepositoryError.invalidValue("Calendar regression accepted " + message)
+        }
+        func rejectInvalid(_ field: String, _ action: () async throws -> Void) async throws {
+            do { try await action() }
+            catch CoachRepositoryError.invalidValue(let value) where value == field { checks += 1; return }
+            throw CoachRepositoryError.invalidValue("Calendar regression accepted " + field)
         }
         func events(_ store: EKEventStore, _ identifier: String) -> [EKEvent] {
             guard let selected = store.calendar(withIdentifier: identifier) else { return [] }
@@ -82,6 +87,43 @@ enum CoachCalendarRegressionChecks {
             let mapping = try isolated.fetch(FetchDescriptor<CoachCalendarMapping>()).first { $0.plannedSessionID == row.id }!
             action(mapping); try isolated.save()
         }
+        let reviewed = try CoachCalendarProjection.captureSelection([row], context: context)
+        let other = PlannedSession(id: row.id, title: "Other occurrence", activityType: "strength", scheduledDate: anchor, weekIndex: 0, dayIndex: 0)
+        context.insert(other)
+        try context.save()
+        do {
+            _ = try CoachCalendarProjection.captureSelection([row], context: context)
+            throw CoachRepositoryError.invalidValue("Calendar accepted an ambiguous occurrence")
+        } catch CoachRepositoryError.ambiguousRecord { checks += 1 }
+        do {
+            try CoachCalendarProjection.validateSelection(reviewed, context: context)
+            throw CoachRepositoryError.invalidValue("Calendar accepted a newly ambiguous selection")
+        } catch CoachRepositoryError.ambiguousRecord { checks += 1 }
+        context.delete(other)
+        try context.save()
+
+        let second = PlannedSession(title: "Second reminder", activityType: "strength", scheduledDate: anchor, weekIndex: 0, dayIndex: 0)
+        context.insert(second)
+        try context.save()
+        let batch = try CoachCalendarProjection.captureSelection([row, second], context: context)
+        func reminder(_ occurrence: PlannedSession, hour: Int) -> UNNotificationRequest {
+            var when = Calendar.current.dateComponents([.year, .month, .day], from: anchor)
+            when.hour = hour
+            return UNNotificationRequest(identifier: "coach.session.\(occurrence.id.uuidString)", content: UNMutableNotificationContent(),
+                                         trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+        }
+        let old = reminder(row, hour: 8), replacement = reminder(row, hour: 9), failing = reminder(second, hour: 10)
+        var pending = [old.identifier: old]
+        do {
+            try await projection.replaceReminders([replacement, failing], prior: [old], selection: batch, add: { request in
+                if request.identifier == failing.identifier { throw CocoaError(.fileWriteUnknown) }
+                pending[request.identifier] = request
+            }, remove: { ids in for id in ids { pending.removeValue(forKey: id) } })
+            throw CoachRepositoryError.invalidValue("Reminder batch swallowed a failed addition")
+        } catch let error as CocoaError where error.code == .fileWriteUnknown { checks += 1 }
+        try require(pending.count == 1 && pending[old.identifier] === old, "failed batch restores the exact earlier reminder")
+        context.delete(second)
+        try context.save()
         try await projection.export([row], calendarID: calendarID, hour: 10, durationMinutes: 45, useTitles: false)
         var exported = events(eventStore, calendarID)
         try require(exported.count == 1, "first export creates one event")
@@ -109,8 +151,8 @@ enum CoachCalendarRegressionChecks {
         try require(events(eventStore, copyCalendarID).count == 1 && eventStore.event(withIdentifier: copiedID)?.title == "User copy of linked event",
             "export leaves copied URLs in another calendar untouched")
         try updateMapping { $0.eventID = ""; $0.pendingProjection = true }
-        try await reject("ambiguous token export") { try await projection.export([row], calendarID: calendarID, hour: 9, durationMinutes: 30, useTitles: false) }
-        try await reject("ambiguous token removal") { try await projection.removeMappedEvents([row]) }
+        try await reject("ambiguous token export", .ambiguous) { try await projection.export([row], calendarID: calendarID, hour: 9, durationMinutes: 30, useTitles: false) }
+        try await reject("ambiguous token removal", .ambiguous) { try await projection.removeMappedEvents([row]) }
         try require(events(eventStore, calendarID).count == 2 && (try savedMapping(container)).eventID.isEmpty,
             "ambiguous recovery leaves all events and the durable mapping unchanged")
         try eventStore.remove(duplicate, span: .thisEvent, commit: true)
@@ -138,18 +180,18 @@ enum CoachCalendarRegressionChecks {
             "pending move can recover inside the explicitly reviewed destination calendar")
         let stableMapping = CoachBackupGraph.CoachCalendarMappingSnapshot(try savedMapping(reopened))
         try updateMapping { $0.calendarID = UUID().uuidString; $0.eventID = "missing-event"; $0.pendingProjection = true }
-        try await reject("unavailable mapped calendar") { try await reloadedProjection.removeMappedEvents([refreshed]) }
+        try await reject("unavailable mapped calendar", .unresolved) { try await reloadedProjection.removeMappedEvents([refreshed]) }
         try require(try savedMapping(reopened).pendingProjection, "unavailable Calendar preserves the pending mapping")
         try updateMapping { stableMapping.apply(to: $0) }
         let editContext = ModelContext(reopened); editContext.autosaveEnabled = false
         let rest = PlannedSession(title: "Retired training now rest", activityType: "rest", scheduledDate: movedDate, weekIndex: 0, dayIndex: 1)
         let past = PlannedSession(title: "Past reminder", activityType: "recovery", scheduledDate: Date().addingTimeInterval(-172800), weekIndex: 0, dayIndex: 1)
         editContext.insert(rest); editContext.insert(past); try editContext.save()
-        try await reject("invalid later batch row") { try await reloadedProjection.export([refreshed, rest], calendarID: calendarID, hour: 8, durationMinutes: 30, useTitles: false) }
+        try await rejectInvalid("training sessions for export; use Remove Selected App Events to clear retired or rest events") { try await reloadedProjection.export([refreshed, rest], calendarID: calendarID, hour: 8, durationMinutes: 30, useTitles: false) }
         try require(events(reloadedStore, calendarID).isEmpty && (try savedMapping(reopened)).calendarID == copyCalendarID,
             "whole-batch export preflight prevents changes to an earlier valid row")
-        try await reject("duration integer overflow") { try await reloadedProjection.export([refreshed], calendarID: calendarID, hour: 8, durationMinutes: Int.max, useTitles: false) }
-        try await reject("past later reminder") { try await reloadedProjection.reminders([refreshed, past], hour: 8) }
+        try await rejectInvalid("calendar hour and duration") { try await reloadedProjection.export([refreshed], calendarID: calendarID, hour: 8, durationMinutes: Int.max, useTitles: false) }
+        try await rejectInvalid("a future reminder date for Past reminder") { try await reloadedProjection.reminders([refreshed, past], hour: 8) }
         let reminderIDs: Set<String> = ["coach.session.\(refreshed.id.uuidString)", "coach.session.\(past.id.uuidString)"]
         let requests = await UNUserNotificationCenter.current().pendingNotificationRequests()
         try require(!requests.contains { reminderIDs.contains($0.identifier) }, "whole-batch reminder preflight leaves no earlier notification scheduled")
@@ -169,30 +211,30 @@ enum CoachCalendarRegressionChecks {
         let reviewedSelection = try CoachCalendarProjection.captureSelection([refreshed], context: reopened.mainContext)
         try CoachCalendarProjection.validateSelection(reviewedSelection, context: reopened.mainContext); checks += 1
         try CoachRepository(context: reopened.mainContext).moveSession(id: refreshed.id, to: movedDate.addingTimeInterval(7 * 86_400))
-        try await reject("schedule changed during permission wait") {
+        try await reject("schedule changed during permission wait", .staleSelection) {
             try CoachCalendarProjection.validateSelection(reviewedSelection, context: reopened.mainContext)
         }
         let beforeSkip = try CoachCalendarProjection.captureSelection([refreshed], context: reopened.mainContext)
         try CoachRepository(context: reopened.mainContext).markSession(id: refreshed.id, status: .skipped)
-        try await reject("session skipped during notification wait") {
+        try await reject("session skipped during notification wait", .staleSelection) {
             try CoachCalendarProjection.validateSelection(beforeSkip, context: reopened.mainContext)
         }
         let beforeDeletion = try CoachCalendarProjection.captureSelection([refreshed], context: reopened.mainContext)
         try CoachRepository(context: reopened.mainContext).transaction { isolated in
             if let selected = try isolated.fetch(FetchDescriptor<PlannedSession>()).first(where: { $0.id == refreshed.id }) { isolated.delete(selected) }
         }
-        try await reject("session deleted during notification wait") {
+        try await reject("session deleted during notification wait", .staleSelection) {
             try CoachCalendarProjection.validateSelection(beforeDeletion, context: reopened.mainContext)
         }
         let priorPurge = CoachCalendarProjection.Selection(occurrences: [], purgeGeneration: WearableWorkoutInboxService.localDataPurgeGeneration &- 1)
-        try await reject("purge generation changed during notification wait") {
+        try await reject("purge generation changed during notification wait", .staleSelection) {
             try CoachCalendarProjection.validateSelection(priorPurge, context: reopened.mainContext)
         }
         let reminderOwner = try CoachCalendarProjection.beginReminderOperation()
         defer { CoachCalendarProjection.finishReminderOperation(reminderOwner) }
-        try await reject("overlapping reminder invocation") { _ = try CoachCalendarProjection.beginReminderOperation() }
+        try await reject("overlapping reminder invocation", .remindersBusy) { _ = try CoachCalendarProjection.beginReminderOperation() }
         CoachCalendarProjection.finishReminderOperation(UUID())
-        try await reject("another invocation releasing the reminder owner") { _ = try CoachCalendarProjection.beginReminderOperation() }
+        try await reject("another invocation releasing the reminder owner", .remindersBusy) { _ = try CoachCalendarProjection.beginReminderOperation() }
         CoachCalendarProjection.finishReminderOperation(reminderOwner)
         let nextOwner = try CoachCalendarProjection.beginReminderOperation()
         defer { CoachCalendarProjection.finishReminderOperation(nextOwner) }

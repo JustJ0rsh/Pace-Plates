@@ -153,7 +153,8 @@ def validate_shape(payload):
 class Destination:
     store_id: str = "synthetic-local"
     generation: int = 1
-    local: bool = True
+    local: bool = True  # Coach store only
+    history_cloud: bool = False
     selected: bool = True
     verified: bool = True
     retired: bool = False

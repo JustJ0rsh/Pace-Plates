@@ -4,10 +4,7 @@ import UserNotifications
 
 @MainActor
 enum CoachExecutionCoordinator {
-    enum ExecutionError: LocalizedError {
-        case invalid(String)
-        var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
-    }
+    typealias ExecutionError = CoachExecutionError
 
     static func snapshot(_ execution: CoachSessionExecution) throws -> CoachExecutionSnapshot {
         try CoachExecutionSnapshot(storedData: execution.snapshotData)
@@ -33,11 +30,27 @@ enum CoachExecutionCoordinator {
         return execution
     }
 
+    private static func linkedWorkout(_ execution: CoachSessionExecution, context: ModelContext) throws -> WorkoutSession? {
+        guard let workoutID = execution.workoutSessionID else { return nil }
+        let candidates = try context.fetch(FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.id == workoutID }))
+        let matches = candidates.filter { row in
+            row.coachExecutionID == execution.id && row.plannedSessionID == execution.plannedSessionID
+        }
+        if matches.count == 1 { return matches[0] }
+        // Older data may lack one or both reverse links. A shared UUID alone cannot resolve duplicates.
+        guard candidates.count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
+        guard let row = candidates.first,
+              row.coachExecutionID == nil || row.coachExecutionID == execution.id,
+              row.plannedSessionID == nil || row.plannedSessionID == execution.plannedSessionID else {
+            throw CoachRepositoryError.missingRecord
+        }
+        return row
+    }
+
     static func save(_ snapshot: CoachExecutionSnapshot, execution: CoachSessionExecution, context: ModelContext) throws {
         guard CoachPersistence.isLocal(context) else { throw ExecutionError.invalid("Enable local Coach storage before recording an execution.") }
-        guard snapshot.setResults.allSatisfy(\.isValid) else { throw ExecutionError.invalid("Actual values must be finite and nonnegative; effort must use RPE or RIR from 0 to 10.") }
-        guard Set(snapshot.setResults.map(\.id)).count == snapshot.setResults.count,
-              Set(snapshot.setResults.map { $0.exerciseID + "/" + $0.setID }).count == snapshot.setResults.count else {
+        guard snapshot.isValid else { throw ExecutionError.invalid("Actual values must be finite and nonnegative; effort must use RPE or RIR from 0 to 10.") }
+        guard Set(snapshot.setResults.map { $0.exerciseID + "/" + $0.setID }).count == snapshot.setResults.count else {
             throw ExecutionError.invalid("Each prescribed set can have only one actual result.")
         }
         if let data = execution.prescriptionData,
@@ -47,20 +60,16 @@ enum CoachExecutionCoordinator {
                 throw ExecutionError.invalid("A recorded set does not belong to this execution's saved prescription.")
             }
         }
-        guard snapshot.intervalState?.isValid ?? true else { throw ExecutionError.invalid("The saved interval measurements are invalid.") }
-        guard snapshot.effort.map({ $0.isFinite && (0...10).contains($0) && ["rpe", "rir"].contains(snapshot.effortScale) }) ?? true else {
-            throw ExecutionError.invalid("Session effort must use RPE or RIR from 0 to 10.")
-        }
+        // Closing a failed draft must never replace unreadable input with an empty projection.
+        if execution.snapshotData != nil { _ = try Self.snapshot(execution) }
+        let workout = try linkedWorkout(execution, context: context)
         var updated = snapshot
         updated.updatedAt = Date()
         execution.snapshotData = try JSONEncoder().encode(updated)
         execution.notes = updated.notes
         execution.effortScale = updated.effort == nil ? nil : updated.effortScale
         execution.effort = updated.effort
-        if let workoutID = execution.workoutSessionID {
-            let workout = try context.fetch(FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.id == workoutID })).first
-            if let workout { synchronizeActualLogs(updated, workout: workout, context: context) }
-        }
+        if let workout { synchronizeActualLogs(updated, workout: workout, context: context) }
         try CoachRepository(context: context).saveExecution(execution)
         // Evidence revisions include the full actual snapshot, so changes to any
         // result invalidate pending decisions before they can be accepted.
@@ -101,13 +110,12 @@ enum CoachExecutionCoordinator {
     static func finish(_ execution: CoachSessionExecution, snapshot: CoachExecutionSnapshot, status: CoachExecutionStatus,
                        explanation: String?, context: ModelContext) throws {
         try save(snapshot, execution: execution, context: context)
-        if let workoutID = execution.workoutSessionID,
-           let workout = try context.fetch(FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.id == workoutID })).first {
+        if let workout = try linkedWorkout(execution, context: context) {
             workout.executionStatusRaw = status.rawValue
             workout.endedAt = Date()
             workout.completionProvenance = explanation == nil ? "recorded" : "manual_attestation"
         }
-        try CoachRepository(context: context).finishExecution(executionID: execution.id, status: status,
+        try CoachRepository(context: context).finishExecution(execution, status: status,
             notes: explanation ?? snapshot.notes, provenance: explanation == nil ? "recorded" : "manual_attestation")
         if let timer = snapshot.restTimer { CoachRestNotifications.cancel(timer.notificationID) }
         StreakService.refreshAndReport(using: context)
@@ -147,8 +155,8 @@ enum CoachExecutionCoordinator {
         guard CoachPersistence.isLocal(context), checkpoint.isValid,
               let target = checkpoint.plannedTarget, let id = target.executionID,
               let occurrenceID = target.canonicalOccurrenceID,
-              let execution = try context.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == id })).first,
-              execution.statusRaw == "in_progress", execution.plannedSessionID == occurrenceID,
+              let execution = try CoachRepository.uniqueExecution(id: id, occurrenceID: occurrenceID, context: context),
+              execution.statusRaw == "in_progress",
               target.prescriptionRevisionID == execution.prescriptionRevisionID else { return }
         var snapshot = try Self.snapshot(execution)
         if let existingData = snapshot.runRecoveryData,
@@ -172,11 +180,72 @@ enum CoachExecutionCoordinator {
         return nil
     }
 
+    static func linkedRun(_ execution: CoachSessionExecution, context: ModelContext) throws -> RunningSession {
+        guard let id = execution.runSessionID else { throw CoachRepositoryError.missingRecord }
+        let runs = try context.fetch(FetchDescriptor<RunningSession>(predicate: #Predicate { $0.id == id }))
+        let exact = runs.filter {
+            $0.coachExecutionID == execution.id && $0.canonicalPlannedSessionID == execution.plannedSessionID
+        }
+        if exact.count == 1 { return exact[0] }
+        guard runs.count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
+        guard let run = runs.first,
+              run.coachExecutionID == nil || run.coachExecutionID == execution.id,
+              run.canonicalPlannedSessionID == nil || run.canonicalPlannedSessionID == execution.plannedSessionID else {
+            throw CoachRepositoryError.missingRecord
+        }
+        return run
+    }
+
+    static func updateRunInterval(_ result: CoachRunIntervalResult, session: RunningSession,
+                                  context: ModelContext) throws -> CoachRunIntervalState {
+        let id = session.id, recordID = session.persistentModelID
+        return try CoachRepository(context: context).transaction { isolated in
+            let runs = try isolated.fetch(FetchDescriptor<RunningSession>(predicate: #Predicate { $0.id == id }))
+            guard let run = runs.first(where: { $0.persistentModelID == recordID }),
+                  let data = run.intervalResultsData else { throw CoachRepositoryError.missingRecord }
+            var current = try JSONDecoder().decode(CoachRunIntervalState.self, from: data)
+            guard current.isValid, let index = current.results.firstIndex(where: { $0.id == result.id }) else {
+                throw CoachRepositoryError.missingRecord
+            }
+            current.results[index] = result
+            guard current.isValid else { throw CoachRepositoryError.invalidValue("interval measurement") }
+
+            // Cloud history can exist without local Coach data. Only mirror into a uniquely linked execution.
+            let candidates: [CoachSessionExecution]
+            if let executionID = run.coachExecutionID {
+                candidates = try isolated.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate {
+                    $0.id == executionID
+                }))
+            } else {
+                candidates = try isolated.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate {
+                    $0.runSessionID == id
+                }))
+            }
+            let matches = candidates.filter {
+                $0.runSessionID == id
+                    && (run.canonicalPlannedSessionID == nil || $0.plannedSessionID == run.canonicalPlannedSessionID)
+            }
+            guard matches.count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
+            guard candidates.isEmpty || !matches.isEmpty else { throw CoachRepositoryError.missingRecord }
+            if let execution = matches.first {
+                guard try linkedRun(execution, context: isolated).persistentModelID == recordID else {
+                    throw CoachRepositoryError.ambiguousRecord
+                }
+                var saved = try snapshot(execution)
+                saved.intervalState = current
+                saved.updatedAt = Date()
+                execution.snapshotData = try JSONEncoder().encode(saved)
+                execution.updatedAt = saved.updatedAt
+            }
+            run.intervalResultsData = try JSONEncoder().encode(current)
+            return current
+        }
+    }
+
     static func saveRun(_ session: RunningSession, target: ScheduledRunTarget, intervalState: CoachRunIntervalState?, context: ModelContext) throws {
         try CoachRepository(context: context).requireLocal()
-        guard let occurrenceID = target.canonicalOccurrenceID, let executionID = target.executionID else { return }
-        guard let execution = try context.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.id == executionID })).first,
-              execution.plannedSessionID == occurrenceID else { throw ExecutionError.invalid("The saved run no longer has its original Coach execution.") }
+        guard let occurrenceID = target.canonicalOccurrenceID, let executionID = target.executionID else { throw CoachRepositoryError.missingRecord }
+        guard let execution = try CoachRepository.uniqueExecution(id: executionID, occurrenceID: occurrenceID, context: context) else { throw ExecutionError.invalid("The saved run no longer has its original Coach execution.") }
         guard execution.statusRaw == "in_progress" || execution.runSessionID == session.id else { throw ExecutionError.invalid("This occurrence already has a finished execution.") }
         guard let prescriptionData = execution.prescriptionData else { throw CoachRepositoryError.missingRecord }
         let prescribedSteps = try runSteps(JSONDecoder().decode(CoachSessionTemplate.self, from: prescriptionData))
@@ -198,7 +267,7 @@ enum CoachExecutionCoordinator {
         session.intervalResultsData = try JSONEncoder().encode(intervalState)
         let status: CoachExecutionStatus = intervalState.completedAll ? .completed : .partial
         session.executionStatusRaw = status.rawValue
-        try CoachRepository(context: context).finishExecution(executionID: executionID, status: status,
+        try CoachRepository(context: context).finishExecution(execution, status: status,
             notes: snapshot.notes, provenance: "tracked")
     }
 }

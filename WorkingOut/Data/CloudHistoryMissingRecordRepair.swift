@@ -106,11 +106,6 @@ enum CloudHistoryMissingRecordRepair {
         let recordIDs: [NSManagedObjectID: CKRecord.ID]
     }
 
-    private struct Presence: Sendable {
-        var present: Set<CKRecord.ID> = []
-        var missing: Set<CKRecord.ID> = []
-    }
-
     private enum RepairError: String, Error {
         case wrongContainer, wrongDatabase, wrongContext, pendingLocalChanges
         case accountUnavailable, accountChanged, ambiguousRecordMapping
@@ -128,6 +123,7 @@ enum CloudHistoryMissingRecordRepair {
     }
 
     struct LocalVerification {
+        let verifiedAt: Date
         let report: Report
         let accountFingerprint: String
     }
@@ -151,7 +147,7 @@ enum CloudHistoryMissingRecordRepair {
               completion.version == 1, completion.storeIdentifier == identifier,
               completion.report.allMappedRecordsPresent, completion.report.unmappedPending == 0,
               completion.report.pendingReason == nil, completion.report.accountUnchanged else { return nil }
-        return LocalVerification(report: completion.report, accountFingerprint: completion.accountFingerprint)
+        return LocalVerification(verifiedAt: completion.verifiedAt, report: completion.report, accountFingerprint: completion.accountFingerprint)
     }
 
     static func markRepairRequired(legacyURL: URL) {
@@ -464,8 +460,7 @@ enum CloudHistoryMissingRecordRepair {
             guard let storeID = container.persistentStoreCoordinator.persistentStores.first?.identifier else {
                 throw RepairError.storeIdentityUnavailable
             }
-            let accountFingerprint = SHA256.hash(data: Data((account.zoneID.ownerName + ":" + account.recordName).utf8))
-                .map { String(format: "%02x", $0) }.joined()
+            let accountFingerprint = fingerprint(for: account)
             let identity = CloudHistoryRestoreWorkflow.Identity(store: storeID, account: accountFingerprint)
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("CloudHistoryMissingRecordRepair-" + UUID().uuidString, isDirectory: true)
@@ -506,7 +501,7 @@ enum CloudHistoryMissingRecordRepair {
                     }
                     return payloads
                 }, presence: { requested in
-                    try await presence(of: requested, in: database, deadline: deadline).present
+                    try await presentIDs(in: requested, database: database, deadline: deadline)
                 }, save: { records in
                     try checkBudget(deadline)
                     try await requireSameAccount(account, container: accountContainer, deadline: deadline)
@@ -557,16 +552,7 @@ enum CloudHistoryMissingRecordRepair {
         } catch {
             // Neither CKError descriptions nor userInfo are safe receipts: they
             // can include private record IDs, values, and access-bearing URLs.
-            report.failureStage = "repair"
-            if let failure = error as? RepairError {
-                report.pendingReason = failure.rawValue
-            } else if let failure = error as? CloudHistoryRestoreError {
-                report.pendingReason = failure.rawValue
-            } else {
-                report.pendingReason = "operationFailed"
-                report.errorDomain = (error as NSError).domain
-                report.errorCode = (error as NSError).code
-            }
+            report = pendingReport(report, error: error, stage: "repair")
         }
         onProgress?(report)
         return report
@@ -613,9 +599,8 @@ enum CloudHistoryMissingRecordRepair {
         guard try await accountIdentity(container, deadline: deadline) == expected else { throw RepairError.accountChanged }
     }
 
-    private static func presence(of ids: [CKRecord.ID], in database: CKDatabase, deadline: Date,
-                                 onProgress: (@MainActor (Presence) -> Void)? = nil) async throws -> Presence {
-        var result = Presence()
+    private static func presentIDs(in ids: [CKRecord.ID], database: CKDatabase, deadline: Date) async throws -> Set<CKRecord.ID> {
+        var present = Set<CKRecord.ID>()
         for batch in batches(ordered(Set(ids))) {
             try checkBudget(deadline)
             let configuration = try networkConfiguration(deadline: deadline)
@@ -626,20 +611,14 @@ enum CloudHistoryMissingRecordRepair {
             for recordID in batch {
                 guard let record = fetched[recordID] else { throw RepairError.incompleteFetchResponse }
                 switch record {
-                case .success: result.present.insert(recordID)
+                case .success: present.insert(recordID)
                 case .failure(let error):
-                    if let cloudError = error as? CKError, cloudError.code == .unknownItem {
-                        result.missing.insert(recordID)
-                    } else {
-                        // Permission, zone, network and partial errors are not
-                        // evidence that a private record should be recreated.
-                        throw error
-                    }
+                    // Only an explicit unknown item permits recreation of a private record.
+                    guard (error as? CKError)?.code == .unknownItem else { throw error }
                 }
             }
-            onProgress?(result)
         }
-        return result
+        return present
     }
 
     private static func checkBudget(_ deadline: Date) throws {

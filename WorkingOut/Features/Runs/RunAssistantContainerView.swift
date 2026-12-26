@@ -101,28 +101,27 @@ struct RunAssistantContainerView: View {
         .foregroundColor(AppTheme.textColor)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .tint(AppTheme.accentColor)
     }
 
     private func activateTemplate(_ template: RunPlanTemplateDescriptor) {
         let profile = profileBinding.wrappedValue
-        let plan = RunAssistantService.shared.createPlan(
-            from: template,
-            profile: profile,
-            startDate: Date(),
-            context: modelContext
-        )
-        RunAssistantService.shared.setActivePlan(plan.id, context: modelContext)
+        guard RunAssistantService.shared.createPlan(
+            from: template, profile: profile, startDate: Date(), context: modelContext, activate: true
+        ) != nil else {
+            errorText = "Couldn’t save and start this plan. Please try again."
+            return
+        }
 
         didCompleteOnboarding = true
     }
 
     private func applyProfileEdits() {
         guard let activePlan = RunAssistantService.shared.activePlan(context: modelContext) else { return }
-        activePlan.profileSnapshotJSON = profileBinding.wrappedValue.asJSONString()
-        activePlan.updatedAt = Date()
-        _ = PersistenceSave.commit(modelContext, action: "save changes")
-        RunAssistantService.shared.setActivePlan(activePlan.id, context: modelContext)
+        guard RunAssistantService.shared.updateProfile(profileBinding.wrappedValue, for: activePlan, context: modelContext) else {
+            errorText = "Your preferences were updated, but the active plan couldn’t be updated. Check for duplicate plans and try again."
+            return
+        }
     }
 }

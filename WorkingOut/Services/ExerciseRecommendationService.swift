@@ -1,8 +1,7 @@
 import Foundation
 import SwiftData
 
-struct ExerciseBaseline: Identifiable {
-    let id = UUID()
+struct ExerciseBaseline {
     let name: String
     let e1rm: Double // Estimated 1RM in user's preferred weight unit
     let lastByReps: [Int: Double] // reps -> last working weight
@@ -13,6 +12,9 @@ enum ExerciseRecommendationService {
     static func isCompletedPositiveStrengthSet(_ log: ExerciseLog) -> Bool {
         log.isCompleted
             && !log.isCardio
+            && log.loadBasis?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "assistance"
+            && !WorkoutStatistics.isAssistanceExerciseName((log.exerciseDefinition?.name ?? log.exerciseName ?? "").lowercased())
+            && ["lb", "lbs", "kg"].contains(log.weightUnit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             && log.reps > 0
             && log.weight.isFinite
             && log.weight > 0
@@ -35,7 +37,7 @@ enum ExerciseRecommendationService {
             var lastByReps: [Int: (date: Date, weight: Double)] = [:]
 
             for log in arr {
-                let weight = convertWeight(log.weight, from: log.weightUnit, to: preferredUnit)
+                let weight = UnitConverter.weight(log.weight, from: log.weightUnit, to: preferredUnit)
                 guard weight.isFinite, weight > 0 else { continue }
 
                 // e1RM is a per-limb strength estimate. `effectiveReps` doubles
@@ -43,9 +45,9 @@ enum ExerciseRecommendationService {
                 // the estimated max and recommended load.
                 let reps = log.reps
                 let e1rm = epley1RM(weight: weight, reps: reps)
+                guard e1rm.isFinite, e1rm <= WorkoutStatistics.maxDisplayableEstimate else { continue }
                 if e1rm > bestE1RM { bestE1RM = e1rm }
 
-                // Track most recent per reps
                 let date = (log.workoutSession?.date) ?? Date.distantPast
                 if let existing = lastByReps[reps] {
                     if date > existing.date { lastByReps[reps] = (date, weight) }
@@ -54,10 +56,10 @@ enum ExerciseRecommendationService {
                 }
             }
 
+            guard !lastByReps.isEmpty else { continue }
             let mapped = Dictionary(uniqueKeysWithValues: lastByReps.map { ($0.key, $0.value.weight) })
             result.append(ExerciseBaseline(name: name, e1rm: bestE1RM, lastByReps: mapped, occurrences: arr.count))
         }
-        // Sort by frequency then by e1RM descending, return top 10
         return result.sorted { lhs, rhs in
             if lhs.occurrences == rhs.occurrences { return lhs.e1rm > rhs.e1rm }
             return lhs.occurrences > rhs.occurrences
@@ -99,18 +101,10 @@ enum ExerciseRecommendationService {
     }
 
     private static func roundForPlates(_ value: Double, unit: String) -> Double {
-        // Round to typical increments to match real plates
         if unit.lowercased() == "kg" {
             return (value / 2.5).rounded() * 2.5
         } else {
             return (value / 5.0).rounded() * 5.0
         }
-    }
-
-    private static func convertWeight(_ value: Double, from: String, to: String) -> Double {
-        if from == to { return value }
-        if from == "kg" && to == "lbs" { return value * 2.20462 }
-        if from == "lbs" && to == "kg" { return value / 2.20462 }
-        return value
     }
 }

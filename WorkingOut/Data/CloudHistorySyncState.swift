@@ -25,6 +25,7 @@ struct CloudHistorySyncState: Equatable, Sendable {
     private(set) var needsRepair = false
     private(set) var account: AccountAvailability = .unknown
     private(set) var lastImportAt: Date?
+    private(set) var previousVerificationAt: Date?
     private(set) var storeIdentifier: String?
     private var unidentifiedStore = false
     // Import success cannot establish that a failed export or setup recovered.
@@ -57,7 +58,8 @@ struct CloudHistorySyncState: Equatable, Sendable {
     }
 
     mutating func openStore(identifier: String?, cloudBacked: Bool, repairPending: Bool,
-                            accountUnavailable: Bool = false, attention: String? = nil) {
+                            accountUnavailable: Bool = false, attention: String? = nil,
+                            previousVerificationAt: Date? = nil) {
         isEnabled = true
         isPreparing = false
         isCloudBacked = cloudBacked
@@ -65,6 +67,7 @@ struct CloudHistorySyncState: Equatable, Sendable {
         needsRepair = repairPending
         account = accountUnavailable ? .unavailable : .unknown
         lastImportAt = nil
+        self.previousVerificationAt = previousVerificationAt
         resultDates.removeAll()
         failures.removeAll()
         accountResultAt = nil
@@ -75,14 +78,8 @@ struct CloudHistorySyncState: Equatable, Sendable {
 
     /// The open store belongs to a different iCloud account than the saved verification.
     mutating func noteDifferentAccount() {
-        attention = "This iCloud account is different from the last verified history. Pace & Plates will recheck it the next time you open the app."
-    }
-
-    /// A receipt that already verified this store is not a new download.
-    mutating func noteVerifiedHistory(at date: Date) {
-        guard isEnabled, isCloudBacked, !needsRepair, failures.isEmpty, account != .unavailable,
-              !(attention?.isEmpty == false) else { return }
-        lastImportAt = date
+        previousVerificationAt = nil
+        attention = "Your iCloud account has changed. To review records on this device, choose Check Retained History on Next Launch."
     }
 
     mutating func setRestoreReview(count: Int?, scheduled: Bool, inspectionRequested: Bool) {

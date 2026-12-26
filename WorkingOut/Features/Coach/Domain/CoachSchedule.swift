@@ -2,7 +2,6 @@ import Foundation
 
 struct CoachScheduledOccurrence: Codable, Equatable, Sendable, Identifiable {
     var sourceKey: String
-    var programId: String
     var weekId: String
     var slotId: String
     var phaseId: String
@@ -29,10 +28,7 @@ struct CoachExecutionStep: Codable, Equatable, Sendable, Identifiable {
     /// Append this to the occurrence's local identity. It is stable across date changes.
     var id: String
     var section: String?
-    var blockId: String?
     var iteration: Int?
-    var exerciseId: String?
-    var setId: String?
     var payload: CoachExecutionStepPayload
 }
 
@@ -59,7 +55,7 @@ enum CoachSchedule {
                 }
                 let order = dayOrders[slot.dayOffset, default: 0]
                 dayOrders[slot.dayOffset] = order + 1
-                occurrences.append(.init(sourceKey: sourceKey(programId: document.programId, weekId: week.id, slotId: slot.id), programId: document.programId, weekId: week.id, slotId: slot.id, phaseId: week.phaseId, templateId: template.id, dayOffset: slot.dayOffset, weekIndex: weekIndex, civilDate: civilDate(date, timeZone: timeZone), intraDayOrder: order, isOptional: slot.optional, label: slot.label, notes: slot.notes, template: template))
+                occurrences.append(.init(sourceKey: sourceKey(programId: document.programId, weekId: week.id, slotId: slot.id), weekId: week.id, slotId: slot.id, phaseId: week.phaseId, templateId: template.id, dayOffset: slot.dayOffset, weekIndex: weekIndex, civilDate: civilDate(date, timeZone: timeZone), intraDayOrder: order, isOptional: slot.optional, label: slot.label, notes: slot.notes, template: template))
             }
         }
         return occurrences
@@ -96,7 +92,7 @@ enum CoachSchedule {
         case let .strength(session):
             for exercise in session.exercises {
                 for set in exercise.sets {
-                    steps.append(.init(id: "strength:\(exercise.id):\(set.id)", section: nil, blockId: nil, iteration: nil, exerciseId: exercise.id, setId: set.id, payload: .strength(exercise: exercise, set: set)))
+                    steps.append(.init(id: "strength:\(exercise.id):\(set.id)", section: nil, iteration: nil, payload: .strength(exercise: exercise, set: set)))
                 }
             }
         case let .running(session), let .cardio(session):
@@ -104,27 +100,24 @@ enum CoachSchedule {
                 for block in blocks {
                     switch block {
                     case let .segment(segment):
-                        steps.append(.init(id: "\(section):\(segment.id)", section: section, blockId: segment.id, iteration: nil, exerciseId: nil, setId: nil, payload: .segment(segment)))
+                        steps.append(.init(id: "\(section):\(segment.id)", section: section, iteration: nil, payload: .segment(segment)))
                     case let .repeatBlock(repeated):
                         for iteration in 1...repeated.count {
                             for segment in repeated.segments {
-                                steps.append(.init(id: "\(section):\(repeated.id):\(iteration):\(segment.id)", section: section, blockId: repeated.id, iteration: iteration, exerciseId: nil, setId: nil, payload: .segment(segment)))
+                                steps.append(.init(id: "\(section):\(repeated.id):\(iteration):\(segment.id)", section: section, iteration: iteration, payload: .segment(segment)))
                             }
                         }
                     }
                 }
             }
-        case let .recovery(session): steps.append(.init(id: "recovery:\(session.id)", section: nil, blockId: nil, iteration: nil, exerciseId: nil, setId: nil, payload: .recovery(session)))
-        case let .rest(session): steps.append(.init(id: "rest:\(session.id)", section: nil, blockId: nil, iteration: nil, exerciseId: nil, setId: nil, payload: .rest(session)))
+        case let .recovery(session): steps.append(.init(id: "recovery:\(session.id)", section: nil, iteration: nil, payload: .recovery(session)))
+        case let .rest(session): steps.append(.init(id: "rest:\(session.id)", section: nil, iteration: nil, payload: .rest(session)))
         }
         return steps
     }
 
     static func nutritionTargets(in document: CoachProgramDocumentV1, phaseId: String) -> CoachNutritionTargets? {
         document.phases.first(where: { $0.id == phaseId })?.nutritionTargets ?? document.nutritionTargets
-    }
-    static func recoveryTargets(in document: CoachProgramDocumentV1, phaseId: String) -> CoachRecoveryTargets? {
-        document.phases.first(where: { $0.id == phaseId })?.recoveryTargets ?? document.recoveryTargets
     }
     private static func checkExpansionResources(_ template: CoachSessionTemplate) throws {
         func require(_ condition: Bool, _ message: String) throws {

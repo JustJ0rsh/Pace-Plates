@@ -96,6 +96,7 @@ struct CoachStrengthExecutionView: View {
                 }
             }
         }
+        .disabled(!didLoad)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Finish") {
@@ -109,6 +110,7 @@ struct CoachStrengthExecutionView: View {
         .sheet(item: $editing) { request in
             NavigationStack {
                 CoachSetEditor(request: request) { result in
+                    guard didLoad else { throw CoachRepositoryError.missingRecord }
                     if let index = snapshot.setResults.firstIndex(where: { $0.id == result.id }) { snapshot.setResults[index] = result }
                     else { snapshot.setResults.append(result) }
                     if !isFinished, autoRest, result.state == .completed, request.set.role == .working,
@@ -125,12 +127,13 @@ struct CoachStrengthExecutionView: View {
         .onDisappear {
             if didLoad { _ = saveBeforeClosing(.dismissal) }
         }
-        .alert("Unable to Save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK", role: .cancel) {}
+        .alert(didLoad ? "Unable to Save" : "Unable to Open Saved Workout", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) { if !didLoad { dismiss() } }
         } message: { Text(error ?? "") }
     }
     private func result(_ exercise: String, _ set: String) -> CoachSetResult? { snapshot.setResults.first { $0.exerciseID == exercise && $0.setID == set } }
     private func load() async {
+        didLoad = false
         let shown = previous
         do {
             snapshot = try CoachExecutionCoordinator.snapshot(execution)
@@ -144,16 +147,19 @@ struct CoachStrengthExecutionView: View {
         }
     }
     private func save() {
+        guard didLoad else { return }
         do { try CoachExecutionCoordinator.save(snapshot, execution: execution, context: context) }
         catch { self.error = error.localizedDescription }
     }
     private func updateTimer(_ value: CoachRestTimerState?) {
+        guard didLoad else { return }
         if let old = snapshot.restTimer { CoachRestNotifications.cancel(old.notificationID) }
         snapshot.restTimer = value
         save()
         if let value { CoachRestNotifications.schedule(value) }
     }
     private func saveBeforeClosing(_ trigger: WorkoutSaveBoundary.Trigger) -> Bool {
+        guard didLoad else { return false }
         let saved = closeSave.save(trigger, persist: {
             try CoachExecutionCoordinator.save(snapshot, execution: execution, context: context)
         }, onFailure: { failure in
@@ -280,7 +286,7 @@ private struct CoachRestTimerView: View {
         VStack(alignment: .leading, spacing: 12) {
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
                 let remaining = Int(ceil(timer.remaining(at: timeline.date)))
-                Text(remaining == 0 ? "Rest finished" : String(format: "%d:%02d", remaining / 60, remaining % 60))
+                Text(remaining == 0 ? "Rest finished" : "\(remaining / 60):" + String(format: "%02d", remaining % 60))
                     .font(.largeTitle.monospacedDigit()).accessibilityIdentifier("coach.rest.remaining")
             }
             HStack {

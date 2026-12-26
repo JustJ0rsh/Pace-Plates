@@ -40,9 +40,6 @@ struct BackupPhysicalGraph: Codable, Sendable {
         return collections.contains { Set($0).count != $0.count }
     }
 
-    var containsDuplicateApplicationIDs: Bool {
-        Set(rows.map { Self.applicationKey($0.collection, $0.applicationID) }).count != rows.count
-    }
 
     private static func applicationKey(_ collection: String, _ id: UUID) -> String { collection + "/" + id.uuidString }
     private static func failure(_ message: String) -> CoachHistoryArchive.ArchiveError { .invalid(message) }
@@ -202,7 +199,7 @@ struct BackupPhysicalGraph: Codable, Sendable {
         upgraded.formatVersion = 6; upgraded.physicalRecords = BackupPhysicalGraph(rows: rows)
         do { try upgraded.physicalRecords!.validate(in: upgraded) }
         catch { throw incompatible("inconsistent saved inverse links") }
-        try upgraded.coach?.validate(allowDuplicateIdentities: true)
+        try upgraded.coach?.validateContents(usingPhysicalIdentities: true)
         return upgraded
     }
 

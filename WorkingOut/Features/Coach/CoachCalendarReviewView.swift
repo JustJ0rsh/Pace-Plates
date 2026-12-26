@@ -10,14 +10,15 @@ final class CoachCalendarProjection {
     private static var reminderOperationID: UUID?
     init(context: ModelContext, store: EKEventStore = EKEventStore()) { self.context = context; self.store = store }
 
-    private enum ProjectionError: LocalizedError {
-        case unresolved, ambiguous, changedIdentity, staleSelection, remindersBusy
+    enum ProjectionError: LocalizedError, Equatable {
+        case unresolved, ambiguous, changedIdentity, staleSelection, remindersBusy, reminderRecovery
         var errorDescription: String? {
             switch self {
             case .unresolved: return "The saved Calendar event could not be verified. Its mapping was kept. Restore access to its calendar, then retry the export using the same destination calendar."
             case .ambiguous: return "More than one Calendar event has this saved link. No changes were made. Resolve the duplicate events in Calendar before retrying."
             case .changedIdentity: return "The saved Calendar event no longer has its expected link. Its mapping was kept for review."
             case .staleSelection: return "The selected sessions changed while this operation was waiting. Review their current dates and try again."
+            case .reminderRecovery: return "Some earlier reminders could not be restored. Review the scheduled reminders and try again."
             case .remindersBusy: return "Reminder scheduling is already running. Wait for it to finish, then try again."
             }
         }
@@ -31,6 +32,7 @@ final class CoachCalendarProjection {
     }
     struct OccurrenceSnapshot: Equatable {
         let id: UUID
+        let recordID: PersistentIdentifier
         let planID: UUID?
         let planStatus: String?
         let timeZoneIdentifier: String
@@ -44,6 +46,7 @@ final class CoachCalendarProjection {
         let title: String
 
         @MainActor init(_ row: PlannedSession) {
+            recordID = row.persistentModelID
             id = row.id; planID = row.plan?.id; planStatus = row.plan?.status
             timeZoneIdentifier = row.plan.map(CoachRepository.timeZone)?.identifier ?? TimeZone.current.identifier
             civilDate = row.currentCivilDate; scheduledDate = row.scheduledDate; scheduleRevision = row.scheduleRevision
@@ -65,11 +68,12 @@ final class CoachCalendarProjection {
         if reminderOperationID == id { reminderOperationID = nil }
     }
 
-    /// Reads only the requested sessions; a repeated saved ID resolves to its first row.
-    private static func savedRows(_ ids: [UUID], context: ModelContext) throws -> [UUID: PlannedSession] {
+    /// Reads only the requested sessions. A repeated saved ID is ambiguous, so it is rejected.
+    private static func savedRows(_ ids: [UUID], context: ModelContext) throws -> [PersistentIdentifier: PlannedSession] {
         let wanted = Set(ids)
         let rows = try context.fetch(FetchDescriptor<PlannedSession>(predicate: #Predicate { wanted.contains($0.id) }))
-        return Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        try CoachRepository.requireUniqueOccurrences(wanted, among: rows)
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.persistentModelID, $0) })
     }
 
     static func captureSelection(_ rows: [PlannedSession], context: ModelContext) throws -> Selection {
@@ -78,21 +82,21 @@ final class CoachCalendarProjection {
         guard Set(ids).count == ids.count else { throw CoachRepositoryError.invalidValue("distinct selected sessions") }
         let fresh = ModelContext(context.container); fresh.autosaveEnabled = false
         let saved = try savedRows(ids, context: fresh)
-        let snapshots = try ids.map { id in
-            guard let row = saved[id] else { throw ProjectionError.staleSelection }
+        let snapshots = try rows.map { selected in
+            guard let row = saved[selected.persistentModelID], row.id == selected.id else { throw ProjectionError.staleSelection }
             return OccurrenceSnapshot(row)
         }
         return Selection(occurrences: snapshots, purgeGeneration: WearableWorkoutInboxService.localDataPurgeGeneration)
     }
 
     /// Runs again after every wait, because a plan can change or be deleted meanwhile.
-    static func validateSelection(_ selection: Selection, context: ModelContext) throws {
-        try Task.checkCancellation()
+    static func validateSelection(_ selection: Selection, context: ModelContext, rollingBack: Bool = false) throws {
+        if !rollingBack { try Task.checkCancellation() }
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(selection.purgeGeneration) else { throw ProjectionError.staleSelection }
         let fresh = ModelContext(context.container); fresh.autosaveEnabled = false
         let saved = try savedRows(selection.occurrences.map(\.id), context: fresh)
         for snapshot in selection.occurrences {
-            guard let row = saved[snapshot.id], OccurrenceSnapshot(row) == snapshot else { throw ProjectionError.staleSelection }
+            guard let row = saved[snapshot.recordID], OccurrenceSnapshot(row) == snapshot else { throw ProjectionError.staleSelection }
         }
     }
 
@@ -110,7 +114,7 @@ final class CoachCalendarProjection {
     private func selectedRows(_ selection: Selection, context: ModelContext) throws -> [PlannedSession] {
         let saved = try Self.savedRows(selection.occurrences.map(\.id), context: context)
         return try selection.occurrences.map { snapshot in
-            guard let row = saved[snapshot.id] else { throw CoachRepositoryError.missingRecord }
+            guard let row = saved[snapshot.recordID] else { throw CoachRepositoryError.missingRecord }
             return row
         }
     }
@@ -227,19 +231,44 @@ final class CoachCalendarProjection {
         }
         let center = UNUserNotificationCenter.current()
         let selectedIDs = Set(requests.map(\.identifier))
-        let otherPending = await center.pendingNotificationRequests().filter { !selectedIDs.contains($0.identifier) }.count
+        let pending = await center.pendingNotificationRequests()
+        let otherPending = pending.filter { !selectedIDs.contains($0.identifier) }.count
         guard otherPending + requests.count <= 60 else { throw CoachRepositoryError.invalidValue("at most 60 pending reminders across the app; remove old reminders or select fewer sessions") }
         guard try await center.requestAuthorization(options: [.alert, .sound]) else { throw CoachRepositoryError.invalidValue("notification permission; your in-app schedule is still available") }
+        let prior = await center.pendingNotificationRequests().filter { selectedIDs.contains($0.identifier) }
+        try await replaceReminders(requests, prior: prior, selection: selection,
+            add: { try await center.add($0) }, remove: { center.removePendingNotificationRequests(withIdentifiers: $0) })
+    }
+
+    func replaceReminders(_ requests: [UNNotificationRequest], prior: [UNNotificationRequest], selection: Selection,
+                          add: (UNNotificationRequest) async throws -> Void, remove: ([String]) -> Void) async throws {
         var addedIDs: [String] = []
         do {
             for request in requests {
                 try Self.validateSelection(selection, context: context)
-                try await center.add(request)
+                try await add(request)
                 addedIDs.append(request.identifier)
                 try Self.validateSelection(selection, context: context)
             }
         } catch {
-            center.removePendingNotificationRequests(withIdentifiers: addedIDs)
+            remove(addedIDs)
+            var failed = false
+            for request in prior where addedIDs.contains(request.identifier) {
+                guard let trigger = request.trigger as? UNCalendarNotificationTrigger,
+                      let next = trigger.nextTriggerDate(), next > Date(),
+                      let row = selection.occurrences.first(where: { "coach.session.\($0.id.uuidString)" == request.identifier }) else { continue }
+                let original = Selection(occurrences: [row], purgeGeneration: selection.purgeGeneration)
+                // A cancellation still needs rollback. Never recreate reminders for moved or deleted sessions.
+                do {
+                    try Self.validateSelection(original, context: context, rollingBack: true)
+                    try await add(request)
+                    try Self.validateSelection(original, context: context, rollingBack: true)
+                } catch {
+                    remove([request.identifier])
+                    failed = true
+                }
+            }
+            if failed { throw ProjectionError.reminderRecovery }
             throw error
         }
     }
@@ -286,7 +315,7 @@ struct CoachCalendarReviewView: View {
     @State private var working = false
     @State private var reminderIDs: Set<String> = []
     private var rows: [PlannedSession] { allRows.filter { row in
-        row.plan?.id == plan.id && ((row.activityType != "rest" && row.completionProvenance != "removed_by_reviewed_revision") || mappings.contains { $0.plannedSessionID == row.id })
+        row.plan?.persistentModelID == plan.persistentModelID && ((row.activityType != "rest" && row.completionProvenance != "removed_by_reviewed_revision") || mappings.contains { $0.plannedSessionID == row.id })
     }.sorted { $0.scheduledDate < $1.scheduledDate } }
     var body: some View {
         Form {
@@ -297,7 +326,7 @@ struct CoachCalendarReviewView: View {
                 Toggle("Use session titles in Calendar", isOn: $useTitles)
             }
             Section("Review dates") {
-                ForEach(rows) { row in
+                ForEach(rows, id: \.persistentModelID) { row in
                     Toggle(isOn: Binding(get: { selected.contains(row.id) }, set: { if $0 { selected.insert(row.id) } else { selected.remove(row.id) } })) {
                         VStack(alignment: .leading) {
                             Text(row.title)
@@ -320,7 +349,8 @@ struct CoachCalendarReviewView: View {
                 Text("Moving, skipping or revising a session cancels its previous reminder. Review the new dates here before scheduling again. Pending Calendar changes stay visible until you update or remove the mapped events.").font(.caption)
                 Button("Schedule Selected Reminders") { run { try await CoachCalendarProjection(context: context).reminders(rows.filter { selected.contains($0.id) }, hour: hour); status = "Selected reminders scheduled." } }.disabled(selected.isEmpty)
                 Button("Remove Selected Reminders", role: .destructive) { run {
-                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: selected.map { "coach.session.\($0.uuidString)" })
+                    let reviewed = try CoachCalendarProjection.captureSelection(rows.filter { selected.contains($0.id) }, context: context)
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: reviewed.occurrences.map { "coach.session.\($0.id.uuidString)" })
                     status = "Selected reminders removed."
                 } }.disabled(selected.isEmpty)
             }

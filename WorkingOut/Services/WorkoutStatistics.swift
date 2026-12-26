@@ -160,10 +160,10 @@ enum WorkoutStatistics {
             case let .distance(distance, unit):
                 summary = "\(distance.formatted()) \(unit)"
             case let .duration(seconds):
-                let total = Int(seconds.rounded())
+                guard let total = Int(exactly: seconds.rounded()) else { continue }
                 let mins = total / 60
                 let secs = total % 60
-                summary = mins > 0 ? String(format: "%d:%02d", mins, secs) : "\(secs)s"
+                summary = mins > 0 ? String(format: "%lld:%02lld", mins, secs) : "\(secs)s"
             }
             rows.append(ConfirmedHistorySet(id: log.id, setNumber: log.setNumber, summaryText: summary))
         }
@@ -213,7 +213,7 @@ enum WorkoutStatistics {
         excludingLogID: UUID? = nil,
         in context: ModelContext
     ) -> LatestStrengthSet? {
-        newestResults(forExerciseName: rawName, limit: 1, in: context) {
+        try? newestResults(forExerciseName: rawName, limit: 1, in: context) {
             latestStrengthSet(forExerciseName: rawName, excludingLogID: excludingLogID, in: [$0])
         }.first
     }
@@ -223,9 +223,9 @@ enum WorkoutStatistics {
         forExerciseName rawName: String,
         limit: Int = 3,
         in context: ModelContext
-    ) -> [(date: Date, sets: [ConfirmedHistorySet])] {
+    ) throws -> [(date: Date, sets: [ConfirmedHistorySet])] {
         let target = normalizeExerciseName(rawName)
-        return newestResults(forExerciseName: rawName, limit: limit, in: context) { session in
+        return try newestResults(forExerciseName: rawName, limit: limit, in: context) { session in
             let sets = confirmedHistorySets(in: session, normalizedExerciseName: target)
             return sets.isEmpty ? nil : (session.date, sets)
         }
@@ -238,7 +238,7 @@ enum WorkoutStatistics {
         limit: Int,
         in context: ModelContext,
         _ result: (WorkoutSession) -> Result?
-    ) -> [Result] {
+    ) throws -> [Result] {
         let target = normalizeExerciseName(rawName)
         guard !target.isEmpty else { return [] }
         func collect(_ sessions: [WorkoutSession]) -> [Result] {
@@ -277,7 +277,7 @@ enum WorkoutStatistics {
                 // Fall through to the full walk.
             }
         }
-        return collect((try? context.fetch(newestFirst)) ?? [])
+        return collect(try context.fetch(newestFirst))
     }
 
     /// Dates of the newest `limit` workouts that hold the exercise and pass `matches`, or nil when
@@ -502,7 +502,7 @@ enum WorkoutStatistics {
     }
 
     static func volume(for session: WorkoutSession, unit: String, category: String? = nil,
-                       logIDs: Set<UUID>? = nil, onContribution: ((UUID, Double) -> Void)? = nil) -> Double {
+                       logIDs: Set<UUID>? = nil, onContribution: ((ExerciseLog, Double) -> Void)? = nil) -> Double {
         guard isWeightUnit(unit), let rules = SessionRules(session) else { return 0 }
         let filter = category?.trimmingCharacters(in: .whitespacesAndNewlines)
         var total = 0.0
@@ -519,7 +519,7 @@ enum WorkoutStatistics {
             let repetitions = Double(reps) * (log.isIsolated ? 2 : 1)
             let contribution = repetitions * converted
             guard contribution.isFinite && contribution >= 0 else { continue }
-            onContribution?(log.id, contribution)
+            onContribution?(log, contribution)
             if (total + contribution).isFinite { total += contribution }
         }
         return total
@@ -527,12 +527,13 @@ enum WorkoutStatistics {
 
     /// Sessions come from a newest-first query. Keep active days with zero load
     /// (including cardio and category mismatches), but omit unstarted plans.
-    static func dailyVolume(newestFirst sessions: [WorkoutSession], since start: Date,
+    static func dailyVolume(newestFirst sessions: [WorkoutSession], since start: Date, through end: Date = Date(),
                             unit: String, category: String? = nil, calendar: Calendar = .current) -> [Date: Double] {
         var totals: [Date: Double] = [:]
         for session in sessions {
             let date = session.date
             guard date >= start else { break }
+            guard date <= end else { continue }
             let load = volume(for: session, unit: unit, category: category)
             guard load > 0 || hasActivity(session) else { continue }
             let day = calendar.startOfDay(for: date)
@@ -554,20 +555,15 @@ enum WorkoutStatistics {
         -> (setCount: Int, totalVolume: Double, exercises: [ExerciseSummary]) {
         let logs = session.exerciseLogs ?? []
         var counts: [String: Int] = [:]
-        var groupsByID: [UUID: Set<String>] = [:]
         for log in logs {
-            let name = displayName(for: log)
-            counts[name, default: 0] += 1
-            // Preserve the same ID-based subsets even for restored logs sharing a UUID.
-            groupsByID[log.id, default: []].insert(name)
+            counts[displayName(for: log), default: 0] += 1
         }
 
         var totals: [String: Double] = [:]
-        let total = volume(for: session, unit: unit) { id, amount in
-            for name in groupsByID[id] ?? [] {
-                let next = (totals[name] ?? 0) + amount
-                if next.isFinite { totals[name] = next }
-            }
+        let total = volume(for: session, unit: unit) { log, amount in
+            let name = displayName(for: log)
+            let next = (totals[name] ?? 0) + amount
+            if next.isFinite { totals[name] = next }
         }
         var exercises: [ExerciseSummary] = counts.map { name, sets in
             ExerciseSummary(name: name, sets: sets, volume: totals[name] ?? 0)
@@ -661,7 +657,7 @@ enum ExerciseLogRemoval {
             guard save(context) else { return false }
         }
         if let session = log.workoutSession, var logs = session.exerciseLogs {
-            logs.removeAll { $0.id == log.id }
+            logs.removeAll { $0 === log }
             session.exerciseLogs = logs
         }
         log.workoutSession = nil

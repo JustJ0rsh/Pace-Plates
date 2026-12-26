@@ -5,8 +5,6 @@ import SwiftUI
 ///
 /// Priority is intentionally deterministic: recoverable cardio, the active
 /// plan's current/next session, a repeatable workout, then weight check-in.
-/// Plan persistence is adapted into `HomePlanSessionCandidate` so the Coach
-/// model can replace/augment the legacy Running Assistant source in one place.
 struct HomeTodayCard: View {
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<RunningPlan> { $0.isActive && !$0.isArchived },
@@ -45,8 +43,6 @@ struct HomeTodayCard: View {
         }
     }
 
-    /// Extend this enum when the generalized Coach source is ready. The card
-    /// content and priority rules do not need to know which model supplied it.
     private enum HomePlanSessionSource {
         case coach(plan: TrainingPlan, session: PlannedSession)
         case runningAssistant(plan: RunningPlan, session: RunningPlanSession)
@@ -63,8 +59,7 @@ struct HomeTodayCard: View {
         let source: HomePlanMoveSource
     }
 
-    private struct HomePlanSessionCandidate: Identifiable {
-        let id: UUID
+    private struct HomePlanSessionCandidate {
         let planName: String
         let sessionName: String
         let scheduleText: String
@@ -128,16 +123,16 @@ struct HomeTodayCard: View {
                                 repeatable: WorkoutSession?) -> some View {
         if recovering {
             hero(
-                icon: activeActivityIcon,
+                icon: activeActivity.icon,
                 eyebrow: activeActivityStatus,
-                title: "Resume \(activeActivityName)",
+                title: "Resume \(activeActivity.name)",
                 detail: activeActivitySummary
             )
 
             Button {
                 onStartCardio(runTracker.activityType, nil)
             } label: {
-                Label("Resume \(activeActivityName)", systemImage: "play.fill")
+                Label("Resume \(activeActivity.name)", systemImage: "play.fill")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
             }
@@ -247,13 +242,13 @@ struct HomeTodayCard: View {
         Menu {
             if candidate.timing.allowsDisposition {
                 Button {
-                    completePlanSession(candidate)
+                    updatePlanSession(candidate, status: "completed")
                 } label: {
                     Label("Mark Complete", systemImage: "checkmark.circle")
                 }
 
                 Button {
-                    skipPlanSession(candidate)
+                    updatePlanSession(candidate, status: "skipped")
                 } label: {
                     Label("Skip Session", systemImage: "forward.end")
                 }
@@ -285,8 +280,6 @@ struct HomeTodayCard: View {
 
     // MARK: - Plan adapter
 
-    /// Legacy Running Assistant fallback. Replace or precede this factory with
-    /// a generalized `PlannedSession` query when the Coach model is integrated.
     private var homePlanSessionCandidate: HomePlanSessionCandidate? {
         if let plan = trainingPlans.first,
            let candidate = coachCandidate(for: plan) {
@@ -340,7 +333,7 @@ struct HomeTodayCard: View {
         let moveOptions = (plan.sessions ?? [])
             .filter { restSession in
                 guard restSession.sessionType == "rest",
-                      restSession.status == "pending",
+                      RunAssistantService.canMove(restSession),
                       restSession.weekIndex == session.weekIndex,
                       let restDate = restSession.scheduledDate,
                       let sessionDate = session.scheduledDate
@@ -359,7 +352,6 @@ struct HomeTodayCard: View {
             .sorted { $0.date < $1.date }
 
         return HomePlanSessionCandidate(
-            id: session.id,
             planName: plan.name,
             sessionName: planSessionName(session),
             scheduleText: planScheduleText(for: session.scheduledDate, timing: timing),
@@ -407,7 +399,6 @@ struct HomeTodayCard: View {
         }
 
         return HomePlanSessionCandidate(
-            id: session.id,
             planName: plan.title,
             sessionName: session.title,
             scheduleText: planScheduleText(for: session.scheduledDate, timing: timing),
@@ -438,20 +429,27 @@ struct HomeTodayCard: View {
         }
     }
 
-    private func coachSessionSummary(_ session: PlannedSession) -> String {
+    private func targetSummary(meters: Double?, seconds: Double?, pace: Double?) -> [String] {
         var parts: [String] = []
-        if let meters = session.targetDistanceMeters, meters > 0 {
+        if let meters, meters > 0 {
             let divisor = distanceUnit == "km" ? 1_000.0 : 1_609.344
             parts.append("\((meters / divisor).formatted(.number.precision(.fractionLength(1)))) \(distanceUnit)")
         }
-        if let seconds = session.targetDurationSeconds, seconds >= 60 {
-            parts.append("\(Int((seconds / 60).rounded())) min")
+        if let seconds, seconds >= 60, let minutes = Int(exactly: (seconds / 60).rounded()) {
+            parts.append("\(minutes) min")
         }
-        if let pace = session.targetPaceMinPerMile, pace > 0 {
+        if let pace, pace > 0 {
             let converted = distanceUnit == "km" ? pace / 1.609_344 : pace
-            let totalSeconds = Int((converted * 60).rounded())
-            parts.append(String(format: "%d:%02d/%@", totalSeconds / 60, totalSeconds % 60, distanceUnit))
+            if let totalSeconds = Int32(exactly: (converted * 60).rounded()) {
+                parts.append(String(format: "%d:%02d/%@", totalSeconds / 60, totalSeconds % 60, distanceUnit))
+            }
         }
+        return parts
+    }
+
+    private func coachSessionSummary(_ session: PlannedSession) -> String {
+        var parts = targetSummary(meters: session.targetDistanceMeters, seconds: session.targetDurationSeconds,
+                                  pace: session.targetPaceMinPerMile)
         if let intensity = session.intensityLevel, !intensity.isEmpty {
             parts.append(intensity.capitalized)
         }
@@ -485,24 +483,8 @@ struct HomeTodayCard: View {
     }
 
     private func planSessionSummary(_ session: RunningPlanSession) -> String {
-        var parts: [String] = []
-
-        if let meters = session.targetDistanceMeters, meters > 0 {
-            let divisor = distanceUnit == "km" ? 1_000.0 : 1_609.344
-            let distance = (meters / divisor).formatted(.number.precision(.fractionLength(1)))
-            parts.append("\(distance) \(distanceUnit)")
-        }
-
-        if let seconds = session.targetDurationSeconds, seconds >= 60 {
-            parts.append("\(Int((seconds / 60).rounded())) min")
-        }
-
-        if let pace = session.targetPaceMinPerMile, pace > 0 {
-            let convertedPace = distanceUnit == "km" ? pace / 1.609_344 : pace
-            let totalSeconds = max(0, Int((convertedPace * 60).rounded()))
-            parts.append(String(format: "%d:%02d/%@", totalSeconds / 60, totalSeconds % 60, distanceUnit))
-        }
-
+        var parts = targetSummary(meters: session.targetDistanceMeters, seconds: session.targetDurationSeconds,
+                                  pace: session.targetPaceMinPerMile)
         if parts.isEmpty,
            let notes = session.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !notes.isEmpty {
@@ -517,10 +499,12 @@ struct HomeTodayCard: View {
 
     // MARK: - Actions
 
-    private func firstMatch<Model: PersistentModel>(_ predicate: Predicate<Model>) throws -> Model? {
+    private func uniqueMatch<Model: PersistentModel>(_ predicate: Predicate<Model>) throws -> Model? {
         var descriptor = FetchDescriptor<Model>(predicate: predicate)
-        descriptor.fetchLimit = 1
-        return try modelContext.fetch(descriptor).first
+        descriptor.fetchLimit = 2
+        let matches = try modelContext.fetch(descriptor)
+        guard matches.count < 2 else { throw CoachRepositoryError.invalidValue("ambiguous planned session source") }
+        return matches.first
     }
 
     private func startPlanSession(_ candidate: HomePlanSessionCandidate) {
@@ -538,7 +522,7 @@ struct HomeTodayCard: View {
             case "run":
                 let target: ScheduledRunTarget
                 if let sourceID = session.runningPlanSessionID,
-                   let source = try firstMatch(#Predicate<RunningPlanSession> { $0.id == sourceID }) {
+                   let source = try uniqueMatch(#Predicate<RunningPlanSession> { $0.id == sourceID }) {
                     target = ScheduledRunTarget(session: source)
                 } else {
                     target = ScheduledRunTarget(
@@ -553,14 +537,14 @@ struct HomeTodayCard: View {
                 }
                 onStartCardio("running", target)
             case "recovery":
-                TrainingPlanService.shared.mark(session, status: "completed", context: modelContext)
+                updatePlanSession(candidate, status: "completed")
             default:
                 guard let templateID = session.workoutTemplateID,
-                      let template = try firstMatch(#Predicate<WorkoutTemplate> { $0.id == templateID }) else {
+                      let template = try uniqueMatch(#Predicate<WorkoutTemplate> { $0.id == templateID }) else {
                     onSaveError("This planned workout is missing its template. Rebuild it from Coach.")
                     return
                 }
-                let workout = WorkoutTemplateService.shared.createWorkoutFromTemplate(
+                let workout = try WorkoutTemplateService.shared.createWorkoutFromTemplate(
                     template: template,
                     context: modelContext
                 )
@@ -571,51 +555,35 @@ struct HomeTodayCard: View {
         }
     }
 
-    private func completePlanSession(_ candidate: HomePlanSessionCandidate) {
+    private func updatePlanSession(_ candidate: HomePlanSessionCandidate, status: String) {
+        let saved: Bool
         switch candidate.source {
         case let .coach(_, session):
-            TrainingPlanService.shared.mark(session, status: "completed", context: modelContext)
+            saved = TrainingPlanService.shared.mark(session, status: status, context: modelContext)
         case let .runningAssistant(_, session):
-            RunAssistantService.shared.markSession(
-                session.id,
-                status: "completed",
-                completionSource: "manual",
-                completedRunSessionID: nil,
+            saved = RunAssistantService.shared.markSession(
+                session.id, status: status, completionSource: "manual",
                 context: modelContext
             )
         }
-        Haptics.notify(.success)
-    }
-
-    private func skipPlanSession(_ candidate: HomePlanSessionCandidate) {
-        switch candidate.source {
-        case let .coach(_, session):
-            TrainingPlanService.shared.mark(session, status: "skipped", context: modelContext)
-        case let .runningAssistant(_, session):
-            RunAssistantService.shared.markSession(
-                session.id,
-                status: "skipped",
-                completionSource: "manual",
-                completedRunSessionID: nil,
-                context: modelContext
-            )
-        }
-        Haptics.notify(.warning)
+        guard saved else { return onSaveError("Couldn’t update the planned session. Please try again.") }
+        Haptics.notify(status == "completed" ? .success : .warning)
     }
 
     private func movePlanSession(
         _ candidate: HomePlanSessionCandidate,
         to option: HomePlanMoveOption
     ) {
+        let saved: Bool
         switch (candidate.source, option.source) {
         case let (.coach(_, session), .coach(date)):
-            TrainingPlanService.shared.move(session, to: date, context: modelContext)
+            saved = TrainingPlanService.shared.move(session, to: date, context: modelContext)
         case let (.runningAssistant(plan, session), .runningAssistant(restSession)):
             guard let sessionDate = session.scheduledDate,
                   let restDate = restSession.scheduledDate
             else { return }
 
-            RunAssistantService.shared.moveRestDay(
+            saved = RunAssistantService.shared.moveRestDay(
                 planID: plan.id,
                 weekIndex: session.weekIndex,
                 fromWeekday: RunAssistantWeekday.weekday(of: restDate),
@@ -625,6 +593,7 @@ struct HomeTodayCard: View {
         default:
             return
         }
+        guard saved else { return onSaveError("Couldn’t move the planned session. Please try again.") }
         Haptics.playImpact(.light)
     }
 
@@ -699,28 +668,8 @@ struct HomeTodayCard: View {
 
     // MARK: - Formatting
 
-    private var activeActivityName: String {
-        switch runTracker.activityType {
-        case "walking": return "Walk"
-        case "hiking": return "Hike"
-        case "cycling": return "Ride"
-        case "rowing": return "Row"
-        case "elliptical": return "Elliptical"
-        case "stairStepper", "stairClimbing": return "Stair Climb"
-        default: return "Run"
-        }
-    }
-
-    private var activeActivityIcon: String {
-        switch runTracker.activityType {
-        case "walking": return "figure.walk"
-        case "hiking": return "figure.hiking"
-        case "cycling": return "bicycle"
-        case "rowing": return "figure.rower"
-        case "elliptical": return "figure.core.training"
-        case "stairStepper", "stairClimbing": return "figure.stairs"
-        default: return "figure.run"
-        }
+    private var activeActivity: (name: String, icon: String) {
+        HomeActivity.presentation(for: runTracker.activityType)
     }
 
     private var activeActivityStatus: String {
@@ -733,28 +682,17 @@ struct HomeTodayCard: View {
 
     private var activeActivitySummary: String {
         let distance = activeActivityDistance.formatted(.number.precision(.fractionLength(2)))
-        return "\(activeActivityStatus) • \(formatActivityDuration(runTracker.duration)) • \(distance) \(distanceUnit)"
+        return "\(activeActivityStatus) • \(HomeActivity.clock(runTracker.duration)) • \(distance) \(distanceUnit)"
     }
 
     private var activeActivityAccessibilityLabel: String {
         let distance = activeActivityDistance.formatted(.number.precision(.fractionLength(2)))
         let distanceName = distanceUnit == "km" ? "kilometers" : "miles"
-        return "Resume \(activeActivityName), \(activeActivityStatus.lowercased()), \(accessibleActivityDuration(runTracker.duration)), \(distance) \(distanceName)"
-    }
-
-    private func formatActivityDuration(_ duration: TimeInterval) -> String {
-        let totalSeconds = max(0, Int(duration))
-        let hours = totalSeconds / 3_600
-        let minutes = totalSeconds / 60 % 60
-        let seconds = totalSeconds % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
+        return "Resume \(activeActivity.name), \(activeActivityStatus.lowercased()), \(accessibleActivityDuration(runTracker.duration)), \(distance) \(distanceName)"
     }
 
     private func accessibleActivityDuration(_ duration: TimeInterval) -> String {
-        let totalSeconds = max(0, Int(duration))
+        guard let totalSeconds = Int32(exactly: duration.rounded(.towardZero)), totalSeconds >= 0 else { return "—" }
         let hours = totalSeconds / 3_600
         let minutes = totalSeconds / 60 % 60
         let seconds = totalSeconds % 60

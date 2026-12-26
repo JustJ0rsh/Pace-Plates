@@ -214,14 +214,6 @@ enum CloudHistoryCloudRecordEncoder {
         }
     }
 
-    static func encode(_ object: NSManagedObject, recordID: CKRecord.ID,
-                       recordIDs: [NSManagedObjectID: CKRecord.ID], ownedAssetDirectory: URL) throws -> CKRecord {
-        try validateMappings(recordIDs)
-        try prepareAssetDirectory(ownedAssetDirectory)
-        return try encodePrepared(object, recordID: recordID, recordIDs: recordIDs,
-                                  ownedAssetDirectory: ownedAssetDirectory)
-    }
-
     private static func encodePrepared(_ object: NSManagedObject, recordID: CKRecord.ID,
                                        recordIDs: [NSManagedObjectID: CKRecord.ID], ownedAssetDirectory: URL) throws -> CKRecord {
         guard !object.objectID.isTemporaryID, !object.isDeleted,

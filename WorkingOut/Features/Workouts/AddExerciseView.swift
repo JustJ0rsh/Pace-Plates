@@ -11,18 +11,11 @@ struct AddExerciseView: View {
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
 
     let workoutSession: WorkoutSession
-    let onAdd: ((ExerciseLog) -> Void)?
-
-    init(workoutSession: WorkoutSession, onAdd: ((ExerciseLog) -> Void)? = nil) {
-        self.workoutSession = workoutSession
-        self.onAdd = onAdd
-    }
+    let onAdd: (ExerciseLog) -> Void
 
     var body: some View {
         ExerciseCatalogSheet(
-            mode: .single,
             context: .workout,
-            allowsMultiSelectToggle: true,
             estimateRefreshKey: workoutSession.exerciseLogs?.count ?? 0
         ) { selections, mode in
             addToWorkout(selections, mode: mode)
@@ -35,8 +28,6 @@ struct AddExerciseView: View {
         _ selections: [ExerciseCatalogSelection],
         mode: ExerciseCatalogSheet.Mode
     ) -> ExerciseCatalogCommitOutcome {
-        guard !selections.isEmpty else { return .committed }
-
         // Re-resolve each pure-value selection in this context (includes the sheet's pending inserts).
         let definitions = (try? modelContext.fetch(FetchDescriptor<ExerciseDefinition>())) ?? []
         var resolved: [ExerciseDefinition] = []
@@ -110,7 +101,7 @@ struct AddExerciseView: View {
 
         // Only a single quick-add opens the set editor; a multi-select batch is added directly.
         if mode == .single, created.count == 1, let log = created.first {
-            onAdd?(log)
+            onAdd(log)
         }
         return .committed
     }

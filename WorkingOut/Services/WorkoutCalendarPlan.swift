@@ -6,6 +6,21 @@ enum WorkoutCalendarPlan {
         calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))
     }
 
+    static func eventTitle(_ title: String, on date: Date, calendar: Calendar = .current) -> String {
+        let weekday = calendar.component(.weekday, from: date) - 1
+        var english = Calendar(identifier: .gregorian)
+        english.locale = Locale(identifier: "en_US_POSIX")
+        for symbols in [calendar.weekdaySymbols, calendar.shortWeekdaySymbols, english.weekdaySymbols, english.shortWeekdaySymbols] {
+            for symbol in symbols {
+                guard let range = title.range(of: symbol, options: [.anchored, .caseInsensitive]) else { continue }
+                let suffix = title[range.upperBound...]
+                guard suffix.isEmpty || suffix.first.map({ ":–—- ".contains($0) }) == true else { continue }
+                return symbols[weekday] + suffix
+            }
+        }
+        return title
+    }
+
     /// Parse workout days from markdown plan
     static func parseWorkoutDays(from text: String) -> [(title: String, details: String)] {
         var workoutDays: [(String, String)] = []
@@ -13,49 +28,34 @@ enum WorkoutCalendarPlan {
         let lines = text.components(separatedBy: .newlines)
         var currentDay: String?
         var currentDetails: [String] = []
-        var inWorkoutSection = false
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-            // Skip empty lines
             if trimmed.isEmpty { continue }
 
             let lowerLine = trimmed.lowercased()
 
             // Check if this is a day header (e.g., "### Day 1:", "- Day 1:", "Day 1:")
-            if let dayMatch = extractDayTitle(from: trimmed) {
-                // Save previous day if exists
+            if let dayMatch = dayTitle(from: trimmed, forCalendar: true) {
                 if let day = currentDay, !currentDetails.isEmpty {
                     let cleanedDetails = normalizeDetails(currentDetails)
                     workoutDays.append((day, cleanedDetails))
                 }
 
-                // Start new day
                 currentDay = dayMatch
                 currentDetails = []
-                inWorkoutSection = true
             } else if lowerLine.contains("training plan") || lowerLine.contains("workout:") ||
                         lowerLine.contains("week 1") || lowerLine.contains("this week") {
-                inWorkoutSection = true
-            } else if currentDay != nil && inWorkoutSection {
-                // Skip headers and section markers
-                if trimmed.hasPrefix("#") || lowerLine.contains("workout:") {
-                    continue
-                }
-
-                // Add details to current day
-                // Remove markdown formatting but keep the structure
-                let cleaned = trimmed
-                    .replacingOccurrences(of: "**", with: "")
-
+                continue
+            } else if currentDay != nil && !trimmed.hasPrefix("#") {
+                let cleaned = trimmed.replacingOccurrences(of: "**", with: "")
                 if !cleaned.isEmpty {
                     currentDetails.append(cleaned)
                 }
             }
         }
 
-        // Don't forget the last day
         if let day = currentDay, !currentDetails.isEmpty {
             let cleanedDetails = normalizeDetails(currentDetails)
             workoutDays.append((day, cleanedDetails))
@@ -64,63 +64,43 @@ enum WorkoutCalendarPlan {
         return workoutDays
     }
 
-    /// Extract day title from a line - flexible patterns for various AI output formats
-    private static func extractDayTitle(from line: String) -> String? {
-        // More flexible patterns for various AI output formats
-        let dayPatterns = [
-            // "### Day 1: Title" or "## Day 1" (1-6 hash marks)
-            "^#{1,6}\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // "- Day 1: Title" or "• Day 1" (bullet lists)
-            "^[-•*]\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // "1. Day 1: Title" (numbered lists)
-            "^\\d+\\.\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // "**Day 1: Title**" (bold without prefix)
-            "^\\*{2}\\s*Day\\s+(\\d+)\\s*[:\\-–]?\\s*(.*)\\*{0,2}$",
-            // "Day 1: Title" (no prefix at all)
-            "^Day\\s+(\\d+)\\s*[:\\-–]?\\s*(.*)$",
-            // "### Week 1, Day 1: Title" or "Week 1 - Day 1"
-            "^#{0,6}\\s*\\*{0,2}\\s*Week\\s*\\d+[,:\\-–\\s]+Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$"
-        ]
+    private static let dayPatterns = [
+        // "### Day 1: Title" or "## Day 1" (1-6 hash marks)
+        "^#{1,6}\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
+        // "- Day 1: Title" or "• Day 1" (bullet lists)
+        "^[-•*]\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
+        // "1. Day 1: Title" (numbered lists)
+        "^\\d+\\.\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
+        // "**Day 1: Title**" (bold without prefix)
+        "^\\*{2}\\s*Day\\s+(\\d+)\\s*[:\\-–]?\\s*(.*)\\*{0,2}$",
+        // "Day 1: Title" (no prefix at all)
+        "^Day\\s+(\\d+)\\s*[:\\-–]?\\s*(.*)$",
+        // "### Week 1, Day 1: Title" or "Week 1 - Day 1"
+        "^#{0,6}\\s*\\*{0,2}\\s*Week\\s*\\d+[,:\\-–\\s]+Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
+        // Weekday patterns: "### Monday: Title"
+        "^#{1,6}\\s*\\*{0,2}\\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s*\\*{0,2}\\s*[:\\-–](.*)$",
+        // Weekday bullet: "- Monday: Title"
+        "^[-•*]\\s*\\*{0,2}\\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s*\\*{0,2}\\s*[:\\-–](.*)$",
+        // Weekday no prefix: "Monday: Title" or "**Monday: Title**"
+        "^\\*{0,2}\\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s*\\*{0,2}\\s*[:\\-–](.*)$"
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: .caseInsensitive) }
 
+    static func dayTitle(from line: String, forCalendar: Bool) -> String? {
+        let range = NSRange(line.startIndex..., in: line)
         for pattern in dayPatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                let range = NSRange(line.startIndex..., in: line)
-                if let match = regex.firstMatch(in: line, range: range), match.numberOfRanges >= 2 {
-                    if let dayNumRange = Range(match.range(at: 1), in: line) {
-                        let dayNum = String(line[dayNumRange]).trimmingCharacters(in: .whitespaces)
-                        let titleRange = match.numberOfRanges >= 3 ? Range(match.range(at: 2), in: line) : nil
-                        let title = titleRange.map { String(line[$0]).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "") } ?? ""
-                        return "Day \(dayNum)\(title.isEmpty ? "" : ": \(title)")"
-                    }
-                }
+            guard let match = pattern.firstMatch(in: line, range: range),
+                  let dayRange = Range(match.range(at: 1), in: line),
+                  let titleRange = Range(match.range(at: 2), in: line) else { continue }
+            let day = String(line[dayRange])
+            let title = line[titleRange].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "")
+            let label: String
+            if forCalendar {
+                label = day.first?.isNumber == true ? "Day \(day)" : day.capitalized
+            } else {
+                label = day
             }
+            return title.isEmpty ? label : "\(label): \(title)"
         }
-
-        // Weekday patterns
-        let dayNames = "(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
-        let weekdayPatterns = [
-            // "### Monday: Title"
-            "^#{1,6}\\s*\\*{0,2}\\s*\(dayNames)\\s*\\*{0,2}\\s*[:\\-–](.*)$",
-            // "- Monday: Title" (bullet lists)
-            "^[-•*]\\s*\\*{0,2}\\s*\(dayNames)\\s*\\*{0,2}\\s*[:\\-–](.*)$",
-            // "Monday: Title" or "**Monday: Title**" (no prefix)
-            "^\\*{0,2}\\s*\(dayNames)\\s*\\*{0,2}\\s*[:\\-–](.*)$"
-        ]
-
-        for pattern in weekdayPatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                let range = NSRange(line.startIndex..., in: line)
-                if let match = regex.firstMatch(in: line, range: range), match.numberOfRanges >= 2 {
-                    if let dayNameRange = Range(match.range(at: 1), in: line) {
-                        let dayName = String(line[dayNameRange]).trimmingCharacters(in: .whitespaces)
-                        let titleRange = match.numberOfRanges >= 3 ? Range(match.range(at: 2), in: line) : nil
-                        let title = titleRange.map { String(line[$0]).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "") } ?? ""
-                        return "\(dayName.capitalized)\(title.isEmpty ? "" : ": \(title)")"
-                    }
-                }
-            }
-        }
-
         return nil
     }
 
@@ -152,7 +132,6 @@ enum WorkoutCalendarPlan {
             // Keep all training-related lines, clean up bullet markers consistently
             let kept = tokens.compactMap { (orig, low) -> String? in
                 if low == "rest day" || low == "active recovery" { return nil }
-                // Ensure consistent bullet formatting for calendar
                 var line = orig
                 if !line.hasPrefix("• ") && !line.hasPrefix("- ") {
                     line = "• " + line
@@ -161,10 +140,9 @@ enum WorkoutCalendarPlan {
             }
             return kept.joined(separator: "\n")
         } else {
-            // Rest day
             if tokens.contains(where: { $0.1.contains("active recovery") }) { return "Active Recovery" }
             if tokens.contains(where: { $0.1.contains("rest") }) { return "Rest Day" }
-            return details.isEmpty ? "Rest Day" : details.joined(separator: "\n")
+            return details.joined(separator: "\n")
         }
     }
 }

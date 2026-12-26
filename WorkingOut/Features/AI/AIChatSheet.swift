@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import Combine
 
 struct AIChatSheet: View {
     struct Message: Identifiable, Equatable {
@@ -33,19 +32,13 @@ struct AIChatSheet: View {
 
     @State private var streamingOpacity: Double = 0.5
     @State private var lastStreamedAssistantID: UUID? = nil
+    @State private var conversationSummary: String?
     @State private var streamTask: Task<Void, Never>? = nil
     @State private var activeStreamToken: UUID? = nil
     @State private var waitingForFirstChunk: Bool = false
     @State private var showClearConfirmation: Bool = false
     @State private var displayedText: String = ""
-    @State private var fullBufferedText: String = ""
-    // Web search removed to reduce tokens and latency
-    // Web search removed
-    @State private var scrollOffset: CGFloat = 0
-    @State private var contentHeight: CGFloat = 0
-    @State private var scrollViewHeight: CGFloat = 0
-    @State private var autoFollow: Bool = true
-    @State private var userIsDragging: Bool = false
+    @State private var scroll = AIStreamScroll()
     @FocusState private var draftQuestionFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -170,24 +163,9 @@ struct AIChatSheet: View {
                         if isStreaming && messages.last?.id != lastStreamedAssistantID {
                             typingRow().id("progress")
                         }
-                        
-                        // Web search results disabled
                     }
                     .padding()
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: ScrollOffsetPreferenceKey.self,
-                                value: geo.frame(in: .named("scroll")).minY
-                            )
-                            .onAppear {
-                                contentHeight = geo.size.height
-                            }
-                            .onChange(of: geo.size.height) { _, newHeight in
-                                contentHeight = newHeight
-                            }
-                        }
-                    )
+                    .streamContent($scroll)
                     .overlay {
                         // Top fade overlay to improve legibility against navigation chrome.
                         VStack(spacing: 0) {
@@ -212,22 +190,7 @@ struct AIChatSheet: View {
                         .animation(.easeInOut(duration: 0.2), value: shouldShowTopFade)
                     }
                 }
-                .coordinateSpace(name: "scroll")
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.onAppear {
-                            scrollViewHeight = geo.size.height
-                        }
-                        .onChange(of: geo.size.height) { _, newHeight in
-                            scrollViewHeight = newHeight
-                        }
-                    }
-                )
-                .onPreferenceChange(ScrollOffsetPreferenceKey.self) { value in
-                    scrollOffset = value
-                    // While streaming, follow only when pinned and not actively dragging
-                    if isStreaming { autoFollow = isPinnedToBottom && !userIsDragging }
-                }
+                .streamViewport($scroll, isStreaming: $isStreaming)
                 .contentShape(Rectangle())
                 .onTapGesture { dismissKeyboard() }
                 .scrollDismissesKeyboard(.interactively)
@@ -236,14 +199,14 @@ struct AIChatSheet: View {
                         .onChanged { _ in
                             dismissKeyboard()
                             if isStreaming {
-                                userIsDragging = true
-                                autoFollow = false
+                                scroll.userIsDragging = true
+                                scroll.autoFollow = false
                             }
                         }
                         .onEnded { _ in
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                                userIsDragging = false
-                                if isStreaming { autoFollow = isPinnedToBottom }
+                                scroll.userIsDragging = false
+                                if isStreaming { scroll.autoFollow = scroll.isPinnedToBottom }
                             }
                         }
                 )
@@ -255,7 +218,7 @@ struct AIChatSheet: View {
                 }
                 .onChange(of: displayedText) { _, _ in
                     // While streaming, follow new content until user scrolls up
-                    if isStreaming && autoFollow {
+                    if isStreaming && scroll.autoFollow {
                         withAnimation(motion(.linear(duration: 0.12))) {
                             if let streamingID = lastStreamedAssistantID {
                                 proxy.scrollTo(streamingID, anchor: .bottom)
@@ -268,13 +231,12 @@ struct AIChatSheet: View {
                 .onChange(of: isStreaming) { wasStreaming, nowStreaming in
                     // When streaming ends, do one final scroll without animation to settle
                     if wasStreaming && !nowStreaming {
-                        autoFollow = false
+                        scroll.autoFollow = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                             proxy.scrollTo(messages.last?.id, anchor: .bottom)
                         }
                     }
                 }
-                // Web search disabled – no source auto-scroll
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -284,22 +246,19 @@ struct AIChatSheet: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 HStack(spacing: 14) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Close")
 
-                    Button(role: .destructive) { clearHistory() } label: { Image(systemName: "trash") }
+                    Button(role: .destructive) { showClearConfirmation = true } label: { Image(systemName: "trash") }
                         .accessibilityLabel("Clear")
                         .disabled(messages.isEmpty)
                 }
             }
-            
-            // Center placeholder removed (web search disabled)
-            
-            // Right side - Save button
+
             ToolbarItem(placement: .topBarTrailing) {
                 Button { save() } label: { Image(systemName: "tray.and.arrow.down") }
                     .accessibilityLabel("Save")
@@ -323,7 +282,7 @@ struct AIChatSheet: View {
             Text("This will clear the current conversation and start fresh. The AI will lose all context from this session.")
         }
         .task {
-            await prewarm()
+            await WorkoutPlanGenerator.shared.prewarmIfPossible()
         }
         .onDisappear {
             // Cancel any ongoing streaming when the view disappears
@@ -334,16 +293,6 @@ struct AIChatSheet: View {
             waitingForFirstChunk = false
         }
     }
-
-    private func prewarm() async {
-        await WorkoutPlanGenerator.shared.prewarmIfPossible()
-    }
-
-    // With @AppStorage, state syncs to UserDefaults automatically across views.
-    // No manual syncing needed to avoid feedback loops.
-    private func updateWebSearchState() { }
-
-    // Web search disabled; no toggle or detection needed
 
     private func send(template: QuickAskPrompt) {
         send(
@@ -385,7 +334,7 @@ struct AIChatSheet: View {
         activeStreamToken = requestToken
         isStreaming = true
         waitingForFirstChunk = true
-        autoFollow = true
+        scroll.autoFollow = true
 
         let req = WorkoutPlanRequest(
             goal: requestBase.goal,
@@ -404,15 +353,12 @@ struct AIChatSheet: View {
                 try Task.checkCancellation()
                 guard activeStreamToken == requestToken else { return }
 
-                var isFirstChunk = true
                 let generationHistory = messages.map {
                     ($0.role == .user ? "User" : "Assistant", $0.text)
                 }
 
-                // Start clear and gradually become visible
                 streamingOpacity = 0.2
                 displayedText = ""
-                fullBufferedText = ""
                 let placeholder = Message(role: .assistant, text: "Generating…")
                 assistantID = placeholder.id
                 withAnimation(motion(.snappy)) { messages.append(placeholder) }
@@ -421,46 +367,26 @@ struct AIChatSheet: View {
                     streamingOpacity = 1.0
                 }
 
-                // Web search disabled: no searching indicator
-
                 for try await chunk in WorkoutPlanGenerator.shared.generateAskStream(
                     request: req,
-                    history: generationHistory
+                    history: generationHistory,
+                    summary: conversationSummary
                 ) {
                     guard !Task.isCancelled else { return }
                     guard activeStreamToken == requestToken else { return }
 
-                    // Web search/tool indicators removed
-
-                    if isFirstChunk {
-                        waitingForFirstChunk = false
-                        fullBufferedText = chunk
-                        displayedText = fullBufferedText
-                        if let assistantID,
-                           let idx = messages.lastIndex(where: { $0.id == assistantID }) {
-                            messages[idx].text = displayedText
-                        }
-                        isFirstChunk = false
-                    } else {
-                        fullBufferedText += chunk
-                        displayedText = fullBufferedText
-                        if let assistantID,
-                           let idx = messages.lastIndex(where: { $0.id == assistantID }) {
-                            messages[idx].text = displayedText
-                        }
+                    waitingForFirstChunk = false
+                    displayedText += chunk
+                    if let idx = messages.lastIndex(where: { $0.id == placeholder.id }) {
+                        messages[idx].text = displayedText
                     }
                 }
 
                 try Task.checkCancellation()
                 guard activeStreamToken == requestToken else { return }
 
-                // Ensure final text is fully displayed
-                if let assistantID,
-                   let idx = messages.lastIndex(where: { $0.id == assistantID }) {
-                    displayedText = fullBufferedText
-                    messages[idx].text = fullBufferedText.isEmpty
-                        ? "No response generated. Please try again."
-                        : fullBufferedText
+                if displayedText.isEmpty, let idx = messages.lastIndex(where: { $0.id == placeholder.id }) {
+                    messages[idx].text = "No response generated. Please try again."
                 }
             } catch is CancellationError {
                 return
@@ -509,14 +435,12 @@ struct AIChatSheet: View {
                     }
 
                     // Store summary for next request
-                    WorkoutPlanGenerator.lastConversationSummary = summary
+                    conversationSummary = summary
                     Haptics.notify(.success)
 
                     // Reset the session while retaining the compact handoff
                     // prepared specifically for the retry.
-                    WorkoutPlanGenerator.shared.resetModelContext(
-                        preserveConversationSummary: true
-                    )
+                    WorkoutPlanGenerator.shared.resetModelContext()
                     
                     // Retry the question automatically
                     isStreaming = false
@@ -559,10 +483,9 @@ struct AIChatSheet: View {
             streamingOpacity = 1.0
             activeStreamToken = nil
             streamTask = nil
-            autoFollow = false
+            scroll.autoFollow = false
         }
     }
-
 
     private func save() {
         let full = messages.map { ($0.role == .user ? "You: " : "AI: ") + $0.text }.joined(separator: "\n\n")
@@ -582,10 +505,6 @@ struct AIChatSheet: View {
         }
     }
     
-    private func clearHistory() {
-        showClearConfirmation = true
-    }
-    
     private func performClear() {
         // Cancel any ongoing streaming
         activeStreamToken = nil
@@ -599,20 +518,17 @@ struct AIChatSheet: View {
             messages.removeAll()
         }
         displayedText = ""
-        fullBufferedText = ""
         streamingOpacity = 0.5
         lastStreamedAssistantID = nil
         
         // Clear conversation summary
-        WorkoutPlanGenerator.lastConversationSummary = nil
+        conversationSummary = nil
         
         // Reset model context
         Task { @MainActor in
             WorkoutPlanGenerator.shared.resetModelContext()
         }
     }
-
-    // Search results UI removed
 
     private var canSendDraftQuestion: Bool {
         !isStreaming && !draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -774,30 +690,11 @@ struct AIChatSheet: View {
                                     messages.last?.id == lastStreamedAssistantID
         let showGeneratingState = isCurrentlyStreaming && waitingForFirstChunk && text == "Generating…"
 
-        let hasVerifiedContent = text.contains("=== VERIFIED") || text.contains("VERIFIED INFORMATION")
-        let hasCitations = text.contains("[1]") || text.contains("[2]") || text.contains("source")
         let bubbleFill: Color = isAssistant
-            ? AppTheme.secondaryBackgroundColor.opacity(hasVerifiedContent || hasCitations ? 0.96 : 0.90)
+            ? AppTheme.secondaryBackgroundColor.opacity(0.90)
             : AppTheme.accentColor.opacity(0.22)
 
         VStack(alignment: .leading, spacing: 0) {
-            if hasVerifiedContent || hasCitations {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.green)
-                    Text("Verified")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.green)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.green.opacity(0.1))
-                .cornerRadius(8)
-                .padding(.top, 6)
-                .padding(.leading, 6)
-            }
-
             if showGeneratingState {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -820,9 +717,7 @@ struct AIChatSheet: View {
 
                 RoundedRectangle(cornerRadius: 18)
                     .strokeBorder(
-                        hasVerifiedContent || hasCitations
-                            ? Color.green.opacity(0.35)
-                            : AppTheme.textColor.opacity(0.12),
+                        AppTheme.textColor.opacity(0.12),
                         lineWidth: 1
                     )
             }
@@ -830,7 +725,6 @@ struct AIChatSheet: View {
         .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 4)
         .opacity(isCurrentlyStreaming ? streamingOpacity : 1.0)
     }
-
 
     @ViewBuilder
     private func typingRow() -> some View {
@@ -864,30 +758,54 @@ struct AIChatSheet: View {
         return isStreaming ? 1.0 : 0.8
     }
     
-    // Computed properties for fade visibility based on scroll position
     private var shouldShowTopFade: Bool {
-        // Only show if we have content and are scrolled away from the top
-        // scrollOffset is positive when at top, negative when scrolled down
-        guard !messages.isEmpty else { return false }
-        return scrollOffset < -10
-    }
-    
-    private var isPinnedToBottom: Bool {
-        if contentHeight <= scrollViewHeight + 1 { return true }
-        let scrolledDistance = abs(scrollOffset)
-        let maxScrollDistance = max(0, contentHeight - scrollViewHeight)
-        let distanceFromBottom = maxScrollDistance - scrolledDistance
-        return distanceFromBottom < 12
+        !messages.isEmpty && scroll.scrollOffset < -10
     }
 }
 
-// MARK: - Scroll Offset Preference Key
-struct ScrollOffsetPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+struct AIStreamScroll {
+    var scrollOffset: CGFloat = 0
+    var contentHeight: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+    var autoFollow = true
+    var userIsDragging = false
+
+    var isPinnedToBottom: Bool {
+        contentHeight <= viewportHeight + 1 || contentHeight - viewportHeight - abs(scrollOffset) < 12
     }
 }
 
-// MARK: - Clickable Source Card
-// Search source cards and shimmering dots removed
+private struct StreamOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+extension View {
+    func streamContent(_ scroll: Binding<AIStreamScroll>) -> some View {
+        background {
+            GeometryReader { geo in
+                Color.clear.preference(key: StreamOffsetKey.self, value: geo.frame(in: .named("scroll")).minY)
+                    .onChange(of: geo.size.height, initial: true) { _, height in
+                        scroll.wrappedValue.contentHeight = height
+                    }
+            }
+        }
+    }
+
+    func streamViewport(_ scroll: Binding<AIStreamScroll>, isStreaming: Binding<Bool>) -> some View {
+        coordinateSpace(name: "scroll")
+            .background {
+                GeometryReader { geo in
+                    Color.clear.onChange(of: geo.size.height, initial: true) { _, height in
+                        scroll.wrappedValue.viewportHeight = height
+                    }
+                }
+            }
+            .onPreferenceChange(StreamOffsetKey.self) { value in
+                scroll.wrappedValue.scrollOffset = value
+                if isStreaming.wrappedValue {
+                    scroll.wrappedValue.autoFollow = scroll.wrappedValue.isPinnedToBottom && !scroll.wrappedValue.userIsDragging
+                }
+            }
+    }
+}

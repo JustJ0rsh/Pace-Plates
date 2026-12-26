@@ -10,7 +10,7 @@ private enum CoachBodyEditor: Identifiable {
         switch self {
         case let .weight(row): "weight:" + (row?.id.uuidString ?? "new")
         case let .waist(row): "waist:" + (row?.id.uuidString ?? "new")
-        case let .photo(row): "photo:" + row.id.uuidString
+        case let .photo(row): "photo:" + String(describing: row.persistentModelID)
         }
     }
 }
@@ -24,7 +24,7 @@ struct CoachBodyProgressView: View {
     @State private var editor: CoachBodyEditor?
     @State private var baselineID: UUID?
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var comparisonIDs = Set<UUID>()
+    @State private var comparisonIDs = Set<PersistentIdentifier>()
     @State private var photoDate = Date()
     @State private var photoPose = ""
     @State private var importing = false
@@ -82,7 +82,7 @@ struct CoachBodyProgressView: View {
                 Task {
                     defer { readingHealth = false }
                     do {
-                        let count = try await repository.importHealthWeights(preferredUnit: "kg")
+                        let count = try await CoachWeightRepository.importHealth(context: repository.context, preferredUnit: "kg")
                         load(); status = "Health refresh added \(count) new observations and applied any source corrections or deletions. No readable samples means unavailable, not zero weight."
                     } catch { self.error = error.localizedDescription }
                 }
@@ -149,10 +149,10 @@ struct CoachBodyProgressView: View {
             Text("Select up to six photos. Copies are private to this app, resized to a 2,048-pixel longest edge, with location metadata removed. Initial selection may require a Photos download; imported copies work offline. Source limit: 25 MiB / 64 megapixels.")
                 .font(.caption).foregroundStyle(.secondary)
             if filteredPhotos.isEmpty { Text("No photos in this range. Measurements work without photos.").foregroundStyle(.secondary) }
-            let compare = photos.filter { comparisonIDs.contains($0.id) }.sorted { $0.observedAt < $1.observedAt }
+            let compare = photos.filter { comparisonIDs.contains($0.persistentModelID) }.sorted { $0.observedAt < $1.observedAt }
             if compare.count == 2 {
                 HStack(alignment: .top, spacing: 8) {
-                    ForEach(compare) { photo in
+                    ForEach(compare, id: \.persistentModelID) { photo in
                         VStack {
                             CoachPhotoImage(photo: photo, thumbnail: false).frame(maxWidth: .infinity).frame(height: 230)
                             Text(photo.civilDate).font(.caption)
@@ -161,17 +161,17 @@ struct CoachBodyProgressView: View {
                     }
                 }.accessibilityElement(children: .contain).accessibilityLabel("Side by side progress photo comparison").accessibilityIdentifier("coach.body.photo.comparison")
             }
-            ForEach(filteredPhotos) { photo in
+            ForEach(filteredPhotos, id: \.persistentModelID) { photo in
                 HStack(spacing: 12) {
                     CoachPhotoImage(photo: photo).frame(width: 70, height: 86)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(photo.civilDate).font(.headline)
                         if let pose = photo.pose { Text(pose).foregroundStyle(.secondary) }
                         Button("Edit Date / Pose or Delete App Copy") { editor = .photo(photo) }.font(.caption).accessibilityIdentifier("coach.body.photo.edit.\(photo.id.uuidString)")
-                        Button(comparisonIDs.contains(photo.id) ? "Remove from Comparison" : "Compare") {
-                            if comparisonIDs.contains(photo.id) { comparisonIDs.remove(photo.id) }
-                            else if comparisonIDs.count < 2 { comparisonIDs.insert(photo.id) }
-                        }.font(.caption).disabled(comparisonIDs.count >= 2 && !comparisonIDs.contains(photo.id)).accessibilityIdentifier("coach.body.photo.compare.\(photo.id.uuidString)")
+                        Button(comparisonIDs.contains(photo.persistentModelID) ? "Remove from Comparison" : "Compare") {
+                            if comparisonIDs.contains(photo.persistentModelID) { comparisonIDs.remove(photo.persistentModelID) }
+                            else if comparisonIDs.count < 2 { comparisonIDs.insert(photo.persistentModelID) }
+                        }.font(.caption).disabled(comparisonIDs.count >= 2 && !comparisonIDs.contains(photo.persistentModelID)).accessibilityIdentifier("coach.body.photo.compare.\(photo.id.uuidString)")
                     }
                 }.buttonStyle(.borderless)
             }
@@ -180,7 +180,7 @@ struct CoachBodyProgressView: View {
     private func load() {
         do {
             weights = try repository.weights(); waists = try repository.waistMeasurements(); photos = try repository.photos()
-            comparisonIDs.formIntersection(Set(photos.map(\.id)))
+            comparisonIDs.formIntersection(Set(photos.map(\.persistentModelID)))
             error = nil
         } catch { self.error = error.localizedDescription }
     }
@@ -345,7 +345,7 @@ private struct CoachPhotoMetadataEditor: View {
                     .accessibilityIdentifier("coach.body.photo.observed_date")
                 TextField("Pose label (optional)", text: $pose).accessibilityIdentifier("coach.body.photo.pose")
                 Button("Delete App Copy", role: .destructive) {
-                    do { try CoachRepository(context: context).deletePhoto(id: photo.id); dismiss() }
+                    do { try CoachRepository(context: context).deletePhoto(recordID: photo.persistentModelID); dismiss() }
                     catch { self.error = error.localizedDescription }
                 }.accessibilityIdentifier("coach.body.photo.delete")
                 Text("Deleting the app copy leaves the original in your Photos library unchanged.").font(.caption).foregroundStyle(.secondary)
@@ -356,7 +356,7 @@ private struct CoachPhotoMetadataEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        do { try CoachRepository(context: context).updatePhoto(id: photo.id, observedAt: date, pose: CoachEntryNumber.note(pose)); dismiss() }
+                        do { try CoachRepository(context: context).updatePhoto(recordID: photo.persistentModelID, observedAt: date, pose: CoachEntryNumber.note(pose)); dismiss() }
                         catch { self.error = error.localizedDescription }
                     }.accessibilityIdentifier("coach.body.photo.save")
                 }
