@@ -105,7 +105,7 @@ struct CoachStrengthExecutionView: View {
                 .disabled(!didLoad)
             }
         }
-        .task { load() }
+        .task { await load() }
         .sheet(item: $editing) { request in
             NavigationStack {
                 CoachSetEditor(request: request) { result in
@@ -130,24 +130,18 @@ struct CoachStrengthExecutionView: View {
         } message: { Text(error ?? "") }
     }
     private func result(_ exercise: String, _ set: String) -> CoachSetResult? { snapshot.setResults.first { $0.exerciseID == exercise && $0.setID == set } }
-    private func load() {
+    private func load() async {
+        let shown = previous
         do {
             snapshot = try CoachExecutionCoordinator.snapshot(execution)
             didLoad = true
-            var descriptor = FetchDescriptor<CoachSessionExecution>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
-            descriptor.predicate = #Predicate { $0.statusRaw == "completed" }
-            let history = try context.fetch(descriptor).filter { $0.startedAt < execution.startedAt }
-            let priorResults = try history.map { try CoachExecutionCoordinator.snapshot($0).setResults }
-            previous = prescription.exercises.flatMap { exercise in
-                priorResults.first(where: { results in results.contains { comparable($0, to: exercise) } })?
-                    .filter { comparable($0, to: exercise) } ?? []
-            }
-        } catch { self.error = error.localizedDescription }
-    }
-    private func comparable(_ result: CoachSetResult, to exercise: CoachStrengthExercise) -> Bool {
-        result.state == .completed && result.performedExerciseID == exercise.exercise.key
-            && result.equipment == exercise.exercise.equipment.sorted().joined(separator: ",")
-            && result.repCounting == exercise.prescriptionBasis.rawValue && result.loadBasis == exercise.loadBasis.rawValue
+            try await CoachPreviousResults(exercises: prescription.exercises, before: execution.startedAt)
+                .load(in: context) { previous = $0 }
+        } catch {
+            guard !Task.isCancelled else { return }
+            previous = shown
+            self.error = error.localizedDescription
+        }
     }
     private func save() {
         do { try CoachExecutionCoordinator.save(snapshot, execution: execution, context: context) }

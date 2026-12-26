@@ -10,8 +10,7 @@ enum CoachExecutionCoordinator {
     }
 
     static func snapshot(_ execution: CoachSessionExecution) throws -> CoachExecutionSnapshot {
-        guard let data = execution.snapshotData else { return CoachExecutionSnapshot() }
-        return try JSONDecoder().decode(CoachExecutionSnapshot.self, from: data)
+        try CoachExecutionSnapshot(storedData: execution.snapshotData)
     }
 
     static func startStrength(_ occurrence: PlannedSession, context: ModelContext) throws -> CoachSessionExecution {
