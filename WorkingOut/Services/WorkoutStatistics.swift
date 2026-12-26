@@ -308,7 +308,11 @@ enum WorkoutStatistics {
 
         nonisolated func measurement(_ log: ExerciseLog) -> Measurement? {
             guard acceptsParentMembership(ownerID: log.workoutSession?.id, sessionID: id) else { return nil }
-            return WorkoutStatistics.measurement(log, planned: planned)
+            return memberMeasurement(log)
+        }
+
+        nonisolated func memberMeasurement(_ log: ExerciseLog) -> Measurement? {
+            WorkoutStatistics.measurement(log, planned: planned)
         }
     }
 
@@ -339,7 +343,8 @@ enum WorkoutStatistics {
         guard let rules = SessionRules(session) else { return false }
         if session.executionStatusRaw == "legacy_recorded" && !rules.planned { return true }
         if let duration = session.healthDuration, duration.isFinite && duration > 0 { return true }
-        return (session.exerciseLogs ?? []).contains { rules.measurement($0) != nil }
+        // As in `confirmedStrengthSets`, reading the parent back would keep a throwaway context's rows alive.
+        return (session.exerciseLogs ?? []).contains { rules.memberMeasurement($0) != nil }
     }
 
     /// History includes unchecked sets. Prefer the recorded name over a later catalog rename.
