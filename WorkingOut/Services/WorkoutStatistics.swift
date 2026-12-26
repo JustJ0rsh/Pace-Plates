@@ -302,7 +302,7 @@ enum WorkoutStatistics {
         ownerID == nil || ownerID == sessionID
     }
 
-    static func hasActivity(_ session: WorkoutSession) -> Bool {
+    nonisolated static func hasActivity(_ session: WorkoutSession) -> Bool {
         guard let rules = SessionRules(session) else { return false }
         if session.executionStatusRaw == "legacy_recorded" && !rules.planned { return true }
         if let duration = session.healthDuration, duration.isFinite && duration > 0 { return true }
