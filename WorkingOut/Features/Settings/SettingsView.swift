@@ -1181,64 +1181,8 @@ struct SettingsView: View {
 
     private func deduplicateAllData() {
         do {
-            var totalRemoved = 0
-            
-            // Deduplicate runs
-            let allRuns = try modelContext.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .forward)]))
-            var runsToKeep: [RunningSession] = []
-            var duplicateRuns: [RunningSession] = []
-            
-            for run in allRuns {
-                let isDuplicate = runsToKeep.contains { existing in
-                    DataBackupService.areRunningSessionsDefiniteDuplicates(existing, run)
-                }
-                
-                if isDuplicate {
-                    duplicateRuns.append(run)
-                } else {
-                    runsToKeep.append(run)
-                }
-            }
-            duplicateRuns.forEach { modelContext.delete($0) }
-            totalRemoved += duplicateRuns.count
-            
-            // Deduplicate weight entries
-            let allWeights = try modelContext.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .forward)]))
-            var weightsToKeep: [WeightEntry] = []
-            var duplicateWeights: [WeightEntry] = []
-            
-            for weight in allWeights {
-                let isDuplicate = weightsToKeep.contains { existing in
-                    DataBackupService.areWeightEntriesDefiniteDuplicates(existing, weight)
-                }
-                
-                if isDuplicate {
-                    duplicateWeights.append(weight)
-                } else {
-                    weightsToKeep.append(weight)
-                }
-            }
-            duplicateWeights.forEach { modelContext.delete($0) }
-            totalRemoved += duplicateWeights.count
-            
-            // Deduplicate workout sessions
-            let allSessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .forward)]))
-            var sessionsToKeep: [WorkoutSession] = []
-            var duplicateSessions: [WorkoutSession] = []
-            
-            for session in allSessions {
-                let isDuplicate = sessionsToKeep.contains { existing in
-                    DataBackupService.areWorkoutSessionsDefiniteDuplicates(existing, session)
-                }
-                
-                if isDuplicate {
-                    duplicateSessions.append(session)
-                } else {
-                    sessionsToKeep.append(session)
-                }
-            }
-            duplicateSessions.forEach { modelContext.delete($0) }
-            totalRemoved += duplicateSessions.count
+            let removed = try DataBackupService.deleteDefiniteDuplicates(context: modelContext)
+            var totalRemoved = removed.runs + removed.weights + removed.workouts
             
             // Deduplicate exercises
             let removedExercises = PersistenceController.shared.deduplicateExerciseDefinitions()
@@ -1249,7 +1193,7 @@ struct SettingsView: View {
             if totalRemoved == 0 {
                 alertMessage = "No duplicates found"
             } else {
-                alertMessage = "Removed \(totalRemoved) duplicate(s): \(duplicateRuns.count) runs, \(duplicateWeights.count) weights, \(duplicateSessions.count) workouts, \(removedExercises) exercises"
+                alertMessage = "Removed \(totalRemoved) duplicate(s): \(removed.runs) runs, \(removed.weights) weights, \(removed.workouts) workouts, \(removedExercises) exercises"
             }
             showAlert = true
         } catch {
