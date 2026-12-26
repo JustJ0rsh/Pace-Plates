@@ -622,9 +622,6 @@ struct CoachBackupGraph: Codable, Sendable {
     var phaseReviews: [CoachPhaseReviewSnapshot] = []
     var calendarMappings: [CoachCalendarMappingSnapshot] = []
 
-    var hasPersonalRecords: Bool {
-        trainingPlans.contains { $0.sourceProgramID != nil } || plannedSessions.contains { $0.prescriptionData != nil || $0.executionID != nil } || !revisions.isEmpty || !executions.isEmpty || !suggestions.isEmpty || !targets.isEmpty || !nutrition.isEmpty || !recovery.isEmpty || !waist.isEmpty || !photos.isEmpty || !phaseReviews.isEmpty || !calendarMappings.isEmpty
-    }
 
     @MainActor static func capture(context: ModelContext) throws -> CoachBackupGraph {
         var graph = CoachBackupGraph()
@@ -645,26 +642,15 @@ struct CoachBackupGraph: Codable, Sendable {
         return graph
     }
 
-    func validate(allowDuplicateIdentities: Bool = false) throws {
-        if !allowDuplicateIdentities {
-            guard Set(trainingPlans.map(\.id)).count == trainingPlans.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate trainingPlans identity") }
-            guard Set(plannedSessions.map(\.id)).count == plannedSessions.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate plannedSessions identity") }
-            guard Set(revisions.map(\.id)).count == revisions.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate revisions identity") }
-            guard Set(executions.map(\.id)).count == executions.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate executions identity") }
-            guard Set(suggestions.map(\.id)).count == suggestions.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate suggestions identity") }
-            guard Set(targets.map(\.id)).count == targets.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate targets identity") }
-            guard Set(nutrition.map(\.id)).count == nutrition.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate nutrition identity") }
-            guard Set(recovery.map(\.id)).count == recovery.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate recovery identity") }
-            guard Set(waist.map(\.id)).count == waist.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate waist identity") }
-            guard Set(photos.map(\.id)).count == photos.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate photos identity") }
-            guard Set(phaseReviews.map(\.id)).count == phaseReviews.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate phaseReviews identity") }
-            guard Set(calendarMappings.map(\.id)).count == calendarMappings.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate calendarMappings identity") }
+    /// The caller has already checked UUID uniqueness or validated the physical record graph.
+    func validateContents(usingPhysicalIdentities: Bool) throws {
+        if !usingPhysicalIdentities {
             guard Set(nutrition.map(\.civilDate)).count == nutrition.count,
                   Set(recovery.map(\.civilDate)).count == recovery.count else { throw CoachHistoryArchive.ArchiveError.invalid("More than one daily record has the same civil date") }
         }
         let planIDs = Set(trainingPlans.map(\.id))
         guard plannedSessions.allSatisfy({ $0.planID == nil || planIDs.contains($0.planID!) }) else { throw CoachHistoryArchive.ArchiveError.invalid("Missing parent plan") }
-        if !allowDuplicateIdentities {
+        if !usingPhysicalIdentities {
             guard Set(photos.map(\.assetKey)).count == photos.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate photo asset path") }
         }
         for photo in photos {
@@ -697,14 +683,7 @@ struct CoachBackupGraph: Codable, Sendable {
             }
             if let data = execution.snapshotData {
                 let snapshot = try JSONDecoder().decode(CoachExecutionSnapshot.self, from: data)
-                guard snapshot.version == 1, snapshot.setResults.count <= 10_000, Set(snapshot.setResults.map(\.id)).count == snapshot.setResults.count,
-                      snapshot.setResults.allSatisfy(\.isValid),
-                      snapshot.effort.map({ $0.isFinite && (0...10).contains($0) && ["rpe", "rir"].contains(snapshot.effortScale) }) ?? true,
-                      snapshot.intervalState?.isValid ?? true else { throw CoachHistoryArchive.ArchiveError.invalid("Invalid actual execution snapshot") }
-                if let timer = snapshot.restTimer {
-                    guard timer.maximumRemaining.isFinite && timer.maximumRemaining >= 0,
-                          timer.pausedRemaining.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw CoachHistoryArchive.ArchiveError.invalid("Invalid rest timer") }
-                }
+                guard snapshot.isValid else { throw CoachHistoryArchive.ArchiveError.invalid("Invalid actual execution snapshot") }
                 if let recoveryData = snapshot.runRecoveryData {
                     let checkpoint = try JSONDecoder().decode(RunRecoverySnapshot.self, from: recoveryData)
                     guard checkpoint.isValid else { throw CoachHistoryArchive.ArchiveError.invalid("Invalid run recovery snapshot") }
@@ -873,7 +852,7 @@ extension BackupFile {
         if (formatVersion ?? 1) == 6 {
             guard let physicalRecords else { throw CoachHistoryArchive.ArchiveError.invalid("Missing physical record graph") }
             try physicalRecords.validate(in: self)
-            try coach?.validate(allowDuplicateIdentities: true)
+            try coach?.validateContents(usingPhysicalIdentities: true)
             return
         }
         guard physicalRecords == nil else { throw CoachHistoryArchive.ArchiveError.invalid("Physical identities require backup version 6") }
@@ -881,21 +860,6 @@ extension BackupFile {
             try BackupPhysicalGraph.upgradingLegacy(self).validateForRestore()
             return
         }
-        func unique(_ ids: [UUID], _ label: String) throws {
-            guard Set(ids).count == ids.count else { throw CoachHistoryArchive.ArchiveError.invalid("Duplicate \(label) identity") }
-        }
-        try unique(exerciseDefinitions.map(\.id), "exercise")
-        try unique(workoutSessions.map(\.id), "workout")
-        try unique(exerciseLogs.map(\.id), "set")
-        try unique(runningSessions.map(\.id), "run")
-        try unique(weightEntries.map(\.id), "weight")
-        try unique((runningPlans ?? []).map(\.id), "running plan")
-        try unique((runningPlanSessions ?? []).map(\.id), "running plan session")
-        try unique((aiConversations ?? []).map(\.id), "conversation")
-        try unique((workoutTemplates ?? []).map(\.id), "template")
-        try unique((templateExercises ?? []).map(\.id), "template exercise")
-        try unique((healthWorkoutInboxItems ?? []).map(\.id), "Health inbox")
-        try unique((cardioWorkoutInboxItems ?? []).map(\.id), "cardio inbox")
-        try coach?.validate()
+        try coach?.validateContents(usingPhysicalIdentities: false)
     }
 }

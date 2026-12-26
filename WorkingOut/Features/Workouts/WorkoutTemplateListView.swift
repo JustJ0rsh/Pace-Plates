@@ -20,6 +20,7 @@ struct WorkoutTemplateListView: View {
     @Query(sort: [SortDescriptor<WorkoutTemplate>(\.createdDate, order: .reverse)]) private var templates: [WorkoutTemplate]
     var onWorkoutCreated: ((WorkoutSession) -> Void)? = nil
     @State private var selectedTemplate: WorkoutTemplate?
+    @State private var saveFailed = false
     @State private var createdSession: WorkoutSession?
     @State private var selectedExperienceLevel: String? = nil
     @State private var selectedGoal: String? = nil
@@ -49,8 +50,7 @@ struct WorkoutTemplateListView: View {
     }
 
     private var aiTemplateGroups: [AITemplateGroup] {
-        let candidates = aiGeneratedTemplates.filter { $0.aiPlanHash != nil || $0.sourceAIConversationId != nil }
-        let grouped = Dictionary(grouping: candidates) { t in
+        let grouped = Dictionary(grouping: aiGeneratedTemplates) { t in
             t.aiPlanHash ?? t.sourceAIConversationId?.uuidString ?? "ungrouped"
         }
 
@@ -66,7 +66,7 @@ struct WorkoutTemplateListView: View {
             let date = sorted.first?.createdDate ?? Date.distantPast
             return AITemplateGroup(
                 id: key,
-                title: (title?.isEmpty == false ? title! : "AI Plan"),
+                title: key == "ungrouped" ? "Other AI Workouts" : (title?.isEmpty == false ? title! : "AI Plan"),
                 subtitle: (weekTitle?.isEmpty == false ? weekTitle : nil),
                 templates: sorted,
                 sortDate: date
@@ -77,51 +77,29 @@ struct WorkoutTemplateListView: View {
 
     // Filter templates - includes both built-in and imported
     private var filteredTemplates: [WorkoutTemplate] {
+        var filtered: [WorkoutTemplate]
         if selectedLibraryTab == .aiGenerated {
-            var filtered = aiGeneratedTemplates
-            if !searchText.isEmpty {
-                filtered = filtered.filter { template in
-                    template.title.localizedCaseInsensitiveContains(searchText) ||
-                    (template.templateDescription?.localizedCaseInsensitiveContains(searchText) ?? false) ||
-                    (template.notes?.localizedCaseInsensitiveContains(searchText) ?? false)
-                }
+            filtered = aiGeneratedTemplates
+        } else if selectedExperienceLevel == "Imported" {
+            filtered = importedTemplates
+        } else if selectedExperienceLevel == "Custom" {
+            filtered = customTemplates + importedTemplates
+        } else {
+            filtered = builtInTemplates + customTemplates + importedTemplates
+            if let level = selectedExperienceLevel {
+                filtered = filtered.filter { $0.experienceLevel == level }
             }
-            return filtered
-        }
-
-        if selectedExperienceLevel == "Imported" {
-            // Show only imported templates
-            return importedTemplates
-        }
-        
-        if selectedExperienceLevel == "Custom" {
-            // Keep the existing combined Custom/Imported view while ensuring
-            // user-created templates are never classified as built-ins.
-            return customTemplates + importedTemplates
-        }
-        
-        // For other levels or "All", filter programs normally.
-        var filtered = builtInTemplates + customTemplates
-        
-        if let level = selectedExperienceLevel {
-            filtered = filtered.filter { $0.experienceLevel == level }
-        }
-        
-        if let goal = selectedGoal {
-            filtered = filtered.filter { $0.goal == goal }
-        }
-        
-        if !searchText.isEmpty {
-            filtered = filtered.filter { template in
-                template.title.localizedCaseInsensitiveContains(searchText) ||
-                (template.templateDescription?.localizedCaseInsensitiveContains(searchText) ?? false) ||
-                (template.notes?.localizedCaseInsensitiveContains(searchText) ?? false)
+            if let goal = selectedGoal {
+                filtered = filtered.filter { $0.goal == goal }
             }
         }
-        
-        return filtered
+        guard !searchText.isEmpty else { return filtered }
+        return filtered.filter { template in
+            [template.title, template.templateDescription, template.notes, template.aiPlanTitle]
+                .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(searchText) }
+        }
     }
-    
+
     // Unique experience levels and goals
     private var experienceLevels: [String] {
         let builtInLevels = Set(builtInTemplates.compactMap { $0.experienceLevel })
@@ -155,13 +133,9 @@ struct WorkoutTemplateListView: View {
     }
     
     private var availableGoals: [String] {
-        if selectedLibraryTab == .aiGenerated { return [] }
-        // Hide categories for Custom templates
-        if selectedExperienceLevel == "Custom" { return [] }
-        
-        let templates = selectedExperienceLevel != nil ? 
-            builtInTemplates.filter { $0.experienceLevel == selectedExperienceLevel } : 
-            builtInTemplates
+        guard selectedLibraryTab == .programs, let level = selectedExperienceLevel,
+              level != "Imported", level != "Custom" else { return [] }
+        let templates = builtInTemplates.filter { $0.experienceLevel == level }
         return Array(Set(templates.compactMap { $0.goal })).sorted()
     }
     
@@ -230,11 +204,8 @@ struct WorkoutTemplateListView: View {
                                         .padding(.horizontal, AppTheme.padding)
                                     }
 
-                                    if selectedLibraryTab == .programs &&
-                                        selectedExperienceLevel != nil &&
-                                        selectedExperienceLevel != "Imported" &&
-                                        !availableGoals.isEmpty
-                                    {
+                                    let goals = availableGoals
+                                    if !goals.isEmpty {
                                         ScrollView(.horizontal, showsIndicators: false) {
                                             HStack(spacing: 8) {
                                                 FilterChip(
@@ -244,7 +215,7 @@ struct WorkoutTemplateListView: View {
                                                     selectedGoal = nil
                                                 }
 
-                                                ForEach(availableGoals, id: \.self) { goal in
+                                                ForEach(goals, id: \.self) { goal in
                                                     FilterChip(
                                                         title: goal.replacingOccurrences(of: "_", with: " ").capitalized,
                                                         isSelected: selectedGoal == goal
@@ -289,52 +260,12 @@ struct WorkoutTemplateListView: View {
                                     .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 0, trailing: 0))
 
                                     ForEach(group.templates) { template in
-                                        TemplateCard(template: template) {
-                                            selectedTemplate = template
-                                        }
-                                        .padding(.horizontal, AppTheme.padding)
-                                        .listRowBackground(Color.clear)
-                                        .listRowSeparator(.hidden)
-                                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                            Button(role: .destructive) {
-                                                modelContext.delete(template)
-                                                _ = PersistenceSave.commit(modelContext, action: "save changes")
-                                                Haptics.notify(.warning)
-                                            } label: {
-                                                Label("Delete", systemImage: "trash")
-                                            }
-                                        }
+                                        templateRow(template)
                                     }
                                 }
                             } else {
                                 ForEach(filteredTemplates) { template in
-                                    if selectedLibraryTab == .programs, template.isBuiltIn {
-                                        BuiltInTemplateCard(template: template) {
-                                            selectedTemplate = template
-                                        }
-                                        .padding(.horizontal, AppTheme.padding)
-                                        .listRowBackground(Color.clear)
-                                        .listRowSeparator(.hidden)
-                                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                                    } else {
-                                        TemplateCard(template: template) {
-                                            selectedTemplate = template
-                                        }
-                                        .padding(.horizontal, AppTheme.padding)
-                                        .listRowBackground(Color.clear)
-                                        .listRowSeparator(.hidden)
-                                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                            Button(role: .destructive) {
-                                                modelContext.delete(template)
-                                                _ = PersistenceSave.commit(modelContext, action: "save changes")
-                                                Haptics.notify(.warning)
-                                            } label: {
-                                                Label("Delete", systemImage: "trash")
-                                            }
-                                        }
-                                    }
+                                    templateRow(template)
                                 }
                             }
                         }
@@ -387,13 +318,16 @@ struct WorkoutTemplateListView: View {
                 }
             }
         }
+        .alert("Couldn’t Save Changes", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Please try again.") }
         .navigationTitle("Workout Templates")
         .navigationBarTitleDisplayMode(.inline)
         .background(AppTheme.gradientWorkouts.ignoresSafeArea())
         .foregroundColor(AppTheme.textColor)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Close") {
@@ -416,19 +350,36 @@ struct WorkoutTemplateListView: View {
             }
         }
         .onAppear {
-            // Smart default selection
             if selectedLibraryTab == .programs && selectedExperienceLevel == nil {
-                let hasCustom = !customTemplates.isEmpty
-                let hasImported = !importedTemplates.isEmpty
-                if hasImported {
-                    // Default to Imported if we have imported templates
-                    selectedLibraryTab = .programs
+                if !importedTemplates.isEmpty {
                     selectedExperienceLevel = "Imported"
-                } else if hasCustom {
-                    selectedLibraryTab = .programs
+                } else if !customTemplates.isEmpty {
                     selectedExperienceLevel = "Custom"
                 }
-                // Otherwise leave as nil ("All Templates")
+            }
+        }
+    }
+
+    private func templateRow(_ template: WorkoutTemplate) -> some View {
+        TemplateCard(template: template) {
+            selectedTemplate = template
+        }
+        .padding(.horizontal, AppTheme.padding)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if !template.isBuiltIn {
+                Button(role: .destructive) {
+                    do {
+                        try PersistenceSave.transaction(modelContext) { modelContext.delete(template) }
+                        Haptics.notify(.warning)
+                    } catch {
+                        saveFailed = true
+                    }
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
             }
         }
     }
@@ -445,16 +396,13 @@ struct NoToolbarTextField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextField {
         let textField = UITextField()
-        textField.placeholder = placeholder
         textField.delegate = context.coordinator
         textField.returnKeyType = returnKeyType
         textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textField.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
         
-        // This is the key line to remove the toolbar
         textField.inputAccessoryView = nil
         
-        // Styling to match SwiftUI TextField
         textField.adjustsFontForContentSizeCategory = true
         textField.attributedPlaceholder = NSAttributedString(
             string: placeholder,
@@ -521,8 +469,8 @@ struct FilterChip: View {
     }
 }
 
-// MARK: - Built-In Template Card
-struct BuiltInTemplateCard: View {
+// MARK: - Template Card
+private struct TemplateCard: View {
     let template: WorkoutTemplate
     let onTap: () -> Void
     
@@ -535,34 +483,13 @@ struct BuiltInTemplateCard: View {
                             .font(.headline)
                             .foregroundColor(AppTheme.textColor)
                         
-                        HStack(spacing: 8) {
-                            if let duration = template.estimatedDuration {
-                                Label("\(duration) min", systemImage: "clock")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            // Difficulty label instead of stars
-                            if let difficulty = template.difficulty {
-                                let label = difficultyLabel(for: difficulty)
-                                Text(label)
-                                    .font(.caption2)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(difficultyColor(for: difficulty).opacity(0.2))
-                                    .foregroundColor(difficultyColor(for: difficulty))
-                                    .clipShape(Capsule())
-                            }
-                            
-                            Text("\(template.exerciseCount) exercises")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        
-                        if let equipment = template.equipment, !equipment.isEmpty {
-                            Text(equipment.prefix(3).joined(separator: ", "))
+                        if template.isBuiltIn {
+                            programDetails
+                        } else {
+                            exerciseCount
+                            Text("Created \(template.createdDate, style: .date)")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
                     }
                     
@@ -573,7 +500,7 @@ struct BuiltInTemplateCard: View {
                         .foregroundStyle(.secondary)
                 }
                 
-                if let description = template.templateDescription, !description.isEmpty {
+                if let description = template.isBuiltIn ? template.templateDescription : template.notes, !description.isEmpty {
                     Text(description)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -589,6 +516,42 @@ struct BuiltInTemplateCard: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    private var exerciseCount: some View {
+        Text("\(template.exerciseCount) exercises")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var programDetails: some View {
+        HStack(spacing: 8) {
+            if let duration = template.estimatedDuration {
+                Label("\(duration) min", systemImage: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let difficulty = template.difficulty {
+                let label = difficultyLabel(for: difficulty)
+                Text(label)
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(difficultyColor(for: difficulty).opacity(0.2))
+                    .foregroundColor(difficultyColor(for: difficulty))
+                    .clipShape(Capsule())
+            }
+
+            exerciseCount
+        }
+
+        if let equipment = template.equipment, !equipment.isEmpty {
+            Text(equipment.prefix(3).joined(separator: ", "))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 
     private func difficultyLabel(for value: Int) -> String {
@@ -608,61 +571,13 @@ struct BuiltInTemplateCard: View {
     }
 }
 
-// MARK: - AI Template Card
-struct TemplateCard: View {
-    let template: WorkoutTemplate
-    let onTap: () -> Void
-    
-    var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(template.title)
-                            .font(.headline)
-                            .foregroundColor(AppTheme.textColor)
-                        
-                        Text("\(template.exerciseCount) exercises")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        
-                        Text("Created \(template.createdDate, style: .date)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    
-                    Spacer()
-                    
-                    Image(systemName: "chevron.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                
-                if let notes = template.notes, !notes.isEmpty {
-                    Text(notes)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-            .padding(12)
-            .background(AppTheme.secondaryBackgroundColor)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(AppTheme.textColor.opacity(0.12), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 struct TemplateDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     let template: WorkoutTemplate
     let onStartWorkout: (WorkoutSession) -> Void
     @State private var showDeleteConfirmation = false
+    @State private var saveFailed = false
     
     var body: some View {
         ScrollView {
@@ -716,13 +631,16 @@ struct TemplateDetailView: View {
                 // Action Buttons
                 VStack(spacing: 12) {
                     Button {
-                        let session = WorkoutTemplateService.shared.createWorkoutFromTemplate(
-                            template: template,
-                            context: modelContext
-                        )
-                        Haptics.notify(.success)
-                        onStartWorkout(session)
-                        dismiss()
+                        do {
+                            let session = try WorkoutTemplateService.shared.createWorkoutFromTemplate(
+                                template: template, context: modelContext
+                            )
+                            Haptics.notify(.success)
+                            onStartWorkout(session)
+                            dismiss()
+                        } catch {
+                            saveFailed = true
+                        }
                     } label: {
                         Label("Start Workout", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
@@ -746,11 +664,14 @@ struct TemplateDetailView: View {
         }
         .appBackground(AppTheme.gradientWorkouts)
         .foregroundColor(AppTheme.textColor)
+        .alert("Couldn’t Save Changes", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Please try again.") }
         .navigationTitle("Template")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button("Close") {
@@ -762,8 +683,12 @@ struct TemplateDetailView: View {
         .alert("Delete Template?", isPresented: $showDeleteConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
-                modelContext.delete(template)
-                _ = PersistenceSave.commit(modelContext, action: "save changes")
+                do {
+                    try PersistenceSave.transaction(modelContext) { modelContext.delete(template) }
+                } catch {
+                    saveFailed = true
+                    return
+                }
                 Haptics.notify(.warning)
                 dismiss()
             }
@@ -780,7 +705,7 @@ struct ExerciseTemplateRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             // Order indicator
-            Text("\(exercise.order + 1)")
+            Text(exercise.order == Int.max ? "–" : "\(exercise.order + 1)")
                 .font(.caption)
                 .fontWeight(.semibold)
                 .foregroundColor(.white)

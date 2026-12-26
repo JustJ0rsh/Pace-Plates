@@ -4,12 +4,8 @@ import XCTest
 final class OnboardingAuditUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
     override func record(_ issue: XCTIssue) {
-        attach("Failure")
+        attachScreenshot("Failure")
         super.record(issue)
-    }
-    private func attach(_ name: String) {
-        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        a.name = name; a.lifetime = .keepAlways; add(a)
     }
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
@@ -17,26 +13,19 @@ final class OnboardingAuditUITests: XCTestCase {
         app.launchArguments = ["-ui_testing"]
         app.launch(); return app
     }
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<8 {
-            if element.exists && element.isHittable { return }
-            app.swipeUp()
-        }
-        XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
-    }
     func testSkipSetupToCompletedManualWorkoutAndReturn() {
         let app = launch(); defer { app.terminate() }
         let skip = app.buttons["Skip Setup"]
         XCTAssertTrue(skip.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
-        attach("Fresh onboarding allows skip")
+        attachScreenshot("Fresh onboarding allows skip")
         skip.tap()
         let start = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(start.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        reveal(start, in: app); start.tap()
+        revealBySwipingUp(start, in: app); start.tap()
         let add = app.buttons["Add Exercise"]
-        reveal(add, in: app); add.tap()
+        revealBySwipingUp(add, in: app); add.tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
         search.tap(); search.typeText("Bench Press")
@@ -50,7 +39,7 @@ final class OnboardingAuditUITests: XCTestCase {
         XCTAssertEqual(enteredReps, 8)
         app.navigationBars["Edit Set"].buttons["Done"].tap()
         let recorded = app.staticTexts["\(enteredReps) reps @ 0.0 lbs"]
-        reveal(recorded, in: app)
+        revealBySwipingUp(recorded, in: app)
         XCTAssertTrue(recorded.exists, app.debugDescription)
         let complete = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Set 1 complete")).firstMatch
         XCTAssertFalse(complete.exists, "Manual workout sets count when entered")
@@ -58,7 +47,7 @@ final class OnboardingAuditUITests: XCTestCase {
         XCTAssertTrue(finish.isHittable, app.debugDescription)
         finish.tap()
         XCTAssertTrue(start.waitForExistence(timeout: 10), "Finish must save and return to Home")
-        attach("First manual workout saved")
+        attachScreenshot("First manual workout saved")
         app.terminate()
         app.launchEnvironment["UITEST_RESET_STATE"] = "0"
         app.launchEnvironment.removeValue(forKey: "UITEST_SHOW_ONBOARDING")
@@ -67,10 +56,10 @@ final class OnboardingAuditUITests: XCTestCase {
         let session = app.staticTexts["Gym Session"]
         XCTAssertTrue(session.waitForExistence(timeout: 10), app.debugDescription)
         session.tap()
-        reveal(recorded, in: app)
+        revealBySwipingUp(recorded, in: app)
         XCTAssertTrue(recorded.exists, app.debugDescription)
         XCTAssertFalse(complete.exists, "Reopening a manual workout must preserve its original type")
-        attach("First manual history survives relaunch")
+        attachScreenshot("First manual history survives relaunch")
     }
     func testOptionalProfileCanRemainBlankAfterFocusChoice() {
         let app = launch(); defer { app.terminate() }
@@ -83,10 +72,10 @@ final class OnboardingAuditUITests: XCTestCase {
         XCTAssertTrue(save.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(save.isEnabled, "Blank optional profile must not block start")
         XCTAssertTrue(app.buttons["Do This Later"].exists)
-        attach("Optional profile may stay blank")
+        attachScreenshot("Optional profile may stay blank")
         save.tap()
         XCTAssertTrue(app.buttons["home.quickActions.startWorkout"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        attach("Run focus still lands on general Home")
+        attachScreenshot("Run focus still lands on general Home")
     }
 }

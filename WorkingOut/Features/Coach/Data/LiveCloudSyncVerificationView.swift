@@ -78,7 +78,6 @@ private final class LiveCloudSyncVerificationRunner {
         var status: String
         var error: String?
         var checks: [String: Bool]
-        var syntheticServerRecordCount: Int?
         var syntheticLocalRecordCount: Int?
         var syntheticLocalLabels: [String]?
         var waitedImportSequence: Int?
@@ -93,6 +92,7 @@ private final class LiveCloudSyncVerificationRunner {
         case invalidPhase
         case missingManifest
         case mismatchedManifest
+        case unexpectedCloudContainer
         case accountUnavailable
         case seedNotPresentLocally
         case missingSelectedHistory
@@ -257,6 +257,7 @@ private final class LiveCloudSyncVerificationRunner {
     private func recordCloudConfiguration(_ container: ModelContainer, historyURL: URL) throws {
         let history = container.configurations.first { $0.url.standardizedFileURL == historyURL.standardizedFileURL }
         receipt.checks["historyCloudContainerMatches"] = history?.cloudKitContainerIdentifier == "iCloud.com.workingout.jorsh"
+        guard receipt.checks["historyCloudContainerMatches"] == true else { throw VerificationError.unexpectedCloudContainer }
         try writeReceipt()
     }
 
@@ -466,14 +467,20 @@ private final class LiveCloudSyncVerificationRunner {
         description.shouldAddStoreAsynchronously = true
         container.persistentStoreDescriptions = [description]
         schemaContainer = container
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            container.loadPersistentStores { _, error in
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume(returning: ()) }
+        let peerURL = directory.appendingPathComponent("default.store")
+        let matches = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+            container.loadPersistentStores { loaded, error in
+                if let error { continuation.resume(throwing: error); return }
+                continuation.resume(returning: loaded.url?.standardizedFileURL == peerURL.standardizedFileURL
+                    && loaded.cloudKitContainerOptions?.databaseScope == .private
+                    && loaded.cloudKitContainerOptions?.containerIdentifier == "iCloud.com.workingout.jorsh")
             }
         }
+        receipt.checks["historyCloudContainerMatches"] = matches
+        guard matches, container.persistentStoreCoordinator.persistentStore(for: peerURL) != nil else {
+            throw VerificationError.unexpectedCloudContainer
+        }
         receipt.checks["independentCoreDataPeer"] = true
-        receipt.checks["historyCloudContainerMatches"] = options.containerIdentifier == "iCloud.com.workingout.jorsh"
         receipt.waitedImportSequence = importSequence
         receipt.currentSuccessfulImportSequence = successfulImportSequence
         receipt.action = "waitingForRemoteImport"
@@ -487,12 +494,18 @@ private final class LiveCloudSyncVerificationRunner {
         receipt.action = "fetchingRemoteDefinitions"
         try writeReceipt()
         let runPrefix = prefix
-        let names: [String] = try await context.perform {
+        let records: [(String, UUID)] = try await context.perform {
             let request = NSFetchRequest<NSManagedObject>(entityName: "ExerciseDefinition")
             request.predicate = NSPredicate(format: "name BEGINSWITH %@", runPrefix)
             request.returnsObjectsAsFaults = false
-            return try context.fetch(request).compactMap { $0.value(forKey: "name") as? String }
+            return try context.fetch(request).map { row in
+                guard let name = row.value(forKey: "name") as? String, let id = row.value(forKey: "id") as? UUID else {
+                    throw VerificationError.remoteSeedNotImported
+                }
+                return (name, id)
+            }
         }
+        let names = records.map { $0.0 }
         receipt.syntheticLocalRecordCount = names.count
         receipt.syntheticLocalLabels = names.map { name in
             if name == originalA { return "A" }
@@ -504,7 +517,9 @@ private final class LiveCloudSyncVerificationRunner {
         }.sorted()
         receipt.action = "remoteDefinitionsFetched"
         try writeReceipt()
-        guard names.contains(originalA), names.contains(originalB) else {
+        var expected = [originalA: manifest.exerciseA, originalB: manifest.exerciseB]
+        if names.contains(remoteD) { expected[remoteD] = manifest.remoteExercise }
+        guard CloudVerificationEvidence.matches(records, expected: expected) else {
             throw VerificationError.remoteSeedNotImported
         }
         receipt.checks["remoteClientImportedSeed"] = true
@@ -519,13 +534,11 @@ private final class LiveCloudSyncVerificationRunner {
         let remoteName = remoteD
         let remoteID = manifest.remoteExercise
         try await context.perform {
-            if !names.contains(remoteName) {
-                let definition = NSEntityDescription.insertNewObject(forEntityName: "ExerciseDefinition", into: context)
-                definition.setValue(remoteID as NSUUID, forKey: "id")
-                definition.setValue(remoteName as NSString, forKey: "name")
-                definition.setValue("Synthetic" as NSString, forKey: "muscleGroup")
-                definition.setValue(true as NSNumber, forKey: "isUserDefined")
-            }
+            let definition = NSEntityDescription.insertNewObject(forEntityName: "ExerciseDefinition", into: context)
+            definition.setValue(remoteID as NSUUID, forKey: "id")
+            definition.setValue(remoteName as NSString, forKey: "name")
+            definition.setValue("Synthetic" as NSString, forKey: "muscleGroup")
+            definition.setValue(true as NSNumber, forKey: "isUserDefined")
             if context.hasChanges { try context.save() }
         }
         receipt.checks["remoteClientSavedIndependentRecord"] = true
@@ -545,23 +558,19 @@ private final class LiveCloudSyncVerificationRunner {
         activeContainer = container
         try recordCloudConfiguration(container, historyURL: directory.appendingPathComponent("default.store"))
         let deadline = Date().addingTimeInterval(180)
-        var expectedNames = original ? Set([originalA, originalB]) : Set([editedA, newC])
-        var expectedIDs = original ? Set([manifest.exerciseA, manifest.exerciseB]) : Set([manifest.exerciseA, manifest.exerciseC])
+        var expected = original
+            ? [originalA: manifest.exerciseA, originalB: manifest.exerciseB]
+            : [editedA: manifest.exerciseA, newC: manifest.exerciseC]
         let expectsRemoteInsertion = !original && remoteInsertionPassed()
-        if expectsRemoteInsertion {
-            expectedNames.insert(remoteD)
-            expectedIDs.insert(manifest.remoteExercise)
-        }
+        if expectsRemoteInsertion { expected[remoteD] = manifest.remoteExercise }
         while Date() < deadline {
             try Task.checkCancellation()
             if failedEventSequence > eventSequence { throw VerificationError.syncEventFailed }
             let context = ModelContext(container)
-            let definitions = try context.fetch(FetchDescriptor<ExerciseDefinition>()).filter { $0.name.hasPrefix(prefix) }
-                .filter { $0.name.hasPrefix(prefix) }
-            let names = definitions.map(\.name)
+            let records = try context.fetch(FetchDescriptor<ExerciseDefinition>())
+                .filter { $0.name.hasPrefix(prefix) }.map { ($0.name, $0.id) }
             try writeReceipt()
-            if successfulImportSequence > eventSequence, names.count == expectedNames.count, Set(names) == expectedNames,
-               Set(definitions.map(\.id)) == expectedIDs {
+            if successfulImportSequence > eventSequence, CloudVerificationEvidence.matches(records, expected: expected) {
                 receipt.checks[original ? "freshStoreDownloadedSeedRecords" : "freshStoreDownloadedEditAndInsertion"] = true
                 if !original { receipt.checks["freshStoreHasNoDeletedRecord"] = true }
                 receipt.checks["freshStoreHasNoSyntheticDuplicates"] = true
@@ -581,6 +590,7 @@ private final class LiveCloudSyncVerificationRunner {
         let eventSequence = cloudEventSequence
         let container = try CloudSyncRestoration.makeContainer(legacyURL: legacyURL, coachURL: coachURL, cloudKitMode: .automatic)
         activeContainer = container
+        try recordCloudConfiguration(container, historyURL: legacyURL)
         let context = ModelContext(container)
         let synthetic = try context.fetch(FetchDescriptor<ExerciseDefinition>()).filter { $0.name.hasPrefix(prefix) }
         for definition in synthetic { context.delete(definition) }
@@ -653,47 +663,5 @@ private final class LiveCloudSyncVerificationRunner {
         return saved.runID == runID && saved.phase == "remote-insert" && saved.status == "passed"
     }
 
-    private func waitForServer(expected: Set<String>) async throws {
-        let deadline = Date().addingTimeInterval(180)
-        while Date() < deadline {
-            try Task.checkCancellation()
-            let names = try await serverNames(deadline: deadline)
-            receipt.syntheticServerRecordCount = names.count
-            try writeReceipt()
-            if names.count == expected.count && Set(names) == expected { return }
-            try await Task.sleep(for: .seconds(2))
-        }
-        throw VerificationError.timedOut
-    }
-
-    /// Only run-prefixed exercise names survive this readback. Other private
-    /// records are neither retained nor written to a receipt or console.
-    private func serverNames(deadline: Date) async throws -> [String] {
-        let database = cloud.privateCloudDatabase
-        let zones = try await database.allRecordZones()
-        var names: [CKRecord.ID: String] = [:]
-        for zone in zones where zone.zoneID != CKRecordZone.default().zoneID {
-            var token: CKServerChangeToken?
-            var more = true
-            while more {
-                try Task.checkCancellation()
-                guard Date() < deadline else { throw VerificationError.timedOut }
-                let page = try await database.recordZoneChanges(
-                    inZoneWith: zone.zoneID, since: token,
-                    desiredKeys: ["CD_name"], resultsLimit: 200)
-                for (recordID, modification) in page.modificationResultsByID {
-                    let record = try modification.get().record
-                    if record.recordType == "CD_ExerciseDefinition",
-                       let name = record["CD_name"] as? String, name.hasPrefix(prefix) {
-                        names[recordID] = name
-                    }
-                }
-                for deletion in page.deletions { names.removeValue(forKey: deletion.recordID) }
-                token = page.changeToken
-                more = page.moreComing
-            }
-        }
-        return Array(names.values)
-    }
 }
 #endif

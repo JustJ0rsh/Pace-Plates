@@ -1,13 +1,40 @@
 import XCTest
 
+@MainActor
 extension XCUIApplication {
-    @MainActor
     func selectAppTab(_ title: String) {
         // iPad can expose its top tabs as buttons outside the tab bar.
         let bottomTab = tabBars.buttons[title].firstMatch
         let tab = bottomTab.exists ? bottomTab : buttons[title].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 10))
         tab.tap()
+    }
+
+    func selectUniqueTab(_ title: String, requireHittable: Bool = false) {
+        let bottomTab = tabBars.buttons[title]
+        let tab = bottomTab.exists ? bottomTab : buttons[title].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        if requireHittable { XCTAssertTrue(tab.isHittable) }
+        tab.tap()
+    }
+}
+
+@MainActor
+extension XCTestCase {
+    func attachScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func revealBySwipingUp(_ element: XCUIElement, in app: XCUIApplication, initialWait: TimeInterval = 0) {
+        if initialWait > 0 { _ = element.waitForExistence(timeout: initialWait) }
+        for _ in 0..<8 {
+            if element.exists && element.isHittable { return }
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "Expected element to be visible: \(app.debugDescription)")
     }
 }
 
@@ -17,18 +44,19 @@ final class WorkingOutUITests: XCTestCase {
         continueAfterFailure = false
     }
     override func record(_ issue: XCTIssue) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "Issue screen \(Date().timeIntervalSince1970)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("Issue screen \(Date().timeIntervalSince1970)")
         super.record(issue)
     }
 
     func testOptimizationDataPaths() {
         let app = launchApp(startTab: "home", fixture: "optimization_checks")
         defer { app.terminate() }
-        XCTAssertTrue(app.staticTexts["Optimization checks passed"].waitForExistence(timeout: 60),
-                      app.staticTexts["optimization.checks"].label)
+        let result = app.staticTexts["optimization.checks"]
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        let finished = NSPredicate(format: "label BEGINSWITH %@", "Optimization checks ")
+        expectation(for: finished, evaluatedWith: result)
+        waitForExpectations(timeout: 60)
+        XCTAssertEqual(result.label, "Optimization checks passed")
     }
 
     func testCoachPersistenceAndExecutionRegressions() {
@@ -43,8 +71,16 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(result.label.hasPrefix("Coach checks passed:"), result.label)
     }
 
+    func testLocalStorageIntegrationRegressions() {
+        checkStorage(fixture: "storage_integration_checks")
+    }
+
     func testCloudHistoryRestorationRegressions() {
-        let app = launchApp(startTab: "home", fixture: "icloud_restoration_checks")
+        checkStorage(fixture: "icloud_restoration_checks")
+    }
+
+    private func checkStorage(fixture: String) {
+        let app = launchApp(startTab: "home", fixture: fixture)
         defer { app.terminate() }
         let result = app.staticTexts["storage.acceptance.result"]
         XCTAssertTrue(result.waitForExistence(timeout: 20))
@@ -123,12 +159,17 @@ final class WorkingOutUITests: XCTestCase {
         let app = launchApp(startTab: "ai", fixture: "coach_calendar_checks")
         defer { app.terminate() }
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = system.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Full Access", "Allow"])).firstMatch
+        let calendarPrompt = system.alerts.containing(NSPredicate(
+            format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Pace & Plates", "calendar"
+        )).firstMatch
+        let allow = calendarPrompt.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Full Access", "Allow"])).firstMatch
         let result = app.staticTexts["coach.calendar.regression.result"]
         XCTAssertTrue(result.waitForExistence(timeout: 15))
         // A busy simulator can take a while to show the permission prompt, so watch for it until the checks finish.
         let finished = NSPredicate { _, _ in
-            if allow.exists && allow.isHittable { allow.tap() }
+            #if targetEnvironment(simulator)
+            if calendarPrompt.exists && allow.exists && allow.isHittable { allow.tap() }
+            #endif
             return result.label.hasPrefix("Calendar checks passed:") || result.label.hasPrefix("Calendar checks failed:")
         }
         expectation(for: finished, evaluatedWith: nil)
@@ -174,12 +215,7 @@ final class WorkingOutUITests: XCTestCase {
         let set = app.buttons["coach.set.press.one"]
         waitForElement(set)
         set.tap()
-        let reps = app.textFields["Reps, optional"]
-        waitForElement(reps)
-        reps.tap(); reps.typeText("2")
-        let saveSet = app.buttons["coach.set.save"]
-        revealCoach(saveSet, in: app, attempts: 6)
-        saveSet.tapPastNumberPad { !saveSet.exists }
+        _ = recordCoachSet(in: app, reps: 2)
         let finish = app.buttons["coach.workout.finish"]
         revealCoach(finish, in: app, attempts: 6)
         finish.tap()
@@ -192,7 +228,7 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertFalse(savedOccurrence.label.contains("Done"), "Saving must not invent completion")
         savedOccurrence.tap()
         XCTAssertTrue(set.waitForExistence(timeout: 5))
-        XCTAssertTrue(set.label.contains("2 reps"), "The same planned occurrence retains its entered actual")
+        XCTAssertTrue(set.label.contains("Completed: 2 reps"), "The same planned occurrence retains its entered actual")
     }
 
     func testCoachDailyEntriesRetainUnknownFields() {
@@ -341,9 +377,7 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertFalse(app.buttons["coach.plan.activate"].isEnabled)
     }
 
-    func testCoachFinishSavesUnrecordedStrengthAndReopensWithoutConfirmation() {
-        let app = launchApp(startTab: "ai", fixture: nil)
-        defer { app.terminate() }
+    private func activateStrengthPlan(in app: XCUIApplication) -> XCUIElement {
         openCoachReview(Self.coachProgramFixture, in: app)
         let custom = app.switches["Create the reviewed custom exercises"]
         revealCoach(custom, in: app)
@@ -353,7 +387,15 @@ final class WorkingOutUITests: XCTestCase {
         let saved = app.buttons["coach.plan.open_saved"]
         revealCoach(saved, in: app); saved.tap()
         let session = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "coach.today.session.")).firstMatch
-        revealCoach(session, in: app, attempts: 10); session.tap()
+        revealCoach(session, in: app, attempts: 10)
+        return session
+    }
+
+    func testCoachFinishSavesUnrecordedStrengthAndReopensWithoutConfirmation() {
+        let app = launchApp(startTab: "ai", fixture: nil)
+        defer { app.terminate() }
+        let session = activateStrengthPlan(in: app)
+        session.tap()
         app.buttons["coach.session.start"].tap()
         let finish = app.buttons["coach.workout.finish"]
         revealCoach(finish, in: app); finish.tap()
@@ -372,43 +414,12 @@ final class WorkingOutUITests: XCTestCase {
     func testCoachStrengthRestoresRecordedSetAfterProcessRelaunch() {
         let app = launchApp(startTab: "ai", fixture: nil, disk: true)
         defer { app.terminate() }
-        openCoachReview(Self.coachProgramFixture, in: app)
-        let custom = app.switches["Create the reviewed custom exercises"]
-        revealCoach(custom, in: app)
-        custom.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        let activate = app.buttons["coach.plan.activate"]
-        revealCoach(activate, in: app); activate.tap()
-        let saved = app.buttons["coach.plan.open_saved"]
-        revealCoach(saved, in: app); saved.tap()
-        let session = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "coach.today.session.")).firstMatch
-        revealCoach(session, in: app, attempts: 10)
+        let session = activateStrengthPlan(in: app)
         let occurrenceID = session.identifier
         session.tap(); app.buttons["coach.session.start"].tap()
         let set = app.buttons["coach.set.press.one"]
         waitForElement(set); set.tap()
-        let reps = app.textFields["Reps, optional"]
-        waitForElement(reps); reps.tap(); reps.typeText("2")
-        XCTAssertEqual(reps.value as? String, "2")
-        let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
-        if hide.exists && hide.isHittable { hide.tap() }
-        let save = app.buttons["coach.set.save"]
-        // Anchor gestures inside the Log Set sheet even in a short iPad window.
-        let header = app.navigationBars["Log Set"]
-        for _ in 0..<8 {
-            if save.exists && save.isHittable { break }
-            let top = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-            top.withOffset(CGVector(dx: 0, dy: 160)).press(
-                forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 12))
-            )
-        }
-        XCTAssertTrue(save.isHittable)
-        save.tapPastNumberPad(at: CGVector(dx: 0.2, dy: 0.5)) { !header.exists }
-        XCTAssertTrue(header.waitForNonExistence(timeout: 5), "Recording must close the editor")
-        // The prescription also contains “2 reps”. Only the completed result proves a save.
-        let recorded = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ AND label CONTAINS %@", "coach.set.press.one", "Completed: 2 reps"
-        )).firstMatch
-        XCTAssertTrue(recorded.waitForExistence(timeout: 5))
+        let recorded = recordCoachSet(in: app, reps: 2)
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(recorded.waitForExistence(timeout: 10), "Returning to the active workout must preserve its recorded set")
@@ -673,10 +684,7 @@ final class WorkingOutUITests: XCTestCase {
             selectMeasurementSystem(system, in: app)
             waitForElement(app.staticTexts[summary])
             XCTAssertTrue(chart.isSelected)
-            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            screenshot.name = "home-\(name)-\(system)"
-            screenshot.lifetime = .keepAlways
-            add(screenshot)
+            attachScreenshot("home-\(name)-\(system)")
         }
     }
 
@@ -711,31 +719,31 @@ final class WorkingOutUITests: XCTestCase {
         let home = launchApp(startTab: "home")
         waitForElement(home.buttons["home.today.plan.start"])
         waitForElement(home.buttons["home.today.plan.options"])
-        captureAppStoreScreenshot("01-home")
+        attachScreenshot("01-home")
         home.terminate()
 
         let workouts = launchApp(startTab: "workouts")
         waitForAnchor("workouts.ready", in: workouts)
         XCTAssertTrue(workouts.navigationBars["Workouts"].waitForExistence(timeout: 5))
-        captureAppStoreScreenshot("02-workouts")
+        attachScreenshot("02-workouts")
         workouts.terminate()
 
         let coach = launchApp(startTab: "ai")
         XCTAssertTrue(coach.navigationBars["Coach"].waitForExistence(timeout: 5))
         waitForElement(coach.buttons["coach.plans.open"])
-        captureAppStoreScreenshot("03-coach")
+        attachScreenshot("03-coach")
         coach.terminate()
 
         let runs = launchApp(startTab: "runs")
         waitForAnchor("runs.ready", in: runs)
         XCTAssertTrue(runs.navigationBars["Runs"].waitForExistence(timeout: 5))
-        captureAppStoreScreenshot("04-runs")
+        attachScreenshot("04-runs")
         runs.terminate()
 
         let weight = launchApp(startTab: "weight")
         waitForAnchor("weight.ready", in: weight)
         XCTAssertTrue(weight.navigationBars["Weight"].waitForExistence(timeout: 5))
-        captureAppStoreScreenshot("05-weight")
+        attachScreenshot("05-weight")
         weight.terminate()
 
         let runningAssistant = launchApp(startTab: "ai")
@@ -748,7 +756,7 @@ final class WorkingOutUITests: XCTestCase {
                 .waitForExistence(timeout: 5)
         )
         waitForElement(runningAssistant.staticTexts["5K Momentum"])
-        captureAppStoreScreenshot("06-running-assistant")
+        attachScreenshot("06-running-assistant")
         runningAssistant.terminate()
     }
 
@@ -956,22 +964,19 @@ final class WorkingOutUITests: XCTestCase {
         )
     }
 
-    func testWearableReplacementAcrossBatchesPreservesLinkAndUsesCorrectedMetrics() {
-        let app = launchApp(
-            startTab: "workouts",
-            fixture: "wearable_inbox_replacement_batches"
-        )
+    private func openReplacementWorkout(fixture: String) -> XCUIApplication {
+        let app = launchApp(startTab: "workouts", fixture: fixture)
         waitForAnchor("workouts.ready", in: app)
+        let workout = app.staticTexts["Replacement Linked Workout"]
+        reveal(workout, in: app)
+        waitForElement(workout)
+        workout.tap()
+        XCTAssertTrue(app.navigationBars["Replacement Linked Workout"].waitForExistence(timeout: 5))
+        return app
+    }
 
-        let linkedWorkout = app.staticTexts["Replacement Linked Workout"]
-        reveal(linkedWorkout, in: app)
-        waitForElement(linkedWorkout)
-        linkedWorkout.tap()
-
-        XCTAssertTrue(
-            app.navigationBars["Replacement Linked Workout"]
-                .waitForExistence(timeout: 5)
-        )
+    func testWearableReplacementAcrossBatchesPreservesLinkAndUsesCorrectedMetrics() {
+        let app = openReplacementWorkout(fixture: "wearable_inbox_replacement_batches")
         XCTAssertTrue(app.staticTexts["137"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Avg bpm"].exists)
         XCTAssertTrue(app.staticTexts["425"].exists)
@@ -982,21 +987,7 @@ final class WorkingOutUITests: XCTestCase {
     }
 
     func testRetiredWearableReplacementDoesNotResurrectAnOlderUUID() {
-        let app = launchApp(
-            startTab: "workouts",
-            fixture: "wearable_inbox_replacement_retirement"
-        )
-        waitForAnchor("workouts.ready", in: app)
-
-        let localWorkout = app.staticTexts["Replacement Linked Workout"]
-        reveal(localWorkout, in: app)
-        waitForElement(localWorkout)
-        localWorkout.tap()
-
-        XCTAssertTrue(
-            app.navigationBars["Replacement Linked Workout"]
-                .waitForExistence(timeout: 5)
-        )
+        let app = openReplacementWorkout(fixture: "wearable_inbox_replacement_retirement")
         XCTAssertFalse(
             app.staticTexts["Avg bpm"].exists,
             "Expiring the replacement tombstone should clear the retired Health link."
@@ -1055,11 +1046,15 @@ final class WorkingOutUITests: XCTestCase {
         )
     }
 
+    private func openBackupSettings(in app: XCUIApplication) {
+        openSettingsRoot(in: app)
+        openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
+    }
+
     func testBackupConfirmationsCanBeCanceledWithoutChangingHistory() {
         let app = launchApp(startTab: "home", fixture: "core_tabs")
         defer { app.terminate() }
-        openSettingsRoot(in: app)
-        openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
+        openBackupSettings(in: app)
 
         let confirmations: [(button: String, title: String)] = [
             ("Export Data", "Export Data?"),
@@ -1096,8 +1091,7 @@ final class WorkingOutUITests: XCTestCase {
     func testBackupExportOpensShareSheetAndCancellationDoesNotClaimSuccess() {
         let app = launchApp(startTab: "home", fixture: "core_tabs")
         defer { app.terminate() }
-        openSettingsRoot(in: app)
-        openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
+        openBackupSettings(in: app)
 
         app.buttons["Export Data"].tap()
         let confirmation = app.alerts["Export Data?"]
@@ -1130,8 +1124,7 @@ final class WorkingOutUITests: XCTestCase {
     func testBackupImportOpensDocumentPickerAndCanBeCanceled() {
         let app = launchApp(startTab: "home", fixture: "core_tabs")
         defer { app.terminate() }
-        openSettingsRoot(in: app)
-        openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
+        openBackupSettings(in: app)
 
         app.buttons["Import Data"].tap()
         let confirmation = app.alerts["Import Data?"]
@@ -1159,8 +1152,7 @@ final class WorkingOutUITests: XCTestCase {
     func testBackupDeduplicateShowsCompletionAndPreservesDistinctWorkouts() {
         let app = launchApp(startTab: "home", fixture: "core_tabs")
         defer { app.terminate() }
-        openSettingsRoot(in: app)
-        openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
+        openBackupSettings(in: app)
 
         app.buttons["Remove All Duplicates"].tap()
         let confirmation = app.alerts["Remove Duplicates?"]
@@ -1199,8 +1191,7 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Down 2.0 lbs over 7 days."].waitForExistence(timeout: 5))
 
         app.selectAppTab("Home")
-        openSettingsRoot(in: app)
-        openSettingsSubpage("Backup & Data", in: app, returnToSettings: false)
+        openBackupSettings(in: app)
         app.buttons["Delete All Data"].tap()
         let confirmation = app.alerts["Delete All Data?"]
         waitForElement(confirmation)
@@ -1529,7 +1520,7 @@ final class WorkingOutUITests: XCTestCase {
         waitForElement(inbox)
         let pendingCount = XCTNSPredicateExpectation(
             predicate: NSPredicate(
-                format: "label CONTAINS %@",
+                format: "label == %@",
                 "Workout Inbox, \(expectedPendingCount) pending"
             ),
             object: inbox
@@ -1540,6 +1531,7 @@ final class WorkingOutUITests: XCTestCase {
             "Expected \(expectedPendingCount) repaired wearable inbox item(s)."
         )
 
+        XCTAssertTrue(inbox.wait(for: \.isHittable, toEqual: true, timeout: 5))
         inbox.tap()
         XCTAssertTrue(app.navigationBars["Workout Inbox"].waitForExistence(timeout: 5))
         waitForElement(wearableInboxItems(in: app).firstMatch)
@@ -1565,11 +1557,33 @@ final class WorkingOutUITests: XCTestCase {
         )
     }
 
-    private func captureAppStoreScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+    private func recordCoachSet(in app: XCUIApplication, reps: Int) -> XCUIElement {
+        let field = app.textFields["Reps, optional"]
+        waitForElement(field)
+        field.tap()
+        field.typeText(String(reps))
+        XCTAssertEqual(field.value as? String, String(reps))
+        let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
+        if hide.exists && hide.isHittable { hide.tap() }
+        let save = app.buttons["coach.set.save"]
+        // Anchor gestures inside the Log Set sheet even in a short iPad window.
+        let header = app.navigationBars["Log Set"]
+        for _ in 0..<8 {
+            if save.exists && save.isHittable { break }
+            let top = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+            top.withOffset(CGVector(dx: 0, dy: 160)).press(
+                forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 12))
+            )
+        }
+        XCTAssertTrue(save.isHittable)
+        save.tapPastNumberPad(at: CGVector(dx: 0.2, dy: 0.5)) { !header.exists }
+        XCTAssertTrue(header.waitForNonExistence(timeout: 5), "Recording must close the editor")
+        // The prescription also contains “2 reps”. Only the completed result proves a save.
+        let recorded = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "coach.set.press.one", "Completed: \(reps) reps"
+        )).firstMatch
+        XCTAssertTrue(recorded.waitForExistence(timeout: 5))
+        return recorded
     }
 
     private func revealCoach(_ element: XCUIElement, in app: XCUIApplication, attempts: Int = 6) {

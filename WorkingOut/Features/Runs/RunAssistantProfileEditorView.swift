@@ -55,7 +55,7 @@ struct RunAssistantProfileEditorView: View {
                     HStack {
                         Text("Current Average Pace")
                         Spacer()
-                        Text(formatPace(draft.currentAveragePaceMinPerMile))
+                        Text(RunAssistantProfile.formatPace(draft.currentAveragePaceMinPerMile))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
@@ -66,7 +66,7 @@ struct RunAssistantProfileEditorView: View {
                     HStack {
                         Text("Pace Goal")
                         Spacer()
-                        Text(formatPace(draft.paceGoalMinPerMile))
+                        Text(RunAssistantProfile.formatPace(draft.paceGoalMinPerMile))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
@@ -91,16 +91,7 @@ struct RunAssistantProfileEditorView: View {
                     if draft.reminderEnabled {
                         DatePicker(
                             "Reminder Time",
-                            selection: Binding(
-                                get: {
-                                    Calendar.current.date(bySettingHour: draft.reminderHour, minute: draft.reminderMinute, second: 0, of: Date()) ?? Date()
-                                },
-                                set: { newValue in
-                                    let comps = Calendar.current.dateComponents([.hour, .minute], from: newValue)
-                                    draft.reminderHour = comps.hour ?? 7
-                                    draft.reminderMinute = comps.minute ?? 0
-                                }
-                            ),
+                            selection: $draft.reminderTime,
                             displayedComponents: .hourAndMinute
                         )
                     }
@@ -122,10 +113,22 @@ struct RunAssistantProfileEditorView: View {
             }
         }
     }
+}
 
-    private func formatPace(_ minPerMile: Double) -> String {
-        let mins = Int(minPerMile)
-        let secs = Int((minPerMile - Double(mins)) * 60)
-        return String(format: "%d:%02d /mi", mins, secs)
+extension RunAssistantProfile {
+    var reminderTime: Date {
+        get {
+            Calendar.current.date(bySettingHour: reminderHour, minute: reminderMinute, second: 0, of: Date()) ?? Date()
+        }
+        set {
+            let components = Calendar.current.dateComponents([.hour, .minute], from: newValue)
+            reminderHour = components.hour ?? 7
+            reminderMinute = components.minute ?? 0
+        }
+    }
+
+    static func formatPace(_ minPerMile: Double) -> String {
+        guard let seconds = Int(exactly: (minPerMile * 60).rounded()) else { return "—" }
+        return String(format: "%d:%02d /mi", seconds / 60, seconds % 60)
     }
 }

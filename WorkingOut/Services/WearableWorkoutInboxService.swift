@@ -164,7 +164,7 @@ enum WearableWorkoutInboxService {
 
         // Repair duplicate rows already created by older builds before touching
         // HealthKit. This also runs in UI-test mode and never changes Health data.
-        _ = repairLocalDuplicateInboxItems(context: context)
+        repairLocalDuplicateInboxItems(context: context)
         guard isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context),
               dependencies.canReadHealth() else { return 0 }
 
@@ -239,16 +239,26 @@ enum WearableWorkoutInboxService {
         observedAt: Date,
         context: ModelContext
     ) -> ReconciliationResult {
-        let existingItems: [HealthWorkoutInboxItem]
-        let sessions: [WorkoutSession]
         do {
-            existingItems = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
-            sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+            let inserted = try PersistenceSave.transaction(context) {
+                try applyChanges(importedWorkouts: importedWorkouts, deleted: deleted,
+                                 observedAt: observedAt, context: context)
+            }
+            return ReconciliationResult(inserted: inserted, didCommit: true)
         } catch {
-            // Never advance the anchor when local identity cannot be read.
+            // Never advance the anchor if local identity or the save failed.
             return ReconciliationResult(inserted: 0, didCommit: false)
         }
+    }
 
+    private static func applyChanges(
+        importedWorkouts: [ImportedWorkout],
+        deleted: [HealthKitManager.CardioWorkoutChanges.DeletedWorkout],
+        observedAt: Date,
+        context: ModelContext
+    ) throws -> Int {
+        let existingItems = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+        let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
         var allItems = existingItems
         var itemsByUUID: [String: HealthWorkoutInboxItem] = [:]
         for item in existingItems {
@@ -313,8 +323,7 @@ enum WearableWorkoutInboxService {
             where !deletedSet.contains(candidate.healthWorkoutUUID) {
             let deletionOwner: HealthWorkoutInboxItem? = {
                 guard let syncIdentifier = normalizedString(candidate.healthSyncIdentifier),
-                      let owners = deletionOwnersBySyncIdentifier[syncIdentifier],
-                      !owners.isEmpty else {
+                      let owners = deletionOwnersBySyncIdentifier[syncIdentifier] else {
                     return nil
                 }
 
@@ -372,6 +381,7 @@ enum WearableWorkoutInboxService {
                     continue
                 }
 
+                let before = knownHealthWorkoutUUIDs(for: matchingItem)
                 let wasAwaitingReplacement =
                     matchingItem.healthDeletionObservedAt != nil
                 let preferCandidateDetails = shouldPreferCandidateDetails(
@@ -396,7 +406,7 @@ enum WearableWorkoutInboxService {
                     preferCandidateDetails: preferCandidateDetails
                 )
                 matchingItem.healthDeletionObservedAt = nil
-                updateLinkedSession(for: matchingItem, sessions: sessions)
+                try updateLinkedSession(for: matchingItem, sessions: sessions, previousUUIDs: before)
                 for uuid in knownHealthWorkoutUUIDs(for: matchingItem) {
                     itemsByUUID[uuid] = matchingItem
                 }
@@ -426,7 +436,6 @@ enum WearableWorkoutInboxService {
         // Reconcile deletions after additions. Same-batch replacements promote
         // the new UUID immediately. Deletion-only batches retain a hidden local
         // tombstone for a grace period so a later replacement keeps its state.
-        var replacementItemsByDeletedUUID: [String: HealthWorkoutInboxItem] = [:]
         if !deletedSet.isEmpty {
             for item in allItems {
                 let before = knownHealthWorkoutUUIDs(for: item)
@@ -441,27 +450,9 @@ enum WearableWorkoutInboxService {
                     continue
                 }
 
-                setKnownHealthWorkoutUUIDs(
-                    remaining,
-                    on: item,
-                    preferredPrimary: remaining.contains(item.healthWorkoutUUID)
-                        ? item.healthWorkoutUUID
-                        : nil
-                )
+                setKnownHealthWorkoutUUIDs(remaining, on: item)
                 item.healthDeletionObservedAt = nil
-                for deletedUUID in removed {
-                    replacementItemsByDeletedUUID[deletedUUID] = item
-                }
-                updateLinkedSession(for: item, sessions: sessions)
-            }
-
-            for session in sessions {
-                guard let uuid = session.healthWorkoutUUID,
-                      deletedSet.contains(uuid) else { continue }
-
-                if let replacement = replacementItemsByDeletedUUID[uuid] {
-                    applyMetrics(from: replacement, to: session)
-                }
+                try updateLinkedSession(for: item, sessions: sessions, previousUUIDs: before)
             }
         }
 
@@ -472,20 +463,12 @@ enum WearableWorkoutInboxService {
                 continue
             }
 
-            let knownUUIDs = knownHealthWorkoutUUIDs(for: item)
-            for session in sessions where
-                session.id == item.linkedWorkoutSessionID ||
-                (session.healthWorkoutUUID.map(knownUUIDs.contains) ?? false) {
+            if let session = try linkedSession(for: item, sessions: sessions) {
                 clearHealthLink(on: session)
             }
             context.delete(item)
         }
-
-        let didCommit = PersistenceSave.commit(context, action: "sync wearable inbox")
-        return ReconciliationResult(
-            inserted: didCommit ? inserted : 0,
-            didCommit: didCommit
-        )
+        return inserted
     }
 
     #if DEBUG
@@ -509,27 +492,21 @@ enum WearableWorkoutInboxService {
 
     /// Consolidates duplicate app-local inbox rows left by older re-entrant
     /// syncs or strict Oura replacement matches. No HealthKit mutation occurs.
-    @discardableResult
-    private static func repairLocalDuplicateInboxItems(context: ModelContext) -> Int {
-        let items: [HealthWorkoutInboxItem]
-        let sessions: [WorkoutSession]
+    private static func repairLocalDuplicateInboxItems(context: ModelContext) {
         do {
-            items = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
-            guard needsConsolidationReview(items) else { return 0 }
-            sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+            let items = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+            guard needsConsolidationReview(items) else { return }
+            let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+            try PersistenceSave.transaction(context) {
+                _ = try consolidate(items) { duplicate, canonical in
+                    try updateLinkedSession(for: canonical, sessions: sessions,
+                                            previousUUIDs: knownHealthWorkoutUUIDs(for: duplicate))
+                    context.delete(duplicate)
+                }
+            }
         } catch {
-            return 0
+            return
         }
-
-        let kept = consolidate(items) { duplicate, canonical in
-            updateLinkedSession(for: canonical, sessions: sessions)
-            context.delete(duplicate)
-        }
-        let removedCount = items.count - kept.count
-        guard removedCount > 0 else { return 0 }
-        return PersistenceSave.commit(context, action: "repair wearable inbox duplicates")
-            ? removedCount
-            : 0
     }
 
     /// A first merge needs a shared identity, overlapping times or nearby starts.
@@ -585,8 +562,8 @@ enum WearableWorkoutInboxService {
 
     private static func consolidate(
         _ items: [HealthWorkoutInboxItem],
-        didMerge: (HealthWorkoutInboxItem, HealthWorkoutInboxItem) -> Void
-    ) -> [HealthWorkoutInboxItem] {
+        didMerge: (HealthWorkoutInboxItem, HealthWorkoutInboxItem) throws -> Void
+    ) rethrows -> [HealthWorkoutInboxItem] {
         let sortedItems = items.sorted {
             let leftScore = canonicalScore($0)
             let rightScore = canonicalScore($1)
@@ -597,15 +574,13 @@ enum WearableWorkoutInboxService {
         var canonicalItems: [HealthWorkoutInboxItem] = []
 
         for item in sortedItems {
-            guard let canonical = canonicalItems.first(where: {
-                canConsolidate($0, with: item)
-            }) else {
+            guard let canonical = consolidationTarget(for: item, in: canonicalItems) else {
                 canonicalItems.append(item)
                 continue
             }
 
             merge(item, into: canonical)
-            didMerge(item, canonical)
+            try didMerge(item, canonical)
         }
         return canonicalItems
     }
@@ -659,7 +634,6 @@ enum WearableWorkoutInboxService {
             item.alternateHealthWorkoutUUIDsRaw
                 .split(separator: "\n")
                 .map(String.init)
-                .filter { !$0.isEmpty }
         )
         if !item.healthWorkoutUUID.isEmpty {
             identifiers.insert(item.healthWorkoutUUID)
@@ -914,64 +888,48 @@ enum WearableWorkoutInboxService {
         }
     }
 
+    private static func importedWorkout(
+        from item: HealthWorkoutInboxItem,
+        overridingUUID: String? = nil
+    ) -> ImportedWorkout {
+        ImportedWorkout(
+            healthWorkoutUUID: overridingUUID ?? item.healthWorkoutUUID,
+            startDate: item.startDate,
+            endDate: item.endDate,
+            activityType: item.activityType,
+            duration: item.duration,
+            calories: item.calories,
+            avgHeartRate: item.avgHeartRate,
+            sourceName: item.sourceName,
+            sourceBundleIdentifier: item.sourceBundleIdentifier,
+            healthSyncIdentifier: item.healthSyncIdentifier,
+            healthSyncVersion: item.healthSyncVersion,
+            healthExternalUUID: item.healthExternalUUID
+        )
+    }
+
     private static func merge(
         _ duplicate: HealthWorkoutInboxItem,
         into canonical: HealthWorkoutInboxItem
     ) {
         let canonicalDeletionDate = canonical.healthDeletionObservedAt
         let duplicateDeletionDate = duplicate.healthDeletionObservedAt
-        let canonicalIsRetired = canonicalDeletionDate != nil
-        let duplicateIsRetired = duplicateDeletionDate != nil
-        let liveIdentifiers: Set<String>
-        switch (canonicalIsRetired, duplicateIsRetired) {
-        case (false, true):
-            liveIdentifiers = knownHealthWorkoutUUIDs(for: canonical)
-        case (true, false):
-            liveIdentifiers = knownHealthWorkoutUUIDs(for: duplicate)
-        default:
-            liveIdentifiers = knownHealthWorkoutUUIDs(for: canonical)
-                .union(knownHealthWorkoutUUIDs(for: duplicate))
+        // Consolidation visits all live rows first. A retired duplicate cannot revive its UUID.
+        let retiringAlias = canonicalDeletionDate == nil && duplicateDeletionDate != nil
+        var identifiers = knownHealthWorkoutUUIDs(for: canonical)
+        if !retiringAlias {
+            identifiers.formUnion(knownHealthWorkoutUUIDs(for: duplicate))
         }
 
-        let candidate = ImportedWorkout(
-            healthWorkoutUUID:
-                (!canonicalIsRetired && duplicateIsRetired)
-                ? canonical.healthWorkoutUUID
-                : duplicate.healthWorkoutUUID,
-            startDate: duplicate.startDate,
-            endDate: duplicate.endDate,
-            activityType: duplicate.activityType,
-            duration: duplicate.duration,
-            calories: duplicate.calories,
-            avgHeartRate: duplicate.avgHeartRate,
-            sourceName: duplicate.sourceName,
-            sourceBundleIdentifier: duplicate.sourceBundleIdentifier,
-            healthSyncIdentifier: duplicate.healthSyncIdentifier,
-            healthSyncVersion: duplicate.healthSyncVersion,
-            healthExternalUUID: duplicate.healthExternalUUID
+        let candidate = importedWorkout(
+            from: duplicate,
+            overridingUUID: retiringAlias ? canonical.healthWorkoutUUID : nil
         )
-        merge(
-            candidate,
-            into: canonical,
-            preferCandidateDetails:
-                canonicalIsRetired && !duplicateIsRetired
-                ? true
-                : (!duplicateIsRetired &&
-                    shouldPreferCandidateDetails(
-                        candidate,
-                        over: canonical,
-                        matchedDeletionOwner: false
-                    ))
+        let preferCandidate = duplicateDeletionDate == nil && shouldPreferCandidateDetails(
+            candidate, over: canonical, matchedDeletionOwner: false
         )
-
-        setKnownHealthWorkoutUUIDs(
-            liveIdentifiers,
-            on: canonical,
-            preferredPrimary:
-                canonicalIsRetired && !duplicateIsRetired
-                ? duplicate.healthWorkoutUUID
-                : canonical.healthWorkoutUUID
-        )
+        merge(candidate, into: canonical, preferCandidateDetails: preferCandidate)
+        setKnownHealthWorkoutUUIDs(identifiers, on: canonical)
 
         if canonicalDeletionDate == nil || duplicateDeletionDate == nil {
             canonical.healthDeletionObservedAt = nil
@@ -991,55 +949,33 @@ enum WearableWorkoutInboxService {
         }
     }
 
-    private static func canConsolidate(
-        _ first: HealthWorkoutInboxItem,
-        with second: HealthWorkoutInboxItem
-    ) -> Bool {
-        if first.status == .linked,
-           second.status == .linked,
-           let firstSessionID = first.linkedWorkoutSessionID,
-           let secondSessionID = second.linkedWorkoutSessionID,
-           firstSessionID != secondSessionID {
-            return false
+    private static func consolidationTarget(
+        for item: HealthWorkoutInboxItem,
+        in canonicalItems: [HealthWorkoutInboxItem]
+    ) -> HealthWorkoutInboxItem? {
+        let candidate = importedWorkout(from: item)
+        let identifiers = knownHealthWorkoutUUIDs(for: item)
+        return canonicalItems.first { canonical in
+            if canonical.status == .linked, item.status == .linked,
+               let linkedID = canonical.linkedWorkoutSessionID,
+               let itemID = item.linkedWorkoutSessionID, linkedID != itemID {
+                return false
+            }
+            // A live row wins the sort even when it predates the retired link.
+            if item.healthDeletionObservedAt != nil, canonical.healthDeletionObservedAt == nil,
+               isLowerSyncVersion(importedWorkout(from: canonical), than: item, validatedSourceLessIdentity: false) {
+                return false
+            }
+            return !knownHealthWorkoutUUIDs(for: canonical).isDisjoint(with: identifiers) ||
+                sameLogicalWorkout(canonical, candidate)
         }
-
-        if !knownHealthWorkoutUUIDs(for: first)
-            .isDisjoint(with: knownHealthWorkoutUUIDs(for: second)) {
-            return true
-        }
-
-        return sameLogicalWorkout(first, second)
     }
 
     private static func sameLogicalWorkout(
         _ item: HealthWorkoutInboxItem,
         _ candidate: ImportedWorkout
     ) -> Bool {
-        if sameStableIdentity(
-            firstBundle: item.sourceBundleIdentifier,
-            firstName: item.sourceName,
-            firstSyncIdentifier: item.healthSyncIdentifier,
-            firstExternalUUID: item.healthExternalUUID,
-            secondBundle: candidate.sourceBundleIdentifier,
-            secondName: candidate.sourceName,
-            secondSyncIdentifier: candidate.healthSyncIdentifier,
-            secondExternalUUID: candidate.healthExternalUUID
-        ) {
-            return true
-        }
-
-        if stableIdentityConflicts(
-            firstBundle: item.sourceBundleIdentifier,
-            firstName: item.sourceName,
-            firstSyncIdentifier: item.healthSyncIdentifier,
-            firstExternalUUID: item.healthExternalUUID,
-            secondBundle: candidate.sourceBundleIdentifier,
-            secondName: candidate.sourceName,
-            secondSyncIdentifier: candidate.healthSyncIdentifier,
-            secondExternalUUID: candidate.healthExternalUUID
-        ) {
-            return false
-        }
+        if let match = stableIdentityMatch(item, candidate) { return match }
 
         return sameOuraFingerprint(
             firstStart: item.startDate,
@@ -1070,122 +1006,25 @@ enum WearableWorkoutInboxService {
         )
     }
 
-    private static func sameLogicalWorkout(
-        _ first: HealthWorkoutInboxItem,
-        _ second: HealthWorkoutInboxItem
-    ) -> Bool {
-        if sameStableIdentity(
-            firstBundle: first.sourceBundleIdentifier,
-            firstName: first.sourceName,
-            firstSyncIdentifier: first.healthSyncIdentifier,
-            firstExternalUUID: first.healthExternalUUID,
-            secondBundle: second.sourceBundleIdentifier,
-            secondName: second.sourceName,
-            secondSyncIdentifier: second.healthSyncIdentifier,
-            secondExternalUUID: second.healthExternalUUID
-        ) {
-            return true
+    // Only unavailable comparisons can fall back to a fingerprint. An explicit conflict is final.
+    private static func stableIdentityMatch(
+        _ item: HealthWorkoutInboxItem,
+        _ candidate: ImportedWorkout
+    ) -> Bool? {
+        let source = sourceIdentity(bundle: item.sourceBundleIdentifier, name: item.sourceName)
+        guard !source.isEmpty,
+              source == sourceIdentity(bundle: candidate.sourceBundleIdentifier, name: candidate.sourceName) else {
+            return nil
         }
-
-        if stableIdentityConflicts(
-            firstBundle: first.sourceBundleIdentifier,
-            firstName: first.sourceName,
-            firstSyncIdentifier: first.healthSyncIdentifier,
-            firstExternalUUID: first.healthExternalUUID,
-            secondBundle: second.sourceBundleIdentifier,
-            secondName: second.sourceName,
-            secondSyncIdentifier: second.healthSyncIdentifier,
-            secondExternalUUID: second.healthExternalUUID
-        ) {
-            return false
+        if let sync = normalizedString(item.healthSyncIdentifier),
+           let candidateSync = normalizedString(candidate.healthSyncIdentifier) {
+            return sync == candidateSync
         }
-
-        return sameOuraFingerprint(
-            firstStart: first.startDate,
-            firstEnd: first.endDate,
-            firstDuration: first.duration,
-            firstActivity: first.activityType,
-            firstBundle: first.sourceBundleIdentifier,
-            firstName: first.sourceName,
-            secondStart: second.startDate,
-            secondEnd: second.endDate,
-            secondDuration: second.duration,
-            secondActivity: second.activityType,
-            secondBundle: second.sourceBundleIdentifier,
-            secondName: second.sourceName
-        ) || sameCrossSourceStrengthFingerprint(
-            firstStart: first.startDate,
-            firstEnd: first.endDate,
-            firstDuration: first.duration,
-            firstActivity: first.activityType,
-            firstBundle: first.sourceBundleIdentifier,
-            firstName: first.sourceName,
-            secondStart: second.startDate,
-            secondEnd: second.endDate,
-            secondDuration: second.duration,
-            secondActivity: second.activityType,
-            secondBundle: second.sourceBundleIdentifier,
-            secondName: second.sourceName
-        )
-    }
-
-    private static func sameStableIdentity(
-        firstBundle: String?,
-        firstName: String?,
-        firstSyncIdentifier: String?,
-        firstExternalUUID: String?,
-        secondBundle: String?,
-        secondName: String?,
-        secondSyncIdentifier: String?,
-        secondExternalUUID: String?
-    ) -> Bool {
-        let firstSource = sourceIdentity(bundle: firstBundle, name: firstName)
-        let secondSource = sourceIdentity(bundle: secondBundle, name: secondName)
-        guard !firstSource.isEmpty, firstSource == secondSource else {
-            return false
+        if let external = normalizedString(item.healthExternalUUID),
+           let candidateExternal = normalizedString(candidate.healthExternalUUID) {
+            return external == candidateExternal
         }
-
-        let firstSync = normalizedString(firstSyncIdentifier)
-        let secondSync = normalizedString(secondSyncIdentifier)
-        if let firstSync, let secondSync {
-            return firstSync == secondSync
-        }
-        let firstExternal = normalizedString(firstExternalUUID)
-        let secondExternal = normalizedString(secondExternalUUID)
-        if let firstExternal, let secondExternal {
-            return firstExternal == secondExternal
-        }
-        return false
-    }
-
-    private static func stableIdentityConflicts(
-        firstBundle: String?,
-        firstName: String?,
-        firstSyncIdentifier: String?,
-        firstExternalUUID: String?,
-        secondBundle: String?,
-        secondName: String?,
-        secondSyncIdentifier: String?,
-        secondExternalUUID: String?
-    ) -> Bool {
-        let firstSource = sourceIdentity(bundle: firstBundle, name: firstName)
-        let secondSource = sourceIdentity(bundle: secondBundle, name: secondName)
-        guard !firstSource.isEmpty, firstSource == secondSource else {
-            return false
-        }
-
-        let firstSync = normalizedString(firstSyncIdentifier)
-        let secondSync = normalizedString(secondSyncIdentifier)
-        if let firstSync, let secondSync {
-            return firstSync != secondSync
-        }
-
-        let firstExternal = normalizedString(firstExternalUUID)
-        let secondExternal = normalizedString(secondExternalUUID)
-        if let firstExternal, let secondExternal {
-            return firstExternal != secondExternal
-        }
-        return false
+        return nil
     }
 
     private static func sameOuraFingerprint(
@@ -1324,8 +1163,7 @@ enum WearableWorkoutInboxService {
         let normalizedBundle = bundle?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() ?? ""
-        if normalizedBundle == "com.ouraring.oura" ||
-            normalizedBundle.hasPrefix("com.ouraring.") {
+        if normalizedBundle.hasPrefix("com.ouraring.") {
             return true
         }
 
@@ -1356,78 +1194,85 @@ enum WearableWorkoutInboxService {
         }
     }
 
+    private enum LinkError: Error { case ambiguousSession }
+
+    /// A synced session UUID can identify multiple restored rows. Health identity
+    /// survives replacement via aliases, including the immediately retired UUID.
+    private static func linkedSession(
+        for item: HealthWorkoutInboxItem,
+        sessions: [WorkoutSession],
+        previousUUIDs: Set<String> = []
+    ) throws -> WorkoutSession? {
+        let known = knownHealthWorkoutUUIDs(for: item).union(previousUUIDs)
+        let exact = sessions.filter { $0.healthWorkoutUUID.map(known.contains) == true }
+        guard exact.count <= 1 else { throw LinkError.ambiguousSession }
+        if let match = exact.first { return match }
+
+        guard let id = item.linkedWorkoutSessionID else { return nil }
+        let linked = sessions.filter { $0.id == id }
+        guard linked.count <= 1, (linked.first?.healthWorkoutUUID ?? "").isEmpty else {
+            throw LinkError.ambiguousSession
+        }
+        return linked.first
+    }
+
     private static func updateLinkedSession(
         for item: HealthWorkoutInboxItem,
-        sessions: [WorkoutSession]
-    ) {
-        guard item.status == .linked else { return }
-        let knownUUIDs = knownHealthWorkoutUUIDs(for: item)
-        let session = item.linkedWorkoutSessionID.flatMap { linkedID in
-            sessions.first(where: { $0.id == linkedID })
-        } ?? sessions.first(where: {
-            guard let uuid = $0.healthWorkoutUUID else { return false }
-            return knownUUIDs.contains(uuid)
-        })
-
-        guard let session else { return }
+        sessions: [WorkoutSession],
+        previousUUIDs: Set<String> = []
+    ) throws {
+        guard item.status == .linked,
+              let session = try linkedSession(for: item, sessions: sessions, previousUUIDs: previousUUIDs) else { return }
         item.linkedWorkoutSessionID = session.id
         applyMetrics(from: item, to: session)
     }
 
-    /// Links an inbox item to an existing logged workout, attaching the wearable metrics.
+    /// Links the selected physical row, preserving any different existing Health link.
     @discardableResult
     static func link(_ item: HealthWorkoutInboxItem, to session: WorkoutSession, context: ModelContext) -> Bool {
-        applyMetrics(from: item, to: session)
-        item.status = .linked
-        item.linkedWorkoutSessionID = session.id
-        return PersistenceSave.commit(context, action: "link wearable workout")
-    }
-
-    /// Creates a new workout session from an inbox item and links it.
-    static func createSession(from item: HealthWorkoutInboxItem, context: ModelContext) -> WorkoutSession? {
-        let sessions: [WorkoutSession]
         do {
-            sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+            let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+            if let existing = try linkedSession(for: item, sessions: sessions), existing !== session { return false }
+            guard (session.healthWorkoutUUID ?? "").isEmpty ||
+                    session.healthWorkoutUUID.map(knownHealthWorkoutUUIDs(for: item).contains) == true else { return false }
+            try PersistenceSave.transaction(context) { attach(item, to: session) }
+            return true
         } catch {
-            // If local identity cannot be checked, fail closed instead of
-            // risking a second session for the same wearable workout.
-            return nil
+            return false
         }
-        let knownUUIDs = knownHealthWorkoutUUIDs(for: item)
-        if let existing = item.linkedWorkoutSessionID.flatMap({ linkedID in
-            sessions.first(where: { $0.id == linkedID })
-        }) ?? sessions.first(where: {
-            guard let uuid = $0.healthWorkoutUUID else { return false }
-            return knownUUIDs.contains(uuid)
-        }) {
-            applyMetrics(from: item, to: existing)
-            item.status = .linked
-            item.linkedWorkoutSessionID = existing.id
-            guard PersistenceSave.commit(
-                context,
-                action: "reuse workout from wearable"
-            ) else {
-                return nil
-            }
-            return existing
-        }
-
-        let session = WorkoutSession(
-            date: item.startDate,
-            title: activityDisplayName(for: item.activityType),
-            executionStatus: .completed
-        )
-        applyMetrics(from: item, to: session)
-        context.insert(session)
-        item.status = .linked
-        item.linkedWorkoutSessionID = session.id
-        guard PersistenceSave.commit(context, action: "create workout from wearable") else { return nil }
-        return session
     }
 
-    static func dismiss(_ item: HealthWorkoutInboxItem, context: ModelContext) {
-        item.status = .dismissed
-        _ = PersistenceSave.commit(context, action: "dismiss wearable workout")
+    private static func attach(_ item: HealthWorkoutInboxItem, to session: WorkoutSession) {
+        applyMetrics(from: item, to: session)
+        item.status = .linked
+        item.linkedWorkoutSessionID = session.id
+    }
+
+    static func createSession(from item: HealthWorkoutInboxItem, context: ModelContext) -> WorkoutSession? {
+        try? PersistenceSave.transaction(context) {
+            let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
+            if let existing = try linkedSession(for: item, sessions: sessions) {
+                attach(item, to: existing)
+                return existing
+            }
+            let session = WorkoutSession(
+                date: item.startDate,
+                title: activityDisplayName(for: item.activityType),
+                executionStatus: .completed
+            )
+            context.insert(session)
+            attach(item, to: session)
+            return session
+        }
+    }
+
+    static func dismiss(_ item: HealthWorkoutInboxItem, context: ModelContext) -> Bool {
+        do {
+            try PersistenceSave.transaction(context) { item.status = .dismissed }
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func applyMetrics(from item: HealthWorkoutInboxItem, to session: WorkoutSession) {

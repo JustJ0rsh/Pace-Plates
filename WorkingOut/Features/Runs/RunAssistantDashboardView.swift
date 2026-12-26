@@ -1,8 +1,6 @@
 import SwiftUI
 import SwiftData
-#if canImport(UIKit)
 import UIKit
-#endif
 
 struct RunAssistantDashboardView: View {
     enum AIApprovalResult {
@@ -112,9 +110,9 @@ struct RunAssistantDashboardView: View {
                 onFinished: { result in
                     switch result {
                     case .success(.saved):
-                        successMessage = "AI plan approved and saved."
+                        successMessage = "Plan approved and saved."
                     case .success(.started):
-                        successMessage = "AI plan approved, saved, and started."
+                        successMessage = "Plan approved, saved, and started."
                     case let .failure(error):
                         generationError = error.localizedDescription
                     }
@@ -172,56 +170,26 @@ struct RunAssistantDashboardView: View {
                 sessionSummary(session)
 
                 sessionActionsLayout {
-                    Button("Start Run") {
-                        onStartRun(ScheduledRunTarget(session: session))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityLabel("Start planned \(session.sessionType) run")
-                    .accessibilityHint("Opens live tracking with this session's targets")
-                    .accessibilityIdentifier("runAssistant.startPlannedRun")
+                    plannedRunButton(session)
 
                     if session.status == "completed" {
                         Button("Undo Complete") {
-                            RunAssistantService.shared.markSession(
-                                session.id,
-                                status: "pending",
-                                completionSource: nil,
-                                completedRunSessionID: nil,
-                                context: modelContext
-                            )
+                            changeStatus(session, to: "pending")
                         }
                         .buttonStyle(.bordered)
                     } else if session.status == "skipped" {
                         Button("Undo Skip") {
-                            RunAssistantService.shared.markSession(
-                                session.id,
-                                status: "pending",
-                                completionSource: nil,
-                                completedRunSessionID: nil,
-                                context: modelContext
-                            )
+                            changeStatus(session, to: "pending")
                         }
                         .buttonStyle(.bordered)
                     } else {
                         Button("Complete") {
-                            RunAssistantService.shared.markSession(
-                                session.id,
-                                status: "completed",
-                                completionSource: "manual",
-                                completedRunSessionID: nil,
-                                context: modelContext
-                            )
+                            changeStatus(session, to: "completed")
                         }
                         .buttonStyle(.bordered)
 
                         Button("Skip") {
-                            RunAssistantService.shared.markSession(
-                                session.id,
-                                status: "skipped",
-                                completionSource: "manual",
-                                completedRunSessionID: nil,
-                                context: modelContext
-                            )
+                            changeStatus(session, to: "skipped")
                         }
                         .buttonStyle(.bordered)
                     }
@@ -232,7 +200,7 @@ struct RunAssistantDashboardView: View {
                     .foregroundStyle(AppTheme.secondaryTextColor)
 
                 if let date = session.scheduledDate {
-                    Text(upcomingLabel(for: date))
+                    Text("Next Session · \(planDate(date))")
                         .font(.subheadline.bold())
                 }
                 sessionSummary(session)
@@ -240,13 +208,7 @@ struct RunAssistantDashboardView: View {
                 // Only "Start Run" is offered for a future session. We deliberately
                 // omit "Complete"/"Skip" here so a session on another day is never
                 // silently marked done from the today card.
-                Button("Start Run") {
-                    onStartRun(ScheduledRunTarget(session: session))
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityLabel("Start planned \(session.sessionType) run")
-                .accessibilityHint("Opens live tracking with this session's targets")
-                .accessibilityIdentifier("runAssistant.startPlannedRun")
+                plannedRunButton(session)
             } else {
                 Text("No upcoming sessions scheduled.")
                     .foregroundStyle(AppTheme.secondaryTextColor)
@@ -258,11 +220,14 @@ struct RunAssistantDashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    private func upcomingLabel(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return "Next Session · \(formatter.string(from: date))"
+    private func plannedRunButton(_ session: RunningPlanSession) -> some View {
+        Button("Start Run") {
+            onStartRun(ScheduledRunTarget(session: session))
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityLabel("Start planned \(session.sessionType) run")
+        .accessibilityHint("Opens live tracking with this session's targets")
+        .accessibilityIdentifier("runAssistant.startPlannedRun")
     }
 
     @ViewBuilder
@@ -313,10 +278,10 @@ struct RunAssistantDashboardView: View {
                 Text("No sessions scheduled for this week.")
                     .foregroundStyle(AppTheme.secondaryTextColor)
             } else {
-                ForEach(week) { session in
+                ForEach(week, id: \.persistentModelID) { session in
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(weekdayName(session)): \(session.sessionType.capitalized)")
+                            Text("\(weekdayName(weekdayNumber(session))): \(session.sessionType.capitalized)")
                                 .font(.subheadline.bold())
                             sessionSummary(session)
                                 .font(.caption)
@@ -331,13 +296,7 @@ struct RunAssistantDashboardView: View {
                                     .foregroundStyle(.green)
                                     .accessibilityLabel("Completed")
                                 Button("Undo") {
-                                    RunAssistantService.shared.markSession(
-                                        session.id,
-                                        status: "pending",
-                                        completionSource: nil,
-                                        completedRunSessionID: nil,
-                                        context: modelContext
-                                    )
+                                    changeStatus(session, to: "pending")
                                 }
                                 .font(.caption)
                                 .buttonStyle(.plain)
@@ -348,13 +307,7 @@ struct RunAssistantDashboardView: View {
                                     .foregroundStyle(.orange)
                                     .accessibilityLabel("Skipped")
                                 Button("Undo") {
-                                    RunAssistantService.shared.markSession(
-                                        session.id,
-                                        status: "pending",
-                                        completionSource: nil,
-                                        completedRunSessionID: nil,
-                                        context: modelContext
-                                    )
+                                    changeStatus(session, to: "pending")
                                 }
                                 .font(.caption)
                                 .buttonStyle(.plain)
@@ -362,9 +315,9 @@ struct RunAssistantDashboardView: View {
                         } else {
                             HStack(spacing: 8) {
                                 Menu {
-                                    Button("Easy") { RunAssistantService.shared.updateSessionIntensity(session.id, intensityLevel: "easy", context: modelContext) }
-                                    Button("Moderate") { RunAssistantService.shared.updateSessionIntensity(session.id, intensityLevel: "moderate", context: modelContext) }
-                                    Button("Hard") { RunAssistantService.shared.updateSessionIntensity(session.id, intensityLevel: "hard", context: modelContext) }
+                                    Button("Easy") { checkUpdate(RunAssistantService.shared.updateSessionIntensity(session.id, intensityLevel: "easy", context: modelContext)) }
+                                    Button("Moderate") { checkUpdate(RunAssistantService.shared.updateSessionIntensity(session.id, intensityLevel: "moderate", context: modelContext)) }
+                                    Button("Hard") { checkUpdate(RunAssistantService.shared.updateSessionIntensity(session.id, intensityLevel: "hard", context: modelContext)) }
                                 } label: {
                                     Text(session.intensityLevel.capitalized)
                                         .font(.caption)
@@ -375,13 +328,7 @@ struct RunAssistantDashboardView: View {
                                 }
 
                                 Button {
-                                    RunAssistantService.shared.markSession(
-                                        session.id,
-                                        status: "completed",
-                                        completionSource: "manual",
-                                        completedRunSessionID: nil,
-                                        context: modelContext
-                                    )
+                                    changeStatus(session, to: "completed")
                                 } label: {
                                     Image(systemName: "checkmark.circle")
                                 }
@@ -389,13 +336,7 @@ struct RunAssistantDashboardView: View {
                                 .accessibilityLabel("Mark completed")
 
                                 Button {
-                                    RunAssistantService.shared.markSession(
-                                        session.id,
-                                        status: "skipped",
-                                        completionSource: "manual",
-                                        completedRunSessionID: nil,
-                                        context: modelContext
-                                    )
+                                    changeStatus(session, to: "skipped")
                                 } label: {
                                     Image(systemName: "minus.circle")
                                 }
@@ -417,8 +358,8 @@ struct RunAssistantDashboardView: View {
     @ViewBuilder
     private func restDayMoveCard(_ plan: RunningPlan, weekIndex: Int) -> some View {
         let week = RunAssistantService.shared.sessionsForWeek(plan: plan, weekIndex: weekIndex)
-        let restWeekdays = Array(Set(week.filter { $0.sessionType == "rest" }.map { weekdayNumber($0) })).sorted()
-        let nonRestWeekdays = Array(Set(week.filter { $0.sessionType != "rest" }.map { weekdayNumber($0) })).sorted()
+        let restWeekdays = Array(Set(week.filter { $0.sessionType == "rest" && RunAssistantService.canMove($0) }.map { weekdayNumber($0) })).sorted()
+        let nonRestWeekdays = Array(Set(week.filter { $0.sessionType != "rest" && RunAssistantService.canMove($0) }.map { weekdayNumber($0) })).sorted()
 
         VStack(alignment: .leading, spacing: 10) {
             Text("Move Rest Days")
@@ -440,13 +381,13 @@ struct RunAssistantDashboardView: View {
 
                             Button("Move") {
                                 let destination = restDayTargets[restDay] ?? defaultTarget(for: restDay, candidates: nonRestWeekdays)
-                                RunAssistantService.shared.moveRestDay(
+                                checkUpdate(RunAssistantService.shared.moveRestDay(
                                     planID: plan.id,
                                     weekIndex: weekIndex,
                                     fromWeekday: restDay,
                                     toWeekday: destination,
                                     context: modelContext
-                                )
+                                ))
                             }
                             .buttonStyle(.bordered)
                         }
@@ -627,7 +568,7 @@ struct RunAssistantDashboardView: View {
                 .buttonStyle(.bordered)
             }
 
-            ForEach(plans.filter { !$0.isArchived }) { plan in
+            ForEach(plans.filter { !$0.isArchived }, id: \.persistentModelID) { plan in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(plan.name)
@@ -635,7 +576,7 @@ struct RunAssistantDashboardView: View {
                         Text(plan.isActive ? "Active" : "Saved")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondaryTextColor)
-                        Text("\(plan.source == "ai" ? "AI" : "Built-in") • Started \(formatPlanStartDate(plan.startDate))")
+                        Text("\(plan.source == "ai" ? "AI" : "Built-in") • Started \(planDate(plan.startDate))")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondaryTextColor)
                     }
@@ -644,13 +585,13 @@ struct RunAssistantDashboardView: View {
 
                     if !plan.isActive {
                         Button("Activate") {
-                            RunAssistantService.shared.setActivePlan(plan.id, context: modelContext)
+                            checkUpdate(RunAssistantService.shared.setActivePlan(plan.id, context: modelContext))
                         }
                         .buttonStyle(.bordered)
                     }
 
                     Button("Archive") {
-                        RunAssistantService.shared.archivePlan(plan.id, context: modelContext)
+                        checkUpdate(RunAssistantService.shared.archivePlan(plan.id, context: modelContext))
                     }
                     .buttonStyle(.bordered)
                 }
@@ -661,6 +602,19 @@ struct RunAssistantDashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.secondaryBackgroundColor)
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func checkUpdate(_ saved: Bool) {
+        if !saved {
+            generationError = "Couldn’t update this plan. Check for duplicate records and try again."
+        }
+    }
+
+    private func changeStatus(_ session: RunningPlanSession, to status: String) {
+        checkUpdate(RunAssistantService.shared.markSession(
+            session.id, status: status, completionSource: status == "pending" ? nil : "manual",
+            context: modelContext
+        ))
     }
 
     private func reconcileIfPossible() {
@@ -706,24 +660,6 @@ struct RunAssistantDashboardView: View {
         }.first
     }
 
-    private func weekdayName(_ session: RunningPlanSession) -> String {
-        let day = weekdayNumber(session)
-        return weekdayName(day)
-    }
-
-    private func weekdayName(_ weekday: Int) -> String {
-        switch weekday {
-        case 1: return "Sun"
-        case 2: return "Mon"
-        case 3: return "Tue"
-        case 4: return "Wed"
-        case 5: return "Thu"
-        case 6: return "Fri"
-        case 7: return "Sat"
-        default: return "Day"
-        }
-    }
-
     private func weekdayNumber(_ session: RunningPlanSession) -> Int {
         guard let date = session.scheduledDate else { return 1 }
         return RunAssistantWeekday.weekday(of: date)
@@ -739,7 +675,7 @@ struct RunAssistantDashboardView: View {
         } else {
             let parts = [
                 miles > 0.01 ? "\(String(format: "%.2f", miles)) mi" : nil,
-                minutes >= 1 ? "\(Int(minutes)) min" : nil
+                minutes >= 1 ? "\(String(format: "%.0f", minutes.rounded(.down))) min" : nil
             ].compactMap { $0 }
 
             if parts.isEmpty {
@@ -782,7 +718,7 @@ struct RunAssistantDashboardView: View {
         restDayTargets = next
     }
 
-    private func formatPlanStartDate(_ date: Date) -> String {
+    private func planDate(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
@@ -790,11 +726,9 @@ struct RunAssistantDashboardView: View {
     }
 
     private func openSettings() {
-        #if canImport(UIKit)
         if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
         }
-        #endif
     }
 }
 
@@ -808,6 +742,8 @@ private struct RunAssistantBuiltInPlanSheet: View {
     @State private var selectedTemplateID: String? = nil
     @State private var showAllPlans: Bool = false
     @State private var isSaving: Bool = false
+
+    @State private var saveFailed = false
 
     private var rankedTemplates: [RunPlanTemplateDescriptor] {
         RunAssistantService.shared.recommendedTemplates(for: profile)
@@ -865,6 +801,9 @@ private struct RunAssistantBuiltInPlanSheet: View {
                 .padding()
                 .padding(.bottom, 96)
             }
+            .alert("Couldn’t save this plan. Please try again.", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) {}
+            }
             .navigationTitle("Add Pre-Made Plan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -901,16 +840,13 @@ private struct RunAssistantBuiltInPlanSheet: View {
     private func createPlan(activate: Bool) {
         guard let selectedTemplate else { return }
         isSaving = true
-        let plan = RunAssistantService.shared.createPlan(
-            from: selectedTemplate,
-            profile: profile,
-            startDate: Date(),
-            context: modelContext
-        )
-        if activate {
-            RunAssistantService.shared.setActivePlan(plan.id, context: modelContext)
+        defer { isSaving = false }
+        guard RunAssistantService.shared.createPlan(
+            from: selectedTemplate, profile: profile, startDate: Date(), context: modelContext, activate: activate
+        ) != nil else {
+            saveFailed = true
+            return
         }
-        isSaving = false
         onFinished(activate)
         dismiss()
     }
@@ -933,7 +869,6 @@ private struct RunAssistantAIGenerationSheet: View {
     @State private var isSaving: Bool = false
     @State private var draft: RunAssistantAIService.PlanDraft? = nil
     @State private var localError: String? = nil
-    @State private var generationID: Int = 0
     @State private var streamingOpacity: Double = 0.5
     @State private var waitingForFirstChunk: Bool = true
     @State private var displayedStreamText: String = ""
@@ -984,6 +919,10 @@ private struct RunAssistantAIGenerationSheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             VStack(alignment: .leading, spacing: 6) {
+                                if draft.isBuiltIn {
+                                    Label("AI generation reached its limit. This is a built-in plan adjusted to your profile.", systemImage: "info.circle")
+                                        .font(.callout)
+                                }
                                 Text(draft.name)
                                     .font(.title3.bold())
                                 Text("\(draft.durationWeeks) weeks • \(draft.primaryGoal.capitalized) • \(draft.daysPerWeek) days/week")
@@ -1035,7 +974,7 @@ private struct RunAssistantAIGenerationSheet: View {
                     }
                 }
             }
-            .navigationTitle(title)
+            .navigationTitle(draft?.isBuiltIn == true ? "Built-in Plan" : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1044,7 +983,7 @@ private struct RunAssistantAIGenerationSheet: View {
             }
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+            .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             .appBackground(AppTheme.gradientRuns)
             .foregroundColor(AppTheme.textColor)
             .safeAreaInset(edge: .bottom) {
@@ -1086,7 +1025,7 @@ private struct RunAssistantAIGenerationSheet: View {
                     )
                 }
             }
-            .task(id: generationID) {
+            .task {
                 await generateDraft()
             }
         }
@@ -1119,7 +1058,6 @@ private struct RunAssistantAIGenerationSheet: View {
             displayedStreamText = sanitizeStreamPreview(fullBufferedStreamText)
             isLoading = false
         } catch is CancellationError {
-            // Expected when the user regenerates while a generation is in-flight.
             isLoading = false
         } catch {
             localError = error.localizedDescription
@@ -1293,24 +1231,23 @@ private struct RunAssistantAIGenerationSheet: View {
     }
 
     private func formatPaceMinSec(_ minPerMile: Double) -> String {
-        guard minPerMile.isFinite, minPerMile > 0 else { return "--:--" }
-        let totalSeconds = Int((minPerMile * 60.0).rounded())
+        guard minPerMile > 0, let totalSeconds = Int(exactly: (minPerMile * 60).rounded()) else { return "--:--" }
         let mins = totalSeconds / 60
         let secs = totalSeconds % 60
         return String(format: "%d:%02d", mins, secs)
     }
+}
 
-    private func weekdayName(_ weekday: Int) -> String {
-        switch weekday {
-        case 1: return "Sun"
-        case 2: return "Mon"
-        case 3: return "Tue"
-        case 4: return "Wed"
-        case 5: return "Thu"
-        case 6: return "Fri"
-        case 7: return "Sat"
-        default: return "Day"
-        }
+private func weekdayName(_ weekday: Int) -> String {
+    switch weekday {
+    case 1: return "Sun"
+    case 2: return "Mon"
+    case 3: return "Tue"
+    case 4: return "Wed"
+    case 5: return "Thu"
+    case 6: return "Fri"
+    case 7: return "Sat"
+    default: return "Day"
     }
 }
 

@@ -3,17 +3,23 @@ import GameKit
 import UIKit
 
 final class GameCenterService: NSObject {
-    static let shared = GameCenterService()
+    static let shared = GameCenterService(now: { .now })
+    static let signInTimeout: Duration = .seconds(8)
     private static let communityAccessKey = "gameCenterCommunityAccessEnabled"
     private let communityConsent = CommunityConsent(
         readEnabled: { UserDefaults.standard.bool(forKey: GameCenterService.communityAccessKey) },
         writeEnabled: { UserDefaults.standard.set($0, forKey: GameCenterService.communityAccessKey) }
     )
 
-    private(set) var isAuthenticated: Bool = GKLocalPlayer.local.isAuthenticated
+    var isAuthenticated: Bool { GKLocalPlayer.local.isAuthenticated }
+    private let now: () -> ContinuousClock.Instant
+    private var authentication: (id: UUID, retryAt: ContinuousClock.Instant)?
+    private weak var signInController: UIViewController?
+    private var pendingDestination: GKGameCenterViewControllerState?
+    private var authenticationCallbacks: [(Error?) -> Void] = []
     private var apObserver: NSKeyValueObservation? = nil
 
-    private override init() { }
+    init(now: @escaping () -> ContinuousClock.Instant) { self.now = now }
 
     var isCommunityAccessEnabled: Bool {
         communityConsent.isEnabled
@@ -23,23 +29,51 @@ final class GameCenterService: NSObject {
     /// further scores/achievements are uploaded and the on-screen dot is hidden.
     func disableCommunityAccess() {
         communityConsent.setEnabled(false)
+        authentication = nil
+        pendingDestination = nil
+        authenticationCallbacks.removeAll()
         apObserver?.invalidate()
         apObserver = nil
         GKAccessPoint.shared.isActive = false
     }
 
     // MARK: - Authentication
-    func authenticate(presenting viewController: UIViewController? = nil, completion: ((Error?) -> Void)? = nil) {
+    private func authenticate(
+        presenting viewController: UIViewController? = nil,
+        destination: GKGameCenterViewControllerState? = nil,
+        completion: ((Error?) -> Void)? = nil
+    ) {
         guard isCommunityAccessEnabled else { completion?(nil); return }
-        GKLocalPlayer.local.authenticateHandler = { [weak self] authVC, error in
-            if let authVC {
-                if let presenter = viewController ?? GameCenterService.topViewController() {
-                    presenter.present(authVC, animated: true)
-                }
-            } else {
-                self?.isAuthenticated = GKLocalPlayer.local.isAuthenticated
-                completion?(error)
+        if let completion { authenticationCallbacks.append(completion) }
+        if let destination { pendingDestination = destination }
+        // Keep a delayed sign-in valid until the user explicitly retries.
+        if let authentication {
+            guard destination != nil, now() >= authentication.retryAt,
+                  signInController?.presentingViewController == nil else { return }
+        }
+        let id = UUID()
+        authentication = (id, now() + Self.signInTimeout)
+        GKLocalPlayer.local.authenticateHandler = { [weak self, weak viewController] authVC, error in
+            guard let self, authentication?.id == id else { return }
+            if let authVC, let presenter = viewController ?? GameCenterService.topViewController() {
+                guard signInController?.presentingViewController == nil else { return }
+                signInController = authVC
+                presenter.present(authVC, animated: true)
+                return
             }
+            finishAuthentication(error ?? (isAuthenticated ? nil : CocoaError(.userCancelled)))
+        }
+    }
+
+    private func finishAuthentication(_ error: Error?) {
+        authentication = nil
+        let destination = pendingDestination
+        pendingDestination = nil
+        let callbacks = authenticationCallbacks
+        authenticationCallbacks.removeAll()
+        for callback in callbacks { callback(error) }
+        if let destination, error == nil, isCommunityAccessEnabled, isAuthenticated {
+            presentAccessPoint(state: destination)
         }
     }
 
@@ -49,7 +83,7 @@ final class GameCenterService: NSObject {
     ) {
         communityConsent.setEnabled(true)
 
-        if isAuthenticated || GKLocalPlayer.local.isAuthenticated {
+        if isAuthenticated {
             completion?(nil)
             return
         }
@@ -58,39 +92,35 @@ final class GameCenterService: NSObject {
     }
 
     // MARK: - UI Presentation (modern: Access Point trigger, no deprecated controllers)
-    func presentLeaderboards(leaderboardID: String? = nil, from presenter: UIViewController? = nil) {
-        guard isCommunityAccessEnabled else { return }
-        guard isAuthenticated || GKLocalPlayer.local.isAuthenticated else {
-            authenticate(presenting: presenter) { [weak self] error in
-                guard error == nil, GKLocalPlayer.local.isAuthenticated else { return }
-                self?.presentLeaderboards(leaderboardID: leaderboardID, from: presenter)
-            }
-            return
-        }
-
-        presentAccessPoint(state: .leaderboards)
+    func presentLeaderboards(from presenter: UIViewController? = nil) {
+        present(.leaderboards, from: presenter)
     }
 
     func presentAchievements(from presenter: UIViewController? = nil) {
+        present(.achievements, from: presenter)
+    }
+
+    private func present(_ state: GKGameCenterViewControllerState, from presenter: UIViewController?) {
         guard isCommunityAccessEnabled else { return }
-        guard isAuthenticated || GKLocalPlayer.local.isAuthenticated else {
-            authenticate(presenting: presenter) { [weak self] error in
-                guard error == nil, GKLocalPlayer.local.isAuthenticated else { return }
-                self?.presentAchievements(from: presenter)
-            }
+        guard isAuthenticated else {
+            authenticate(presenting: presenter, destination: state)
             return
         }
-
-        presentAccessPoint(state: .achievements)
+        // The player can sign in elsewhere before GameKit delivers our callback.
+        pendingDestination = state
+        finishAuthentication(nil)
     }
 
     // MARK: - Score Reporting
     func reportScore(_ value: Int64, to leaderboardID: String, completion: ((Error?) -> Void)? = nil) {
         performWithCommunityConsent(prepare: { ready in
-            if self.isAuthenticated || GKLocalPlayer.local.isAuthenticated {
+            if self.isAuthenticated {
                 ready(())
             } else {
-                self.authenticate { _ in ready(()) }
+                self.authenticate { error in
+                    if let error { completion?(error) }
+                    else if self.isAuthenticated { ready(()) }
+                }
             }
         }, submit: { _ in
             GKLeaderboard.submitScore(Int(value),
@@ -153,17 +183,15 @@ final class GameCenterService: NSObject {
         })
     }
 
-    // Convert kg to lbs
     private func lbs(from weight: Double, unit: String) -> Double {
         if unit.lowercased() == "kg" { return weight * 2.20462 }
         return weight
     }
 
     // Submit strength PRs and volume for a given session
-    func reportStrengthForSession(exerciseLogs: [ExerciseLog]?, preferredWeightUnit: String = "lbs") {
+    func reportStrengthForSession(exerciseLogs: [ExerciseLog]?) {
         guard let logs = exerciseLogs, !logs.isEmpty else { return }
 
-        // Session totals / PRs (in lbs)
         var bestBench: Double = 0
         var bestSquat: Double = 0
         var bestDeadlift: Double = 0
@@ -182,10 +210,11 @@ final class GameCenterService: NSObject {
             if name.contains("deadlift") { bestDeadlift = max(bestDeadlift, weightLbs) }
         }
 
-        if bestBench > 0 { reportScore(Int64(bestBench.rounded()), to: Board.bench.rawValue) }
-        if bestSquat > 0 { reportScore(Int64(bestSquat.rounded()), to: Board.squat.rawValue) }
-        if bestDeadlift > 0 { reportScore(Int64(bestDeadlift.rounded()), to: Board.deadlift.rawValue) }
-        if sessionVolumeLbs > 0 { reportScore(Int64(sessionVolumeLbs.rounded()), to: Board.bestSessionVolume.rawValue) }
+        for (value, board) in [(bestBench, Board.bench), (bestSquat, .squat), (bestDeadlift, .deadlift), (sessionVolumeLbs, .bestSessionVolume)] {
+            if let score = Int64(exactly: value.rounded()), score > 0 {
+                reportScore(score, to: board.rawValue)
+            }
+        }
     }
 
     /// The run boards compare running only. Rides, walks and other cardio are never submitted.
@@ -198,14 +227,12 @@ final class GameCenterService: NSObject {
         guard Self.countsTowardRunLeaderboards(activityType), distance > 0, duration > 0 else { return }
 
         // Longest run leaderboard expects miles with 2 decimals (format DECIMAL_POINT_2_PLACE)
-        let miles: Double = distanceUnit.lowercased() == "km" ? (distance / 1.60934) : distance
-        let longestRunScaled = Int64((miles * 100).rounded())
-        if longestRunScaled > 0 { reportScore(longestRunScaled, to: Board.longestRun.rawValue) }
+        let miles = UnitConverter.distance(distance, from: distanceUnit, to: "mi")
+        if let longestRunScaled = Int64(exactly: (miles * 100).rounded()), longestRunScaled > 0 { reportScore(longestRunScaled, to: Board.longestRun.rawValue) }
 
         // Fastest run leaderboard expects pace minutes per mile with 2 decimals, sorted ascending
         let minutesPerMile: Double = (duration / 60.0) / max(miles, 0.0001)
-        let fastestScaled = Int64((minutesPerMile * 100).rounded())
-        if fastestScaled > 0 { reportScore(fastestScaled, to: Board.fastestRun.rawValue) }
+        if let fastestScaled = Int64(exactly: (minutesPerMile * 100).rounded()), fastestScaled > 0 { reportScore(fastestScaled, to: Board.fastestRun.rawValue) }
     }
 
     // MARK: - VC helper
@@ -235,7 +262,6 @@ final class GameCenterService: NSObject {
         let previous = ap.isActive
         ap.isActive = true
 
-        // Clean up any previous observer
         apObserver?.invalidate()
         apObserver = ap.observe(\.isPresentingGameCenter, options: [.new]) { [weak self] _, change in
             guard let presenting = change.newValue else { return }

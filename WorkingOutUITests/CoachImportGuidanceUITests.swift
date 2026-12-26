@@ -4,10 +4,7 @@ import XCTest
 final class CoachImportGuidanceUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
     override func record(_ issue: XCTIssue) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "Import guidance issue \(Date().timeIntervalSince1970)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("Import guidance issue \(Date().timeIntervalSince1970)")
         super.record(issue)
     }
 
@@ -99,15 +96,17 @@ final class CoachImportGuidanceUITests: XCTestCase {
         let runID = String(run.identifier.dropFirst("coach.today.session.".count))
         XCTAssertNotNil(UUID(uuidString: liftID)); XCTAssertNotNil(UUID(uuidString: runID))
         XCTAssertNotEqual(liftID, runID)
-        selectTab("Workouts", in: app)
+        app.selectUniqueTab("Workouts")
         reveal(app.buttons["workouts.planned.session.\(liftID)"], in: app)
         tap(app.buttons["workouts.planned.all"], in: app)
+        XCTAssertTrue(app.staticTexts["workouts.planned.list"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["workouts.planned.session.\(liftID)"].waitForExistence(timeout: 5))
-        selectTab("Runs", in: app)
+        app.selectUniqueTab("Runs")
         reveal(app.buttons["runs.planned.session.\(runID)"], in: app)
         tap(app.buttons["runs.planned.all"], in: app)
+        XCTAssertTrue(app.staticTexts["runs.planned.list"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["runs.planned.session.\(runID)"].waitForExistence(timeout: 5), "Both tabs must reuse the exact imported occurrence IDs, including their full lists.")
-        selectTab("Coach", in: app)
+        app.selectUniqueTab("Coach")
         tap(app.buttons["Plan options"], in: app)
         tap(app.buttons["Delete Program"], in: app)
         let sheet = app.sheets.firstMatch
@@ -181,11 +180,6 @@ final class CoachImportGuidanceUITests: XCTestCase {
     }
     private func tap(_ element: XCUIElement, in app: XCUIApplication) {
         reveal(element, in: app); element.tap()
-    }
-    private func selectTab(_ title: String, in app: XCUIApplication) {
-        let bottom = app.tabBars.buttons[title]
-        let tab = bottom.exists ? bottom : app.buttons[title].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 5)); tab.tap()
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, requiresHitTarget: Bool = true) {
         if !element.exists { _ = element.waitForExistence(timeout: 3) }

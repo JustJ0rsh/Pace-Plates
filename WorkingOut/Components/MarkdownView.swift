@@ -2,7 +2,6 @@ import SwiftUI
 
 struct MarkdownView: View {
     let text: String
-    @State private var showingCitations = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -14,16 +13,35 @@ struct MarkdownView: View {
         .lineSpacing(4)
     }
     
-    private var processedLines: [ProcessedLine] {
-        lines.map { line in
-            ProcessedLine(
-                content: line,
-                type: determineLineType(line),
-                citations: extractCitations(line)
-            )
+    var processedLines: [ProcessedLine] {
+        var result: [ProcessedLine] = []
+        var fenceLength = 0
+        var code: [String] = []
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let ticks = trimmed.prefix { $0 == "`" }.count
+            if fenceLength > 0 {
+                if ticks >= fenceLength && ticks == trimmed.count {
+                    result.append(.init(content: code.joined(separator: "\n"), type: .code, citations: []))
+                    fenceLength = 0
+                    code.removeAll()
+                } else {
+                    code.append(line)
+                }
+            } else if ticks >= 3 && !trimmed.dropFirst(ticks).contains("`") {
+                fenceLength = ticks
+            } else if line.hasPrefix("    ") || line.hasPrefix("\t") {
+                result.append(.init(content: line, type: .code, citations: []))
+            } else {
+                result.append(.init(content: line, type: determineLineType(line), citations: extractCitations(line)))
+            }
         }
+        if fenceLength > 0 {
+            result.append(.init(content: code.joined(separator: "\n"), type: .code, citations: []))
+        }
+        return result
     }
-    
+
     @ViewBuilder
     private func renderLine(_ line: ProcessedLine) -> some View {
         switch line.type {
@@ -64,7 +82,7 @@ struct MarkdownView: View {
             }
             
         case .code:
-            Text(codeBlockText(line.content))
+            Text(verbatim: line.content)
                 .font(.system(.body, design: .monospaced))
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -116,7 +134,7 @@ struct MarkdownView: View {
         }
     }
     
-    enum LineType {
+    enum LineType: Equatable {
         case empty
         case heading(level: Int)
         case bullet
@@ -137,7 +155,6 @@ struct MarkdownView: View {
         if trimmed.isEmpty { return .empty }
         if let level = headingLevel(line) { return .heading(level: level) }
         if bulletBody(line) != nil { return .bullet }
-        if isCodeBlock(line) { return .code }
         if trimmed == "---" || trimmed == "===" { return .divider }
         
         return .regular
@@ -204,34 +221,17 @@ struct MarkdownView: View {
         return nil
     }
     
-    private func isCodeBlock(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return trimmed.hasPrefix("```") || trimmed.hasPrefix("    ")
-    }
-    
-    private func codeBlockText(_ line: String) -> String {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("```") {
-            return String(trimmed.dropFirst(3))
-        }
-        return line
-    }
-
     private func attributed(_ text: String) -> AttributedString {
-        // Try to parse the text as markdown, with better error handling
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         
         do {
-            // First try with inline-only parsing for better inline formatting
             let result = try AttributedString(markdown: text, options: options)
             return result
         } catch {
-            // Fallback: try standard markdown parsing
             if let a = try? AttributedString(markdown: text) { 
                 return a 
             }
-            // If all else fails, return plain text
             return AttributedString(text)
         }
     }

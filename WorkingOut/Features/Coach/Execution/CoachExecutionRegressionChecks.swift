@@ -109,6 +109,42 @@ enum CoachExecutionRegressionChecks {
         let reopened = try container("restored.store")
         let reopenedExecutions = try reopened.mainContext.fetch(FetchDescriptor<CoachSessionExecution>())
         try require(reopenedExecutions.first?.id == execution.id, "on-disk store can reopen with preserved execution")
+        let reopenedContext = reopened.mainContext
+        let recoveredExecution = reopenedExecutions[0]
+        let originalData = recoveredExecution.snapshotData
+        recoveredExecution.snapshotData = Data("broken local draft".utf8)
+        do {
+            try CoachExecutionCoordinator.save(.init(), execution: recoveredExecution, context: reopenedContext)
+            throw CoachRepositoryError.invalidValue("unreadable draft overwritten")
+        } catch is DecodingError { count += 1 }
+        try require(try reopenedContext.fetchCount(FetchDescriptor<ExerciseLog>()) == restoredLogs.count + 1 &&
+                    recoveredExecution.snapshotData == Data("broken local draft".utf8), "failed draft recovery preserves projected logs and source bytes")
+        recoveredExecution.snapshotData = originalData
+        let sibling = WorkoutSession(id: workout.id, title: "Duplicate workout")
+        sibling.notes = "Untouched"
+        reopenedContext.insert(sibling)
+        let siblingExecution = CoachSessionExecution()
+        siblingExecution.id = execution.id
+        siblingExecution.plannedSessionID = second.id
+        reopenedContext.insert(siblingExecution)
+        try reopenedContext.save()
+        let reopenedResult = try CoachRepository(context: reopenedContext).beginExecution(occurrenceID: first.id)
+        try require(reopenedResult.persistentModelID == recoveredExecution.persistentModelID, "duplicate execution IDs retain occurrence identity")
+        var edit = restoredSnapshot
+        edit.notes = "Selected workout"
+        try CoachExecutionCoordinator.save(edit, execution: recoveredExecution, context: reopenedContext)
+        try require(sibling.notes == "Untouched" && (sibling.exerciseLogs ?? []).isEmpty,
+                    "matching reverse links protect unrelated rows sharing a workout ID")
+        sibling.coachExecutionID = recoveredExecution.id
+        sibling.plannedSessionID = recoveredExecution.plannedSessionID
+        try reopenedContext.save()
+        let beforeAmbiguousEdit = recoveredExecution.snapshotData
+        do {
+            try CoachExecutionCoordinator.save(.init(), execution: recoveredExecution, context: reopenedContext)
+            throw CoachRepositoryError.invalidValue("ambiguous reverse workout links accepted")
+        } catch CoachRepositoryError.ambiguousRecord { count += 1 }
+        try require(recoveredExecution.snapshotData == beforeAmbiguousEdit && sibling.notes == "Untouched",
+                    "ambiguous workout links leave the draft and unrelated workout intact")
         try CoachDeletionService.detachActual(workoutID: workout.id, context: context)
         context.delete(workout); try context.save()
         let terminal = try CoachExecutionCoordinator.startStrength(first, context: context)
@@ -148,6 +184,12 @@ enum CoachExecutionRegressionChecks {
             "saving after permission revocation retains measured-distance provenance and actual distance")
         var intervals = CoachRunIntervalState(steps: runTarget.structuredSteps!, prescriptionRevisionID: runExecution.prescriptionRevisionID)
         intervals.observe(duration: 60, meters: nil)
+        var oversized = intervals
+        oversized.results[0].activeDuration = 1e100
+        try require(!oversized.isValid, "a finite duration beyond whole-second storage is invalid")
+        var damagedRest = CoachRestTimerState(setResultID: "test", seconds: 60)
+        damagedRest.pausedRemaining = 1e100
+        try require(!damagedRest.isValid && damagedRest.remaining() == 0, "unrepresentable paused rest cannot be displayed or scheduled")
         let runID = UUID(), runStart = Date().addingTimeInterval(-70)
         let checkpoint = RunRecoverySnapshot(sessionID: runID, startDate: runStart, duration: 70, distanceMeters: 0,
             distanceUnit: "km", activityType: "running", plannedTarget: runTarget, points: [], intervalState: intervals,
@@ -164,18 +206,98 @@ enum CoachExecutionRegressionChecks {
         try require(recovered?.sessionID == runID && recovered?.intervalState?.results.first?.distanceMeters == nil,
             "deliberate active-run backup restores partial interval progress and unknown distance")
         let actualRun = RunningSession(id: runID, distance: 0, duration: 70)
-        actualRun.hasMeasuredDistance = false; runContext.insert(actualRun)
+        actualRun.hasMeasuredDistance = false
         var wrongRevision = intervals; wrongRevision.prescriptionRevisionID = UUID()
-        try rejects("run intervals from another revision") { try CoachExecutionCoordinator.saveRun(actualRun, target: runTarget, intervalState: wrongRevision, context: runContext) }
+        do {
+            let rejected = RunningSession(id: runID, distance: 0, duration: 70)
+            try RunTracker.persistRun(rejected, target: runTarget, intervals: wrongRevision, context: runContext)
+            try require(false, "run intervals from another revision must fail")
+        } catch CoachExecutionCoordinator.ExecutionError.invalid(let reason) where reason.contains("saved prescription") {
+            count += 1
+        }
+        runPlan.title = "Independent edit after failed save"
+        try runContext.save()
+        try require(try ModelContext(runStore).fetchCount(FetchDescriptor<RunningSession>()) == 0,
+                    "an unrelated edit cannot commit a discarded run")
         try require(runExecution.runSessionID == nil && runExecution.statusRaw == "in_progress", "mismatched run revision does not finish or link the occurrence")
         intervals.restorePaused(at: 70)
         intervals.finishEarly(duration: 70, meters: nil)
-        try CoachExecutionCoordinator.saveRun(actualRun, target: runTarget, intervalState: intervals, context: runContext)
+        try RunTracker.persistRun(actualRun, target: runTarget, intervals: intervals, context: runContext)
         try require(runExecution.statusRaw == "partial" && runOccurrence.completedRunningSessionID == runID && !actualRun.hasMeasuredDistance,
             "early finish links the exact run as partial without manufacturing distance")
         try require(try CoachExecutionCoordinator.backedUpRunCheckpoint(context: runContext) == nil, "finished run cannot be offered as an active backup recovery")
         try CoachExecutionCoordinator.mirrorRunCheckpoint(checkpoint, context: runContext)
         try require(try CoachExecutionCoordinator.snapshot(runExecution).runRecoveryData == nil, "late active checkpoint cannot overwrite a terminal run")
+        let duplicate = RunningSession(id: runID, distance: 3, duration: 180)
+        duplicate.healthWorkoutUUID = "other"
+        actualRun.healthWorkoutUUID = "preserved"
+        let inbox = CardioWorkoutInboxItem(healthWorkoutUUID: "preserved", startDate: runStart, endDate: Date(),
+                                           activityType: "running", distanceMeters: 100, duration: 70)
+        inbox.status = .linked
+        inbox.linkedRunningSessionID = runID
+        runContext.insert(inbox)
+        runContext.insert(duplicate)
+        try runContext.save()
+        try CoachDeletionService.deleteRun(duplicate, context: runContext)
+        let runVerification = ModelContext(runStore)
+        let savedRun = try runVerification.fetch(FetchDescriptor<RunningSession>())
+        try require(savedRun.count == 1 && savedRun.first?.healthWorkoutUUID == "preserved",
+                    "deleting a restored copy removes only the selected run")
+        try require(try runVerification.fetch(FetchDescriptor<CardioWorkoutInboxItem>()).first?.linkedRunningSessionID == runID &&
+                    runVerification.fetch(FetchDescriptor<CoachSessionExecution>()).first?.runSessionID == runID &&
+                    runVerification.fetch(FetchDescriptor<PlannedSession>()).first?.completedRunningSessionID == runID,
+                    "the retained run keeps its inbox and Coach evidence")
+
+        let otherRun = RunningSession(id: runID, distance: 1, duration: 70)
+        let otherRunExecution = CoachSessionExecution(id: runExecution.id)
+        otherRunExecution.runSessionID = runID
+        otherRunExecution.plannedSessionID = UUID()
+        otherRunExecution.snapshotData = runExecution.snapshotData
+        otherRun.canonicalPlannedSessionID = otherRunExecution.plannedSessionID
+        otherRun.coachExecutionID = otherRunExecution.id
+        otherRun.intervalResultsData = actualRun.intervalResultsData
+        runContext.insert(otherRun)
+        runContext.insert(otherRunExecution)
+        try runContext.save()
+        try require(try CoachExecutionCoordinator.linkedRun(runExecution, context: runContext).persistentModelID == actualRun.persistentModelID,
+                    "the occurrence resolves duplicate run and execution identifiers")
+        var corrected = intervals.results[0]
+        corrected.distanceMeters = 120
+        corrected.measurementSource = "manual"
+        let revised = try CoachExecutionCoordinator.updateRunInterval(corrected, session: actualRun, context: runContext)
+        let edits = ModelContext(runStore)
+        let editedExecutions = try edits.fetch(FetchDescriptor<CoachSessionExecution>())
+        for row in editedExecutions {
+            let expected = row.plannedSessionID == runOccurrence.id ? revised : intervals
+            let linked = try CoachExecutionCoordinator.linkedRun(row, context: edits)
+            guard let data = linked.intervalResultsData else { throw CoachRepositoryError.missingRecord }
+            try require(try CoachExecutionCoordinator.snapshot(row).intervalState == expected &&
+                        JSONDecoder().decode(CoachRunIntervalState.self, from: data) == expected,
+                        "a correction changes only its run and execution snapshot")
+        }
+        try require(try edits.fetchCount(FetchDescriptor<RunningSession>()) == 2 && editedExecutions.count == 2 && revised.results.first == corrected,
+                    "both run histories survive a measurement correction")
+        otherRunExecution.plannedSessionID = runOccurrence.id
+        try runContext.save()
+        do {
+            _ = try CoachExecutionCoordinator.updateRunInterval(intervals.results[0], session: actualRun, context: runContext)
+            try require(false, "ambiguous execution accepted an interval correction")
+        } catch CoachRepositoryError.ambiguousRecord { count += 1 }
+        let check = ModelContext(runStore)
+        guard let preserved = try CoachExecutionCoordinator.linkedRun(runExecution, context: check).intervalResultsData else {
+            throw CoachRepositoryError.missingRecord
+        }
+        try require(try JSONDecoder().decode(CoachRunIntervalState.self, from: preserved) == revised,
+                    "a rejected correction leaves the saved run unchanged")
+
+        let path = (0..<2401).map { i in
+            CLLocation(coordinate: .init(latitude: 12, longitude: 1 + Double(i) / 10_000), altitude: Double(i),
+                       horizontalAccuracy: 1, verticalAccuracy: 1, timestamp: runStart.addingTimeInterval(Double(i)))
+        }
+        let reduced = RunTracker.downsampleRouteForStorage(path, maxPoints: 1200, minDistance: 0)
+        try require(reduced.count == 1200 && reduced.first?.timestamp == path.first?.timestamp &&
+                    reduced.last?.timestamp == path.last?.timestamp && reduced.last?.altitude == 2400,
+                    "route sampling spans the full timed elevation profile")
         count += try await progressionChecks(container("progression.store"))
         count += try await CoachPlannedActivityRegressionChecks.run()
         count += try CoachProgressionRecoveryRegressionChecks.run()
@@ -262,16 +384,17 @@ enum CoachExecutionRegressionChecks {
         try require(refreshedSuggestion != nil && refreshedSuggestion?.id != suggestion.id, "new completed evidence supports a new reviewed suggestion")
         guard let refreshedSuggestion else { return count }
         let futureID = future.id
+        let oldPrescription = performed.first?.prescriptionData
         try CoachProgressionEvaluator.accept(suggestionID: refreshedSuggestion.id, selectedIDs: [futureID], increment: 1.25, confirmedPerImplement: false, context: context)
         let verification = ModelContext(container)
         let changed = try verification.fetch(FetchDescriptor<PlannedSession>()).first { $0.id == futureID }!
         let changedPrescription = try JSONDecoder().decode(CoachSessionTemplate.self, from: changed.prescriptionData!)
-        if case let .strength(value) = changedPrescription {
-            try require(value.exercises[0].sets[0].load?.value == 31.25, "accepted equipment increment changes only the selected future load")
+        guard case let .strength(value) = changedPrescription else {
+            throw CoachExecutionCoordinator.ExecutionError.invalid("Progression changed the prescription type")
         }
+        try require(value.exercises.first?.sets.first?.load?.value == 31.25, "accepted equipment increment changes only the selected future load")
         let storedSuggestion = try verification.fetch(FetchDescriptor<CoachProgressionSuggestion>()).first { $0.id == refreshedSuggestion.id }!
         try require(storedSuggestion.statusRaw == "edited" && changed.revisionID != performed.first?.revisionID, "edited acceptance persists its decision and a new prescription revision")
-        let oldPrescription = performed.first?.prescriptionData
         try require(try verification.fetch(FetchDescriptor<PlannedSession>()).first { $0.id == performed.first?.id }?.prescriptionData == oldPrescription,
             "progression preserves completed historical prescriptions")
         return count

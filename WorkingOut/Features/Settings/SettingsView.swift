@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
-import HealthKit
 import CoreLocation
 import UIKit
 import UserNotifications
@@ -12,28 +11,11 @@ struct SettingsView: View {
     @AppStorage("measurementSystem") private var measurementSystem: String = "imperial" // "metric" or "imperial"
     @AppStorage(AppTheme.storageKey) private var appTheme: AppThemeOption = .appDefault
     @AppStorage("weightUnit") private var weightUnit = "lbs"
-    @AppStorage("distanceUnit") private var distanceUnit = "mi"
     @AppStorage("weightGoal") private var weightGoal: String = "lose" // lose | maintain | gain
     @AppStorage("heightUnit") private var heightUnit: String = "in" // or "cm"
     // Age, sex, height, and goal weight are personal data and live in the
     // Keychain-backed profile store rather than UserDefaults.
     @Bindable private var profile = UserProfileStore.shared
-    private var heightValue: Double {
-        get { profile.heightValue }
-        nonmutating set { profile.heightValue = newValue }
-    }
-    private var targetWeight: Double {
-        get { profile.targetWeight }
-        nonmutating set { profile.targetWeight = newValue }
-    }
-    private var age: Int {
-        get { profile.age }
-        nonmutating set { profile.age = newValue }
-    }
-    private var sex: String {
-        get { profile.sex }
-        nonmutating set { profile.sex = newValue }
-    }
     /// The segmented picker has no "not set" state, so an unset sex displays as
     /// Male (the previous UserDefaults default) without writing anything back.
     private var sexSelection: Binding<String> {
@@ -45,6 +27,7 @@ struct SettingsView: View {
     @AppStorage("experienceLevel") private var experienceLevel: String = "beginner" // "beginner" or "experienced"
     @AppStorage("useStructuredPlanView") private var useStructuredPlanView: Bool = false
     @Environment(\.scenePhase) private var scenePhase
+    @State private var conversionError = false
     @State private var notificationsDenied = false
     @State private var triedNotificationSettings = false
     @State private var settingsUnavailable = false
@@ -92,7 +75,7 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .onAppear {
             profile.retryLoadingIfUnavailable()
             if !launchConfiguration.shouldSkipAutomationSideEffects {
@@ -130,6 +113,11 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .disabled(!profile.isAvailable)
+            .alert("Couldn’t change units", isPresented: $conversionError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Check that your profile and history are available, then try again.")
+            }
         }
     }
 
@@ -420,19 +408,18 @@ struct SettingsView: View {
     }
 
     private func updateMeasurementSystem(to newValue: String) {
-        guard profile.changeMeasurementSystem(to: newValue) else { return }
-        measurementSystem = newValue
-        if newValue == "imperial" {
-            weightUnit = "lbs"
-            distanceUnit = "mi"
-            heightUnit = "in"
-        } else {
-            weightUnit = "kg"
-            distanceUnit = "km"
-            heightUnit = "cm"
+        guard newValue != measurementSystem else { return }
+        do {
+            try PersistenceSave.transaction(modelContext, save: { context in
+                guard try profile.changeMeasurementSystem(to: newValue, saveHistory: { try context.save() }) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            }) {
+                try applyMeasurementSystemChange(newValue)
+            }
+        } catch {
+            conversionError = true
         }
-
-        applyMeasurementSystemChange(newValue)
     }
 
     private func updateWeeklyWeightReminder(isEnabled: Bool) {
@@ -496,7 +483,7 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
     }
 
     private var healthSyncSettingsPage: some View {
@@ -580,6 +567,7 @@ struct SettingsView: View {
 
             Section("Backup contents") {
                 Toggle("Include progress photos", isOn: $includeCoachPhotosInBackup)
+                    .disabled(isProcessingBackup)
                 Text(includeCoachPhotosInBackup ? "History backup includes app-owned photos and their metadata." : "History backup excludes progress photos. Your app copies remain on this device.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -617,10 +605,8 @@ struct SettingsView: View {
             }
         }) { item in
             ShareSheet(items: [item.url]) { completed in
-                // A backup without photos doesn't cover Coach photos, so it
-                // only counts when there are no photos to lose.
-                if completed, includeCoachPhotosInBackup || !CoachBackupStatusSection.hasPhotos(modelContext) {
-                    CoachBackupReminder.recordExport()
+                if completed, let date = item.completeAsOf {
+                    CoachBackupReminder.recordExport(at: date)
                 }
             }
         }
@@ -648,11 +634,11 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { deduplicateAllData() }
         } message: {
-            Text("We will scan workouts, runs, and templates to drop duplicates.")
+            Text("Remove duplicate workouts, runs, weight entries, and exercise definitions? Templates will be kept.")
         }
         .alert("Delete All Data?", isPresented: $confirmDeleteAll) {
             Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { deleteAllAppData() }
+            Button("Delete", role: .destructive) { deleteAllLocal() }
         } message: {
             let cloud = PersistenceController.shared.isCloudBacked
             let coachLocal = PersistenceController.shared.isCoachLocal
@@ -701,20 +687,20 @@ struct SettingsView: View {
     #endif
 
     private var heightDisplayValue: String {
-        guard heightValue > 0 else { return "Not set" }
+        guard profile.heightValue > 0 else { return "Not set" }
         if heightUnit == "in" {
-            let totalInches = Int(round(heightValue))
+            let totalInches = Int(round(profile.heightValue))
             let feet = max(0, totalInches / 12)
             let inches = max(0, min(11, totalInches % 12))
             return "\(feet)′ \(inches)″"
         }
 
-        return String(format: "%.1f cm", heightValue)
+        return String(format: "%.1f cm", profile.heightValue)
     }
 
     private var goalWeightDisplayValue: String {
-        guard targetWeight > 0 else { return "Not set" }
-        let value = targetWeight.formatted(
+        guard profile.targetWeight > 0 else { return "Not set" }
+        let value = profile.targetWeight.formatted(
             .number.precision(.fractionLength(0...1))
         )
         return "\(value) \(weightUnit)"
@@ -722,9 +708,8 @@ struct SettingsView: View {
 
     // MARK: - Backup actions
     @State private var showImporter: Bool = false
-    private struct IdentifiableURL: Identifiable { let id = UUID(); let url: URL }
     // Bind the share sheet to its file so the first presentation has content.
-    @State private var exportURL: IdentifiableURL? = nil
+    @State private var exportURL: DataBackupService.ExportSnapshot? = nil
     @State private var includeCoachPhotosInBackup = true
 
     /// "Waiting for download" is the normal state on every launch until that
@@ -776,28 +761,28 @@ struct SettingsView: View {
         Task { @MainActor in
             guard profile.isAvailable, !profile.needsUnitReview else { return }
             // Only load if values are not already set
-            if age == 0 {
+            if profile.age == 0 {
                 if let healthAge = try? HealthKitManager.shared.getAge() {
-                    age = healthAge
+                    profile.age = healthAge
                 }
             }
             
-            if sex.isEmpty {
+            if profile.sex.isEmpty {
                 if let healthSex = try? HealthKitManager.shared.getBiologicalSex() {
-                    sex = healthSex
+                    profile.sex = healthSex
                 }
             }
             
-            if heightValue == 0 {
+            if profile.heightValue == 0 {
                 if let healthHeight = try? await HealthKitManager.shared.getHeight() {
-                    guard profile.isAvailable, !profile.needsUnitReview else { return }
+                    guard profile.isAvailable, !profile.needsUnitReview, profile.heightValue == 0, !showHeightPicker else { return }
                     // healthHeight is in inches
                     if heightUnit == "cm" {
                         // Convert inches to cm
-                        heightValue = healthHeight * 2.54
+                        profile.heightValue = healthHeight * 2.54
                     } else {
                         // Keep as inches
-                        heightValue = healthHeight
+                        profile.heightValue = healthHeight
                     }
                 }
             }
@@ -862,205 +847,6 @@ struct SettingsView: View {
     }
 
     @MainActor
-    private func importRunsFromHealth(
-        limit: Int = 100,
-        expectedPurgeGeneration: Int
-    ) async throws -> (
-        inserted: Int,
-        linked: Int,
-        skipped: Int,
-        unlinked: Int
-    ) {
-        let changes = try await HealthKitManager.shared.fetchCardioWorkoutChanges(resetAnchor: false, limit: limit)
-        try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-        let workouts = changes.added
-        var allRuns = try modelContext.fetch(FetchDescriptor<RunningSession>())
-        var existingUUIDs = Set(allRuns.compactMap(\.healthWorkoutUUID).filter { !$0.isEmpty })
-
-        let unit = distanceUnit
-        var inserted = 0
-        var linked = 0
-        var skipped = 0
-        var unlinked = 0
-
-        let replacements = SameBatchCardioReplacementReconciler.matches(
-            changes: changes,
-            addedWorkouts: workouts,
-            existingSessions: allRuns.compactMap {
-                run -> CardioReplacementSessionSnapshot? in
-                guard let healthWorkoutUUID = run.healthWorkoutUUID,
-                      !healthWorkoutUUID.isEmpty else { return nil }
-                return CardioReplacementSessionSnapshot(
-                    healthWorkoutUUID: healthWorkoutUUID,
-                    sessionID: run.id,
-                    date: run.date,
-                    distance: run.distance,
-                    distanceUnit: run.distanceUnit,
-                    duration: run.duration,
-                    activityType: run.activityType
-                )
-            }
-        )
-        let replacementByAddedUUID = Dictionary(
-            uniqueKeysWithValues: replacements.map {
-                ($0.addedWorkoutUUID, $0)
-            }
-        )
-        let replacedDeletedUUIDs = Set(replacements.map(\.deletedUUID))
-
-        let deletedSet = Set(changes.deletedUUIDs)
-            .subtracting(replacedDeletedUUIDs)
-        if !deletedSet.isEmpty {
-            for run in allRuns where (run.healthWorkoutUUID.map { deletedSet.contains($0) } ?? false) {
-                // Preserve the app-local activity and its notes/route. Health
-                // deletion only removes the link; it never deletes app data.
-                run.healthWorkoutUUID = nil
-                unlinked += 1
-            }
-            existingUUIDs = Set(allRuns.compactMap(\.healthWorkoutUUID).filter { !$0.isEmpty })
-        }
-
-        for workout in workouts {
-            let uuidStr = workout.uuid.uuidString
-            if existingUUIDs.contains(uuidStr) {
-                skipped += 1
-                continue
-            }
-
-            guard let activityType = activityKey(for: workout.workoutActivityType) else {
-                skipped += 1
-                continue
-            }
-
-            let meters = HealthKitManager.recordedDistanceMeters(for: workout)
-            let distanceValue: Double = (unit == "mi") ? (meters / 1609.34) : (meters / 1000.0)
-            let endDate = workout.endDate
-            let duration = workout.duration
-            let calories = try? await HealthKitManager.shared.activeEnergyKilocalories(for: workout)
-            try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-
-            if let replacement = replacementByAddedUUID[uuidStr],
-               let existing = allRuns.first(where: {
-                   $0.id == replacement.sessionID
-               }) {
-                existing.healthWorkoutUUID = uuidStr
-                existing.date = endDate
-                existing.distance = distanceValue
-                existing.distanceUnit = unit
-                existing.duration = duration
-                existing.activityType = activityType
-                if let calories, calories > 0 {
-                    existing.calories = calories
-                }
-
-                // A Health replacement is authoritative. Refresh corrected
-                // metrics while retaining old values when Health omits one.
-                let averageHeartRate = try? await HealthKitManager.shared
-                    .averageHeartRate(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = averageHeartRate {
-                    existing.avgHeartRate = value
-                }
-                let maxHeartRate = try? await HealthKitManager.shared
-                    .maxHeartRate(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = maxHeartRate {
-                    existing.maxHeartRate = value
-                }
-                let minHeartRate = try? await HealthKitManager.shared
-                    .minHeartRate(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = minHeartRate {
-                    existing.minHeartRate = value
-                }
-                let averageCadence = try? await HealthKitManager.shared
-                    .averageCadence(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = averageCadence {
-                    existing.avgCadence = value
-                }
-                let maxCadence = try? await HealthKitManager.shared
-                    .maxCadence(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = maxCadence {
-                    existing.maxCadence = value
-                }
-                let averageStrideLength = try? await HealthKitManager.shared
-                    .averageStrideLength(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = averageStrideLength {
-                    existing.avgStrideLength = value
-                }
-                let averageVerticalOscillation = try? await HealthKitManager
-                    .shared.averageVerticalOscillation(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = averageVerticalOscillation {
-                    existing.verticalOscillation = value
-                }
-                let averageGroundContactTime = try? await HealthKitManager
-                    .shared.averageGroundContactTime(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = averageGroundContactTime {
-                    existing.groundContactTime = value
-                }
-                let averagePower = try? await HealthKitManager.shared
-                    .averagePower(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = averagePower {
-                    existing.avgPower = value
-                }
-                let maxPower = try? await HealthKitManager.shared
-                    .maxPower(for: workout)
-                try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-                if let value = maxPower {
-                    existing.maxPower = value
-                }
-                linked += 1
-            } else if let similar = findSimilarRun(
-                in: allRuns,
-                endDate: endDate,
-                duration: duration,
-                distance: distanceValue,
-                unit: unit
-            ) {
-                similar.healthWorkoutUUID = uuidStr
-                similar.activityType = activityType
-                if let calories, calories > 0 {
-                    similar.calories = calories
-                }
-                linked += 1
-            } else {
-                let run = RunningSession(
-                    date: endDate,
-                    distance: distanceValue,
-                    distanceUnit: unit,
-                    duration: duration,
-                    calories: (calories ?? 0) > 0 ? calories : nil,
-                    notes: nil,
-                    locations: nil,
-                    healthWorkoutUUID: uuidStr,
-                    activityType: activityType
-                )
-                modelContext.insert(run)
-                allRuns.append(run)
-                inserted += 1
-            }
-
-            existingUUIDs.insert(uuidStr)
-        }
-
-        try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-        if inserted > 0 || linked > 0 || unlinked > 0 {
-            try modelContext.save()
-        }
-
-        try ensureHealthImportIsCurrent(expectedPurgeGeneration)
-        HealthKitManager.shared.persistCardioWorkoutAnchor(changes.newAnchor)
-
-        return (inserted, linked, skipped, unlinked)
-    }
-
-    @MainActor
     private func importWeightsFromHealth(
         expectedPurgeGeneration: Int
     ) async throws -> Int {
@@ -1111,43 +897,15 @@ struct SettingsView: View {
         return inserted
     }
 
-    private func findSimilarRun(
-        in runs: [RunningSession],
-        endDate: Date,
-        duration: TimeInterval,
-        distance: Double,
-        unit: String
-    ) -> RunningSession? {
-        return runs.first {
-            HealthKitManager.runsAreSimilar(
-                aDate: $0.date, aDuration: $0.duration, aDistance: $0.distance, aUnit: $0.distanceUnit,
-                bDate: endDate, bDuration: duration, bDistance: distance, bUnit: unit
-            )
-        }
-    }
-
-    private func activityKey(for type: HKWorkoutActivityType) -> String? {
-        switch type {
-        case .running: return "running"
-        case .walking: return "walking"
-        case .hiking: return "hiking"
-        case .cycling: return "cycling"
-        case .rowing: return "rowing"
-        case .elliptical: return "elliptical"
-        case .stairClimbing: return "stairClimbing"
-        default: return nil
-        }
-    }
-    
     private func exportTapped() {
         guard !isProcessingBackup else { return }
         isProcessingBackup = true
         Task { @MainActor in
             defer { isProcessingBackup = false }
             do {
-                let url = try await DataBackupService.exportAll(context: modelContext, includePhotos: includeCoachPhotosInBackup)
-                lastExportedBackupURL = url
-                exportURL = IdentifiableURL(url: url)
+                let snapshot = try await DataBackupService.exportSnapshot(context: modelContext, includePhotos: includeCoachPhotosInBackup)
+                lastExportedBackupURL = snapshot.url
+                exportURL = snapshot
             } catch {
                 alertMessage = "Export failed: \(error.localizedDescription)"
                 showAlert = true
@@ -1176,75 +934,20 @@ struct SettingsView: View {
 
     private func deduplicateAllData() {
         do {
-            var totalRemoved = 0
-            
-            // Deduplicate runs
-            let allRuns = try modelContext.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .forward)]))
-            var runsToKeep: [RunningSession] = []
-            var duplicateRuns: [RunningSession] = []
-            
-            for run in allRuns {
-                let isDuplicate = runsToKeep.contains { existing in
-                    DataBackupService.areRunningSessionsDefiniteDuplicates(existing, run)
-                }
-                
-                if isDuplicate {
-                    duplicateRuns.append(run)
-                } else {
-                    runsToKeep.append(run)
-                }
-            }
-            duplicateRuns.forEach { modelContext.delete($0) }
-            totalRemoved += duplicateRuns.count
-            
-            // Deduplicate weight entries
-            let allWeights = try modelContext.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .forward)]))
-            var weightsToKeep: [WeightEntry] = []
-            var duplicateWeights: [WeightEntry] = []
-            
-            for weight in allWeights {
-                let isDuplicate = weightsToKeep.contains { existing in
-                    DataBackupService.areWeightEntriesDefiniteDuplicates(existing, weight)
-                }
-                
-                if isDuplicate {
-                    duplicateWeights.append(weight)
-                } else {
-                    weightsToKeep.append(weight)
-                }
-            }
-            duplicateWeights.forEach { modelContext.delete($0) }
-            totalRemoved += duplicateWeights.count
-            
-            // Deduplicate workout sessions
-            let allSessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .forward)]))
-            var sessionsToKeep: [WorkoutSession] = []
-            var duplicateSessions: [WorkoutSession] = []
-            
-            for session in allSessions {
-                let isDuplicate = sessionsToKeep.contains { existing in
-                    DataBackupService.areWorkoutSessionsDefiniteDuplicates(existing, session)
-                }
-                
-                if isDuplicate {
-                    duplicateSessions.append(session)
-                } else {
-                    sessionsToKeep.append(session)
-                }
-            }
-            duplicateSessions.forEach { modelContext.delete($0) }
-            totalRemoved += duplicateSessions.count
-            
-            // Deduplicate exercises
-            let removedExercises = PersistenceController.shared.deduplicateExerciseDefinitions()
-            totalRemoved += removedExercises
-            
+            let modelContext = ModelContext(self.modelContext.container)
+            modelContext.autosaveEnabled = false
+            let duplicates = try DataBackupService.duplicateHistory(in: modelContext)
+            duplicates.runs.forEach { modelContext.delete($0) }
+            duplicates.weights.forEach { modelContext.delete($0) }
+            duplicates.workouts.forEach { modelContext.delete($0) }
+            let removedExercises = try PersistenceController.deduplicateExerciseDefinitions(in: modelContext)
+            let totalRemoved = duplicates.runs.count + duplicates.weights.count + duplicates.workouts.count + removedExercises
             try modelContext.save()
             
             if totalRemoved == 0 {
                 alertMessage = "No duplicates found"
             } else {
-                alertMessage = "Removed \(totalRemoved) duplicate(s): \(duplicateRuns.count) runs, \(duplicateWeights.count) weights, \(duplicateSessions.count) workouts, \(removedExercises) exercises"
+                alertMessage = "Removed \(totalRemoved) duplicate(s): \(duplicates.runs.count) runs, \(duplicates.weights.count) weights, \(duplicates.workouts.count) workouts, \(removedExercises) exercises"
             }
             showAlert = true
         } catch {
@@ -1256,10 +959,13 @@ struct SettingsView: View {
     // MARK: - Data deletion
     private func deleteAllLocal() {
         do {
-            try deleteAllEntities()
+            let failures = try deleteAllEntities()
             alertMessage = PersistenceController.shared.isCloudBacked
                 ? "Current app history and app-owned photos have been removed from this device. iCloud deletions will sync when available. Retained recovery copies, Apple Health data, original library photos, and exported backups were kept."
                 : "Current app history has been removed from this device. Retained recovery copies, existing iCloud records, Apple Health data, original library photos, and exported backups were kept."
+            if !failures.isEmpty {
+                alertMessage = "History was deleted, but some local data could not be removed (" + failures.joined(separator: ", ") + "). Retry Delete All Data to finish cleanup."
+            }
             showAlert = true
         } catch {
             alertMessage = "Delete failed: \(error.localizedDescription)"
@@ -1267,22 +973,37 @@ struct SettingsView: View {
         }
     }
 
-    private func deleteAllAppData() {
-        // With Cloud Sync enabled, deleting from the context propagates to iCloud.
-        deleteAllLocal()
+    private func deleteAllEntities() throws -> [String] {
+        WearableWorkoutInboxService.prepareForLocalDataPurge()
+        let deletedPlanIDs = try PersistenceSave.transaction(modelContext) {
+            try markHistoryForDeletion()
+        }
+        WearableWorkoutInboxService.completeLocalDataPurge()
+        ReminderService.cancelAllRunningPlanReminders(planIDs: deletedPlanIDs)
+        var failures = [String]()
+        if CoachPersistence.isLocal(modelContext) {
+            do { try CoachDeletionService.removeAssetsAfterPurge() }
+            catch { failures.append("Coach files") }
+            CoachRestNotifications.cancelAll()
+            let center = UNUserNotificationCenter.current()
+            center.getPendingNotificationRequests { requests in
+                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: requests.filter { $0.identifier.hasPrefix("coach.session.") }.map(\.identifier))
+            }
+            center.getDeliveredNotifications { delivered in
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: delivered.map(\.request.identifier).filter { $0.hasPrefix("coach.session.") })
+            }
+        }
+        RunTracker.shared.pauseRun()
+        RunTracker.shared.clearCurrentRun(resetActivityType: true)
+        LiveActivityManager.shared.end()
+        Task { await MapSearchService.shared.clearAll() }
+        do { try ExerciseCatalogPreferencesStore.shared.clearAll() }
+        catch { failures.append("exercise preferences") }
+        return failures
     }
 
-    private func deleteAllEntities() throws {
-        // Prevent a Health query that is currently suspended on metric reads
-        // from repopulating SwiftData after this app-local purge completes.
-        WearableWorkoutInboxService.prepareForLocalDataPurge()
-        if CoachPersistence.isLocal(modelContext) {
-            try CoachDeletionService.markAllForDeletion(context: modelContext)
-        } else {
-            for session in try modelContext.fetch(FetchDescriptor<PlannedSession>()) { modelContext.delete(session) }
-            for plan in try modelContext.fetch(FetchDescriptor<TrainingPlan>()) { modelContext.delete(plan) }
-        }
-
+    private func markHistoryForDeletion() throws -> Set<UUID> {
+        try CoachDeletionService.markAllForDeletion(context: modelContext)
         // Delete children first, then parents
         let logItems = try modelContext.fetch(FetchDescriptor<ExerciseLog>())
         logItems.forEach { modelContext.delete($0) }
@@ -1300,6 +1021,7 @@ struct SettingsView: View {
         let templates = try modelContext.fetch(FetchDescriptor<WorkoutTemplate>())
         templates.forEach { modelContext.delete($0) }
         let runPlans = try modelContext.fetch(FetchDescriptor<RunningPlan>())
+        let planIDs = Set(runPlans.map(\.id))
         runPlans.forEach { modelContext.delete($0) }
         let conversations = try modelContext.fetch(FetchDescriptor<AIConversation>())
         conversations.forEach { modelContext.delete($0) }
@@ -1311,24 +1033,7 @@ struct SettingsView: View {
         runs.forEach { modelContext.delete($0) }
         let weights = try modelContext.fetch(FetchDescriptor<WeightEntry>())
         weights.forEach { modelContext.delete($0) }
-        try modelContext.save()
-        WearableWorkoutInboxService.completeLocalDataPurge()
-        if CoachPersistence.isLocal(modelContext) {
-            try CoachDeletionService.removeAssetsAfterPurge()
-            CoachRestNotifications.cancelAll()
-            UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
-                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: requests.filter { $0.identifier.hasPrefix("coach.session.") }.map(\.identifier))
-            }
-        }
-        RunTracker.shared.pauseRun()
-        RunTracker.shared.clearCurrentRun(resetActivityType: true)
-        LiveActivityManager.shared.end()
-        // The reverse-geocode cache is derived from run start points; drop it too.
-        Task { await MapSearchService.shared.clearAll() }
-        // Clear device-local picker preferences last, after the SwiftData purge has committed.
-        // A preference-file error must never abort Coach asset removal, notification
-        // cancellation, or RunTracker teardown above.
-        try? ExerciseCatalogPreferencesStore.shared.clearAll()
+        return planIDs
     }
 }
 
@@ -1336,6 +1041,7 @@ struct SettingsView: View {
 private struct DebugSampleDataAlerts: ViewModifier {
     @Binding var confirmAddSampleData: Bool
     @Binding var confirmRemoveSampleData: Bool
+    @State private var removalFailed = false
     let modelContext: ModelContext
 
     func body(content: Content) -> some View {
@@ -1348,10 +1054,12 @@ private struct DebugSampleDataAlerts: ViewModifier {
             } message: {
                 Text("This will add 1 month of realistic sample data including workouts and cardio sessions (no weight entries).")
             }
+            .alert("Couldn’t remove sample data", isPresented: $removalFailed) { Button("OK", role: .cancel) {} }
             .alert("Remove Sample Data?", isPresented: $confirmRemoveSampleData) {
                 Button("Cancel", role: .cancel) {}
                 Button("Remove", role: .destructive) {
-                    DebugDataGenerator.removeSampleData(context: modelContext)
+                    do { try DebugDataGenerator.removeSampleData(context: modelContext) }
+                    catch { removalFailed = true }
                 }
             } message: {
                 Text("This will remove only the sample data that was added via 'Add Sample Data'. Your real data will not be affected.")
@@ -1370,40 +1078,21 @@ private struct LazySettingsDestination<Content: View>: View {
 
 // MARK: - Unit conversion helpers
 extension SettingsView {
-    private func applyMeasurementSystemChange(_ system: String) {
-        // Convert stored data so measurements remain the same in the new unit system
-        // ExerciseLog weights
-        if let logs: [ExerciseLog] = try? modelContext.fetch(FetchDescriptor<ExerciseLog>()) {
-            for log in logs {
-                WorkoutWeightUnitConversion.convert(log, to: system == "imperial" ? "lbs" : "kg")
-            }
+    private func applyMeasurementSystemChange(_ system: String) throws {
+        let weight = system == "imperial" ? "lbs" : "kg"
+        let distance = system == "imperial" ? "mi" : "km"
+        let logs = try modelContext.fetch(FetchDescriptor<ExerciseLog>())
+        let weights = try modelContext.fetch(FetchDescriptor<WeightEntry>())
+        let runs = try modelContext.fetch(FetchDescriptor<RunningSession>())
+        for log in logs { WorkoutWeightUnitConversion.convert(log, to: weight) }
+        for entry in weights where ["lb", "lbs", "kg"].contains(entry.weightUnit) && entry.weightUnit != weight {
+            entry.weight = UnitConverter.weight(entry.weight, from: entry.weightUnit, to: weight)
+            entry.weightUnit = weight
         }
-        // WeightEntry entries
-        if let weights: [WeightEntry] = try? modelContext.fetch(FetchDescriptor<WeightEntry>()) {
-            for entry in weights {
-                if system == "imperial", entry.weightUnit == "kg" {
-                    entry.weight = entry.weight * 2.20462
-                    entry.weightUnit = "lbs"
-                } else if system == "metric", entry.weightUnit == "lbs" {
-                    entry.weight = entry.weight / 2.20462
-                    entry.weightUnit = "kg"
-                }
-            }
+        for run in runs where ["mi", "km", "m"].contains(run.distanceUnit) && run.distanceUnit != distance {
+            run.distance = UnitConverter.distance(run.distance, from: run.distanceUnit, to: distance)
+            run.distanceUnit = distance
         }
-        // RunningSession distances
-        if let runs: [RunningSession] = try? modelContext.fetch(FetchDescriptor<RunningSession>()) {
-            for run in runs {
-                if system == "imperial", run.distanceUnit == "km" {
-                    run.distance = UnitConverter.distance(run.distance, from: "km", to: "mi")
-                    run.distanceUnit = "mi"
-                } else if system == "metric", run.distanceUnit == "mi" {
-                    run.distance = UnitConverter.distance(run.distance, from: "mi", to: "km")
-                    run.distanceUnit = "km"
-                }
-            }
-        }
-        // The Keychain profile converts once from its own stored unit tags.
-        _ = PersistenceSave.commit(modelContext, action: "save changes")
     }
 
     // MARK: - Height Picker
@@ -1489,23 +1178,13 @@ extension SettingsView {
             NavigationStack {
                 VStack(spacing: 0) {
                     if heightUnit == "in" {
-                        HStack(spacing: 0) {
-                            Picker("Feet", selection: $feet) { ForEach(3...8, id: \.self) { Text("\($0) ft") } }
-                                .pickerStyle(.wheel)
-                            Picker("Inches", selection: $inches) { ForEach(0...11, id: \.self) { Text("\($0) in") } }
-                                .pickerStyle(.wheel)
-                        }
-                        .frame(height: 200)
-                        .onAppear { loadImperial() }
+                        HeightPickerWheels.imperial(feet: $feet, inches: $inches)
+                            .frame(height: 200)
+                            .onAppear(perform: loadImperial)
                     } else {
-                        HStack(spacing: 0) {
-                            Picker("Centimeters", selection: $cmInt) { ForEach(120...230, id: \.self) { Text("\($0)") } }
-                                .pickerStyle(.wheel)
-                            Picker("Decimal", selection: $cmDec) { ForEach(0...9, id: \.self) { Text(".\($0)") } }
-                                .pickerStyle(.wheel)
-                        }
-                        .frame(height: 200)
-                        .onAppear { loadMetric() }
+                        HeightPickerWheels.metric(centimeters: $cmInt, tenths: $cmDec, decimalLabel: "Decimal")
+                            .frame(height: 200)
+                            .onAppear(perform: loadMetric)
                     }
                     Spacer(minLength: 0)
                 }

@@ -268,29 +268,7 @@ struct BackupFile: Codable, Sendable {
 @MainActor
 enum DataBackupService {
     private static var restoreInProgress = false
-    /// Upper bound for a backup file accepted by `import(from:)`. A complete
-    /// multi-year history with route payloads is on the order of a few MB, so
-    /// this leaves ample headroom while preventing a hostile or corrupted file
-    /// from being read fully into memory before `JSONDecoder` runs.
-    nonisolated static let maxImportFileSizeBytes = 64 * 1_024 * 1_024
-
     nonisolated private static let backupFileNamePrefix = "Pace&Plates-Backup-"
-
-    enum ImportError: LocalizedError {
-        case fileTooLarge(bytes: Int)
-
-        var errorDescription: String? {
-            switch self {
-            case .fileTooLarge(let bytes):
-                let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-                let limit = ByteCountFormatter.string(
-                    fromByteCount: Int64(DataBackupService.maxImportFileSizeBytes),
-                    countStyle: .file
-                )
-                return "This backup is \(size), which exceeds the \(limit) limit for imports."
-            }
-        }
-    }
 
     /// Deletes any backup files a previous export left in the temporary
     /// directory (for example when the app was terminated while the share sheet
@@ -574,10 +552,23 @@ enum DataBackupService {
     }
 
     static func exportAll(context: ModelContext, includePhotos: Bool = true) async throws -> URL {
+        try await exportSnapshot(context: context, includePhotos: includePhotos).url
+    }
+
+    struct ExportSnapshot: Identifiable {
+        let id = UUID()
+        let url: URL
+        let completeAsOf: Date?
+    }
+
+    static func exportSnapshot(context: ModelContext, includePhotos: Bool) async throws -> ExportSnapshot {
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(WearableWorkoutInboxService.localDataPurgeGeneration, context: context) else { throw CancellationError() }
         try RunTracker.shared.checkpointForBackup(context: context)
         let generation = WearableWorkoutInboxService.localDataPurgeGeneration
+        let capturedAt = Date()
         var file = try capture(context: context)
+        // A legacy-only export is valid history, but it cannot certify a Coach backup.
+        let complete = CoachPersistence.isLocal(context) && (includePhotos || file.coach?.photos.isEmpty == true)
         if !includePhotos {
             file.coach?.photos = []
             file.physicalRecords?.rows.removeAll { $0.collection == "coach.photos" }
@@ -591,7 +582,7 @@ enum DataBackupService {
             try? FileManager.default.removeItem(at: exportedURL)
             throw CancellationError()
         }
-        return exportedURL
+        return ExportSnapshot(url: exportedURL, completeAsOf: complete ? capturedAt : nil)
     }
 
     static func `import`(from url: URL, context: ModelContext) async throws {
@@ -660,7 +651,6 @@ enum DataBackupService {
     static func restore(_ source: BackupFile, context: ModelContext) throws {
         let file = try BackupPhysicalGraph.upgradingLegacy(source)
         let generation = WearableWorkoutInboxService.localDataPurgeGeneration
-        guard (1...6).contains(file.formatVersion ?? 1) else { throw CoachHistoryArchive.ArchiveError.invalid("Unsupported backup version") }
         try file.validateForRestore()
         try requireLocalRestoreDestination(context, generation: generation)
         if let physical = file.physicalRecords { try physical.restore(file: file, context: context); return }
@@ -675,10 +665,14 @@ enum DataBackupService {
         try file.coach?.validateMerge(context: context)
         let existingDefs = try context.fetch(FetchDescriptor<ExerciseDefinition>())
         let existingDefIDs = Set(existingDefs.map(\.id))
+        func definitionKey(_ name: String, _ group: String) -> String {
+            name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                + "||" + group.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         var defsByNameGroup: [String: ExerciseDefinition] = {
             var map: [String: ExerciseDefinition] = [:]
             for definition in existingDefs {
-                let key = definition.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) + "||" + definition.muscleGroup.lowercased()
+                let key = definitionKey(definition.name, definition.muscleGroup)
                 if let current = map[key] {
                     if !definition.isUserDefined && current.isUserDefined { map[key] = definition }
                 } else {
@@ -731,13 +725,14 @@ enum DataBackupService {
         for dto in file.exerciseDefinitions {
             if existingDefIDs.contains(dto.id) {
                 let pred = #Predicate<ExerciseDefinition> { $0.id == dto.id }
-                if let existing = try? context.fetch(FetchDescriptor<ExerciseDefinition>(predicate: pred)).first {
-                    defsById[dto.id] = existing
+                guard let existing = try context.fetch(FetchDescriptor<ExerciseDefinition>(predicate: pred)).first else {
+                    throw CoachHistoryArchive.ArchiveError.invalid("A linked ExerciseDefinition changed during restore. Please retry.")
                 }
+                defsById[dto.id] = existing
                 continue
             }
 
-            let key = dto.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) + "||" + dto.muscleGroup.lowercased()
+            let key = definitionKey(dto.name, dto.muscleGroup)
             if file.coach == nil, let existingByName = defsByNameGroup[key] {
                 defsById[dto.id] = existingByName
                 continue
@@ -754,9 +749,10 @@ enum DataBackupService {
         for dto in file.workoutSessions {
             if existingSessionIDs.contains(dto.id) {
                 let pred = #Predicate<WorkoutSession> { $0.id == dto.id }
-                if let existing = try? context.fetch(FetchDescriptor<WorkoutSession>(predicate: pred)).first {
-                    sessionsById[dto.id] = existing
+                guard let existing = try context.fetch(FetchDescriptor<WorkoutSession>(predicate: pred)).first else {
+                    throw CoachHistoryArchive.ArchiveError.invalid("A linked WorkoutSession changed during restore. Please retry.")
                 }
+                sessionsById[dto.id] = existing
                 continue
             }
 
@@ -832,7 +828,7 @@ enum DataBackupService {
             if let defId = dto.exerciseDefinitionId, let resolved = defsById[defId] {
                 model.exerciseDefinition = resolved
             } else if let name = dto.exerciseName {
-                let key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) + "||" + (resolvedMuscleGroupForName(name) ?? "")
+                let key = definitionKey(name, resolvedMuscleGroupForName(name) ?? "")
                 model.exerciseDefinition = defsByNameGroup[key]
             }
 
@@ -864,7 +860,6 @@ enum DataBackupService {
                 (dto.linkedHealthWorkoutUUIDsRaw ?? "")
                     .split(whereSeparator: \.isNewline)
                     .map(String.init)
-                    .filter { !$0.isEmpty }
             )
             run.linkedHealthWorkoutUUIDsRaw = identifiers
                 .sorted()
@@ -985,9 +980,10 @@ enum DataBackupService {
         for dto in file.runningPlans ?? [] {
             if existingPlanIDs.contains(dto.id) {
                 let pred = #Predicate<RunningPlan> { $0.id == dto.id }
-                if let existing = try? context.fetch(FetchDescriptor<RunningPlan>(predicate: pred)).first {
-                    plansById[dto.id] = existing
+                guard let existing = try context.fetch(FetchDescriptor<RunningPlan>(predicate: pred)).first else {
+                    throw CoachHistoryArchive.ArchiveError.invalid("A linked RunningPlan changed during restore. Please retry.")
                 }
+                plansById[dto.id] = existing
                 continue
             }
 
@@ -1065,9 +1061,10 @@ enum DataBackupService {
         for dto in file.workoutTemplates ?? [] {
             if existingTemplateIDs.contains(dto.id) {
                 let pred = #Predicate<WorkoutTemplate> { $0.id == dto.id }
-                if let existing = try? context.fetch(FetchDescriptor<WorkoutTemplate>(predicate: pred)).first {
-                    templatesById[dto.id] = existing
+                guard let existing = try context.fetch(FetchDescriptor<WorkoutTemplate>(predicate: pred)).first else {
+                    throw CoachHistoryArchive.ArchiveError.invalid("A linked WorkoutTemplate changed during restore. Please retry.")
                 }
+                templatesById[dto.id] = existing
                 continue
             }
 
@@ -1177,8 +1174,7 @@ enum DataBackupService {
         ) -> String? {
             let normalizedBundle = normalizedInboxString(bundle)?.lowercased()
             let normalizedName = normalizedInboxString(name)?.lowercased()
-            if normalizedBundle == "com.ouraring.oura" ||
-                normalizedBundle?.hasPrefix("com.ouraring.") == true ||
+            if normalizedBundle?.hasPrefix("com.ouraring.") == true ||
                 normalizedName == "oura" ||
                 normalizedName == "oura ring" {
                 return "oura"
@@ -1454,9 +1450,7 @@ enum DataBackupService {
                         primary: inboxDTOs[candidateIndex].healthWorkoutUUID,
                         alternatesRaw: inboxDTOs[candidateIndex].alternateHealthWorkoutUUIDsRaw
                     )
-                    let sharesUUID =
-                        !candidateUUIDs.isEmpty &&
-                        !combinedUUIDs.isDisjoint(with: candidateUUIDs)
+                    let sharesUUID = !combinedUUIDs.isDisjoint(with: candidateUUIDs)
                     let sharesID = combinedIDs.contains(
                         inboxDTOs[candidateIndex].id
                     )
@@ -1479,9 +1473,7 @@ enum DataBackupService {
                         primary: item.healthWorkoutUUID,
                         alternatesRaw: item.alternateHealthWorkoutUUIDsRaw
                     )
-                    let sharesUUID =
-                        !itemUUIDs.isEmpty &&
-                        !combinedUUIDs.isDisjoint(with: itemUUIDs)
+                    let sharesUUID = !combinedUUIDs.isDisjoint(with: itemUUIDs)
                     guard combinedIDs.contains(item.id) || sharesUUID else {
                         continue
                     }
@@ -1579,47 +1571,23 @@ enum DataBackupService {
             return existingRuns.first(where: { $0.id == backupID })?.id
         }
 
-        func cardioUUIDs(
-            primary: String,
-            alternatesRaw: String?
-        ) -> Set<String> {
-            knownHealthWorkoutUUIDs(
-                primary: primary,
-                alternatesRaw: alternatesRaw
-            )
-        }
-
-        func cardioSyncVersionLedger(_ raw: String?) -> [String: Int] {
-            guard let data = raw?.data(using: .utf8), !data.isEmpty else {
-                return [:]
-            }
-            return (try? JSONDecoder().decode([String: Int].self, from: data))
-                ?? [:]
-        }
-
         func mergedCardioSyncVersionLedger(
             _ firstRaw: String?,
             _ secondRaw: String?
         ) -> String {
-            var merged = cardioSyncVersionLedger(firstRaw)
-            for (key, version) in cardioSyncVersionLedger(secondRaw) {
+            var merged = CardioWorkoutInboxService.syncVersionLedger(firstRaw)
+            for (key, version) in CardioWorkoutInboxService.syncVersionLedger(secondRaw) {
                 merged[key] = max(merged[key] ?? Int.min, version)
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard !merged.isEmpty,
-                  let data = try? encoder.encode(merged) else {
-                return ""
-            }
-            return String(decoding: data, as: UTF8.self)
+            return CardioWorkoutInboxService.encodedSyncVersionLedger(merged)
         }
 
         func cardioLedgersShareStableIdentity(
             _ firstRaw: String?,
             _ secondRaw: String?
         ) -> Bool {
-            let firstKeys = Set(cardioSyncVersionLedger(firstRaw).keys)
-            let secondKeys = Set(cardioSyncVersionLedger(secondRaw).keys)
+            let firstKeys = Set(CardioWorkoutInboxService.syncVersionLedger(firstRaw).keys)
+            let secondKeys = Set(CardioWorkoutInboxService.syncVersionLedger(secondRaw).keys)
             return !firstKeys.isEmpty && !firstKeys.isDisjoint(with: secondKeys)
         }
 
@@ -1692,7 +1660,7 @@ enum DataBackupService {
             _ dto: BackupFile.CardioWorkoutInboxItemDTO
         ) -> Bool {
             if item.id == dto.id { return true }
-            let dtoUUIDs = cardioUUIDs(
+            let dtoUUIDs = knownHealthWorkoutUUIDs(
                 primary: dto.healthWorkoutUUID,
                 alternatesRaw: dto.alternateHealthWorkoutUUIDsRaw
             )
@@ -1741,28 +1709,6 @@ enum DataBackupService {
                 (item.sourceBundleIdentifier?.isEmpty == false ? 1 : 0)
         }
 
-        func setCardioUUIDs(
-            _ identifiers: Set<String>,
-            on item: CardioWorkoutInboxItem,
-            preferredPrimary: String?
-        ) {
-            let cleaned = Set(identifiers.filter { !$0.isEmpty })
-            guard !cleaned.isEmpty else { return }
-            let primary: String
-            if let preferredPrimary, cleaned.contains(preferredPrimary) {
-                primary = preferredPrimary
-            } else if cleaned.contains(item.healthWorkoutUUID) {
-                primary = item.healthWorkoutUUID
-            } else {
-                primary = cleaned.sorted().first!
-            }
-            item.healthWorkoutUUID = primary
-            item.alternateHealthWorkoutUUIDsRaw = cleaned
-                .subtracting([primary])
-                .sorted()
-                .joined(separator: "\n")
-        }
-
         func cardioRevisionOrder(
             currentSourceName: String?,
             currentSourceBundle: String?,
@@ -1777,10 +1723,10 @@ enum DataBackupService {
             candidateVersion: Int?,
             candidateVersionLedgerRaw: String?
         ) -> (older: Bool, newer: Bool) {
-            let currentLedger = cardioSyncVersionLedger(
+            let currentLedger = CardioWorkoutInboxService.syncVersionLedger(
                 currentVersionLedgerRaw
             )
-            let candidateLedger = cardioSyncVersionLedger(
+            let candidateLedger = CardioWorkoutInboxService.syncVersionLedger(
                 candidateVersionLedgerRaw
             )
             let sharedKeys = Set(currentLedger.keys)
@@ -1856,7 +1802,7 @@ enum DataBackupService {
             identifiers.formUnion(
                 CardioWorkoutInboxService.knownHealthUUIDs(for: donor)
             )
-            setCardioUUIDs(
+            CardioWorkoutInboxService.setKnownHealthUUIDs(
                 identifiers,
                 on: canonical,
                 preferredPrimary: shouldAdopt
@@ -1972,12 +1918,12 @@ enum DataBackupService {
                 for: canonical
             )
             identifiers.formUnion(
-                cardioUUIDs(
+                knownHealthWorkoutUUIDs(
                     primary: dto.healthWorkoutUUID,
                     alternatesRaw: dto.alternateHealthWorkoutUUIDsRaw
                 )
             )
-            setCardioUUIDs(
+            CardioWorkoutInboxService.setKnownHealthUUIDs(
                 identifiers,
                 on: canonical,
                 preferredPrimary: shouldAdopt
@@ -2163,6 +2109,53 @@ enum DataBackupService {
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context), !Task.isCancelled else {
             throw CancellationError()
         }
+    }
+
+    static func duplicateHistory(in context: ModelContext) throws -> (runs: [RunningSession], workouts: [WorkoutSession], weights: [WeightEntry]) {
+        let cardio = try context.fetch(FetchDescriptor<CardioWorkoutInboxItem>())
+        var runs = Set(cardio.compactMap(\.linkedRunningSessionID))
+        runs.formUnion(cardio.compactMap(\.suggestedRunningSessionID))
+        runs.formUnion(try context.fetch(FetchDescriptor<RunningPlanSession>()).compactMap(\.completedRunSessionID))
+        var workouts = Set(try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>()).compactMap(\.linkedWorkoutSessionID))
+        workouts.formUnion(try context.fetch(FetchDescriptor<WorkoutTemplate>()).compactMap(\.importSourceSessionID))
+        let planned = try context.fetch(FetchDescriptor<PlannedSession>())
+        runs.formUnion(planned.compactMap(\.completedRunningSessionID))
+        workouts.formUnion(planned.compactMap(\.completedWorkoutSessionID))
+        if CoachPersistence.isLocal(context) {
+            let executions = try context.fetch(FetchDescriptor<CoachSessionExecution>())
+            runs.formUnion(executions.compactMap(\.runSessionID))
+            workouts.formUnion(executions.compactMap(\.workoutSessionID))
+        }
+
+        // Prefer the row referenced by UUID regardless of fetch order. Two different
+        // referenced UUIDs must both survive, even when their contents match.
+        func duplicates<T>(_ rows: [T], id: KeyPath<T, UUID>, date: KeyPath<T, Date>,
+                           references: Set<UUID>, matching: (T, T) -> Bool) -> [T] {
+            func linked(_ row: T) -> Bool { references.contains(row[keyPath: id]) }
+            var kept: [Date: [T]] = [:]
+            var removable: [T] = []
+            for row in rows.sorted(by: { linked($0) && !linked($1) }) {
+                let timestamp = row[keyPath: date]
+                let protected = linked(row)
+                if kept[timestamp]?.contains(where: { candidate in
+                    (!protected || candidate[keyPath: id] == row[keyPath: id]) && matching(candidate, row)
+                }) == true {
+                    removable.append(row)
+                } else {
+                    kept[timestamp, default: []].append(row)
+                }
+            }
+            return removable
+        }
+
+        return try (
+            duplicates(context.fetch(FetchDescriptor<RunningSession>()), id: \.id, date: \.date,
+                       references: runs, matching: areRunningSessionsDefiniteDuplicates),
+            duplicates(context.fetch(FetchDescriptor<WorkoutSession>()), id: \.id, date: \.date,
+                       references: workouts, matching: areWorkoutSessionsDefiniteDuplicates),
+            duplicates(context.fetch(FetchDescriptor<WeightEntry>()), id: \.id, date: \.date,
+                       references: [], matching: areWeightEntriesDefiniteDuplicates)
+        )
     }
 
     /// Returns true only when two sessions have the same persisted content.

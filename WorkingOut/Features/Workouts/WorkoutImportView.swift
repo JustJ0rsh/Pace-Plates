@@ -86,7 +86,7 @@ struct WorkoutImportView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
-            .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+            .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -231,76 +231,45 @@ enum WorkoutTemplateImport {
     }
 
     private static func makeImportedTemplateKey(from session: SharedWorkoutSession, legacy: Bool = false) -> String {
-        func normalize(_ s: String) -> String {
-            var t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            t = t.replacingOccurrences(of: "\u{2019}", with: "'")
-            t = t.replacingOccurrences(of: "\u{2018}", with: "'")
-            while t.contains("  ") { t = t.replacingOccurrences(of: "  ", with: " ") }
-            return t
-        }
-
-        let exercises = session.exercises
-        var parts: [String] = []
-        // The fetch already matched the title including the local "(Imported)" suffix.
-        parts.append("notes:\(normalize(session.notes ?? ""))")
-        for ex in exercises {
+        let keys = session.exercises.map { ex in
             let fields = ex.templateFields(legacy: legacy)
-            let weight = ex.sets.first?.weight
-            let weightUnit = ex.sets.first?.weightUnit ?? "lbs"
-            parts.append([
-                "ex",
-                "o:\(ex.order)",
-                "n:\(normalize(ex.name))",
-                "s:\(ex.sets.count)",
-                "r:\(fields.reps)",
-                "w:\(weight.map { String($0) } ?? "nil")",
-                "u:\(normalize(weightUnit))",
-                "notes:\(normalize(fields.notes))"
-            ].joined(separator: "|"))
+            return exerciseKey(order: ex.order, name: ex.name, sets: ex.sets.count, reps: fields.reps,
+                               weight: ex.sets.first?.weight, unit: ex.sets.first?.weightUnit ?? "lbs", notes: fields.notes)
         }
-        return parts.sorted().joined(separator: "||")
+        return importKey(notes: session.notes, exercises: keys)
     }
 
     private static func makeImportedTemplateKey(from template: WorkoutTemplate) -> String {
-        func normalize(_ s: String) -> String {
-            var t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            t = t.replacingOccurrences(of: "\u{2019}", with: "'")
-            t = t.replacingOccurrences(of: "\u{2018}", with: "'")
-            while t.contains("  ") { t = t.replacingOccurrences(of: "  ", with: " ") }
-            return t
+        let keys = (template.exercises ?? []).map { ex in
+            exerciseKey(order: ex.order, name: ex.name, sets: ex.sets, reps: ex.reps,
+                        weight: ex.suggestedWeight, unit: ex.weightUnit, notes: ex.notes ?? "")
         }
+        return importKey(notes: template.notes, exercises: keys)
+    }
 
-        let exercises = template.exercises ?? []
-        var parts: [String] = []
-        parts.append("notes:\(normalize(template.notes ?? ""))")
-        for ex in exercises {
-            parts.append([
-                "ex",
-                "o:\(ex.order)",
-                "n:\(normalize(ex.name))",
-                "s:\(ex.sets)",
-                "r:\(ex.reps)",
-                "w:\(ex.suggestedWeight.map { String($0) } ?? "nil")",
-                "u:\(normalize(ex.weightUnit))",
-                "notes:\(normalize(ex.notes ?? ""))"
-            ].joined(separator: "|"))
-        }
-        return parts.sorted().joined(separator: "||")
+    // The fetch already matched the title including the local "(Imported)" suffix.
+    private static func importKey(notes: String?, exercises: [String]) -> String {
+        (["notes:\(normalize(notes ?? ""))"] + exercises).sorted().joined(separator: "||")
+    }
+
+    private static func exerciseKey(order: Int, name: String, sets: Int, reps: Int,
+                                    weight: Double?, unit: String, notes: String) -> String {
+        [
+            "ex", "o:\(order)", "n:\(normalize(name))", "s:\(sets)", "r:\(reps)",
+            "w:\(weight.map { String($0) } ?? "nil")", "u:\(normalize(unit))", "notes:\(normalize(notes))"
+        ].joined(separator: "|")
+    }
+
+    private static func normalize(_ value: String) -> String {
+        var text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        text = text.replacingOccurrences(of: "\u{2019}", with: "'")
+        text = text.replacingOccurrences(of: "\u{2018}", with: "'")
+        while text.contains("  ") { text = text.replacingOccurrences(of: "  ", with: " ") }
+        return text
     }
 }
 
 private extension SharedExercise {
-    var fitsLegacyPrecision: Bool {
-        if type == "cardio" {
-            return sets.allSatisfy { set in
-                guard let distance = set.distance else { return true }
-                return set.distanceUnit != nil && Double(String(format: "%.2f", distance)) == distance
-            }
-        }
-        // The first load was also stored as a Double outside the human-readable notes.
-        return sets.dropFirst().allSatisfy { Double(String(format: "%.1f", $0.weight)) == $0.weight }
-    }
-
     /// Only use the old spelling to recognize imports saved before source IDs were recorded.
     func templateFields(legacy: Bool = false) -> (reps: Int, notes: String) {
         let reps = sets.first.map { set in
@@ -310,7 +279,7 @@ private extension SharedExercise {
             if type != "cardio", !legacy {
                 return WorkoutTemplateService.strengthSetLine(
                     number: index + 1, reps: set.reps, isIsolated: set.isIsolated,
-                    weight: set.weight, unit: set.weightUnit, notes: set.notes
+                    weight: set.weight, unit: set.weightUnit, notes: set.notes, durationSeconds: set.durationSeconds
                 )
             }
             var line = "Set \(index + 1):"

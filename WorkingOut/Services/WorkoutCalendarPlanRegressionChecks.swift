@@ -31,6 +31,16 @@ enum WorkoutCalendarPlanRegressionChecks {
         try require(weekday.count == 2 && weekday.last?.details == "Rest Day", "weekday and rest-day parsing remain supported")
         try require(WorkoutCalendarPlan.parseWorkoutDays(from: "Training Plan Overview\nThis week\nNo daily prescription").isEmpty, "overview alone cannot fabricate a workout")
 
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US")
+        let wednesday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 30))!
+        try require(WorkoutCalendarPlan.eventTitle("Monday: Strength", on: wednesday, calendar: calendar) == "Wednesday: Strength",
+                    "weekday titles follow the scheduled date without losing the workout")
+        try require(WorkoutCalendarPlan.eventTitle("Mon", on: wednesday, calendar: calendar) == "Wed",
+                    "structured short weekday titles follow the scheduled date")
+        try require(WorkoutCalendarPlan.eventTitle("Monster Squats", on: wednesday, calendar: calendar) == "Monster Squats",
+                    "weekday prefixes inside words are left alone")
+
         func checkTomorrow(zone: String, year: Int, month: Int, day: Int, hour: Int, minute: Int, expectedYear: Int, expectedMonth: Int, expectedDay: Int) throws {
             var calendar = Calendar(identifier: .gregorian)
             guard let timeZone = TimeZone(identifier: zone) else { throw CheckFailure(message: "missing test time zone") }

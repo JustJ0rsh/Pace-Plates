@@ -2,8 +2,6 @@ import SwiftUI
 import SwiftData
 
 struct StreakCalendarView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
     @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)]) private var runningSessions: [RunningSession]
     @Query(sort: [SortDescriptor<WorkoutSession>(\.date, order: .reverse)]) private var workoutSessions: [WorkoutSession]
 
@@ -56,7 +54,6 @@ struct StreakCalendarView: View {
     }
 
     private var weekdaySymbols: [String] {
-        // Narrow symbols like S M T W T F S
         let syms = calendar.shortWeekdaySymbols
         // Rotate so firstWeekday is first
         let idx = calendar.firstWeekday - 1
@@ -80,7 +77,10 @@ struct StreakCalendarView: View {
             let name = ((log.exerciseName ?? log.exerciseDefinition?.name) ?? "").lowercased()
             let cardioTokens = ["run", "jog", "tread", "elliptical", "bike", "cycle", "swim", "rowing", "rower", "erg", "stair", "assault bike", "airdyne", "spin"]
             let strengthRowTokens = ["barbell row", "bent over row", "bent-over row", "pendlay row", "t-bar row", "dumbbell row", "one-arm row", "one arm row", "seated row", "cable row", "inverted row"]
-            let looksCardio = cardioTokens.contains(where: { name.contains($0) })
+            let words = name.split { !$0.isLetter }
+            let looksCardio = cardioTokens.contains { token in
+                token.contains(" ") ? name.contains(token) : words.contains { $0.hasPrefix(token) }
+            }
             let isStrengthRow = strengthRowTokens.contains(where: { name.contains($0) }) && !name.contains("rowing") && !name.contains("rower")
             return looksCardio && !isStrengthRow
         }
@@ -91,7 +91,6 @@ struct StreakCalendarView: View {
             let visibleMonths = months
             let activity = activityDays(since: visibleMonths.last ?? .distantPast)
             LazyVStack(alignment: .leading, spacing: 16) {
-                // Legend at the top
                 HStack(spacing: 16) {
                     HStack(spacing: 6) {
                         Circle().fill(AppTheme.accentColor).frame(width: 10, height: 10)
@@ -106,7 +105,6 @@ struct StreakCalendarView: View {
                 .padding(.horizontal)
                 .padding(.bottom, 8)
                 
-                // Weekday header (static)
                 HStack(spacing: 0) {
                     ForEach(weekdaySymbols, id: \.self) { sym in
                         Text(sym.prefix(2))
@@ -151,7 +149,7 @@ struct StreakCalendarView: View {
         .navigationTitle("Streak Calendar")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .appBackground(AppTheme.gradientHome)
         .foregroundColor(AppTheme.textColor)
     }

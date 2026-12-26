@@ -28,6 +28,75 @@ check(GKLocalPlayer.local.authenticateHandler != nil, "enabled score waits for a
 GKLocalPlayer.local.isAuthenticated = true
 GKLocalPlayer.local.authenticateHandler?(nil, nil)
 check(GKLeaderboard.sent == [11], "enabled authenticated score submits once")
+optedInUnauthenticated()
+service.reportScore(21, to: "bench")
+service.reportScore(22, to: "squat")
+GKLocalPlayer.local.isAuthenticated = true
+GKLocalPlayer.local.authenticateHandler?(nil, nil)
+GKLocalPlayer.local.authenticateHandler?(nil, nil)
+check(GKLeaderboard.sent == [21, 22], "multiple scores waiting on one authentication submit once each")
+let oversized = ExerciseLog()
+oversized.weight = 1e20
+service.reportStrengthForSession(exerciseLogs: [oversized])
+check(GKLeaderboard.sent == [21, 22], "unrepresentable strength scores are skipped")
+optedInUnauthenticated()
+var errors = 0
+service.reportScore(23, to: "bench") { if $0 != nil { errors += 1 } }
+service.reportScore(24, to: "squat") { if $0 != nil { errors += 1 } }
+GKLocalPlayer.local.authenticateHandler?(nil, CocoaError(.userCancelled))
+check(GKLeaderboard.sent.isEmpty && errors == 2, "authentication failure rejects every pending score")
+var now = ContinuousClock.now
+let retryService = GameCenterService(now: { now })
+retryService.reportScore(25, to: "bench")
+retryService.reportScore(26, to: "squat")
+let stalledAuth = GKLocalPlayer.local.authenticateHandler!
+now += GameCenterService.signInTimeout
+retryService.presentLeaderboards()
+let retriedAuth = GKLocalPlayer.local.authenticateHandler!
+retryService.presentAchievements()
+GKLocalPlayer.local.isAuthenticated = true
+stalledAuth(nil, nil)
+check(GKLeaderboard.sent.isEmpty && GKAccessPoint.shared.presentations.isEmpty, "a timed-out handler cannot submit or present after retry")
+retriedAuth(nil, nil)
+retriedAuth(nil, nil)
+check(GKLeaderboard.sent == [25, 26] && GKAccessPoint.shared.presentations == [.achievements], "a single retry retains both scores and opens only the latest destination once")
+optedInUnauthenticated()
+retryService.reportScore(27, to: "bench")
+let delayedAuth = GKLocalPlayer.local.authenticateHandler!
+now += GameCenterService.signInTimeout
+retryService.reportScore(28, to: "squat")
+GKLocalPlayer.local.isAuthenticated = true
+delayedAuth(nil, nil)
+check(GKLeaderboard.sent == [27, 28], "late sign-in remains valid when no explicit retry was requested")
+optedInUnauthenticated()
+let presenter = UIViewController()
+let signIn = UIViewController()
+retryService.presentLeaderboards(from: presenter)
+let visibleAuth = GKLocalPlayer.local.authenticateHandler!
+visibleAuth(signIn, nil)
+now += GameCenterService.signInTimeout
+retryService.presentAchievements(from: presenter)
+GKLocalPlayer.local.authenticateHandler?(UIViewController(), nil)
+check(presenter.presentedViewController === signIn, "a visible sign-in sheet cannot be replaced by another request")
+presenter.presentedViewController = nil
+signIn.presentingViewController = nil
+GKLocalPlayer.local.isAuthenticated = true
+visibleAuth(nil, nil)
+check(GKAccessPoint.shared.presentations == [.achievements, .achievements], "a visible sign-in can finish after timeout and opens only the latest destination")
+optedInUnauthenticated()
+GKAccessPoint.shared.presentations = []
+retryService.reportScore(29, to: "bench")
+retryService.reportScore(30, to: "squat")
+retryService.presentAchievements()
+let missingAuth = GKLocalPlayer.local.authenticateHandler!
+now += GameCenterService.signInTimeout
+GKLocalPlayer.local.isAuthenticated = true
+retryService.presentLeaderboards()
+check(GKLeaderboard.sent == [29, 30] && GKAccessPoint.shared.presentations == [.leaderboards],
+      "a retry after external sign-in drains queued scores without waiting for the old callback")
+missingAuth(nil, nil)
+check(GKLeaderboard.sent == [29, 30] && GKAccessPoint.shared.presentations == [.leaderboards],
+      "the late callback cannot replay scores or reopen the dashboard")
 // Pending score must be invalidated by disabling, even if reenabled later.
 optedInUnauthenticated(); service.reportScore(12, to: "test")
 let disabledAuth = GKLocalPlayer.local.authenticateHandler!

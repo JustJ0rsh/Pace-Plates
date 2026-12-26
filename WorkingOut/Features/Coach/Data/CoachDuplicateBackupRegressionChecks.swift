@@ -19,7 +19,7 @@ enum CoachDuplicateBackupRegressionChecks {
             return try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.configurationName,
                 schema: schema, url: root.appendingPathComponent(name + ".store"), cloudKitDatabase: .none)])
         }
-        var count = try deduplicationIdentityChecks()
+        var count = try deduplicationIdentityChecks(store: store("maintenance"))
         func require(_ condition: Bool, _ message: String) throws {
             count += 1
             if !condition { throw CoachRepositoryError.invalidValue("duplicate backup regression: " + message) }
@@ -212,9 +212,50 @@ enum CoachDuplicateBackupRegressionChecks {
         }
         try require(try Data(contentsOf: saved) == originalArchive && Data(contentsOf: photoURL) == originalBytes,
                     "repeated/rejected imports leave saved backup and photo bytes intact")
+        let deletion = ModelContext(reopened)
+        let copies = try deletion.fetch(FetchDescriptor<WorkoutSession>())
+        guard let right = copies.first(where: { $0.title == "Synthetic right workout" }) else {
+            throw CoachRepositoryError.missingRecord
+        }
+        func rejectAmbiguousDelete() throws {
+            do {
+                try CoachDeletionService.deleteWorkout(right, context: deletion)
+                throw CoachRepositoryError.invalidValue("ambiguous workout deletion accepted")
+            } catch CoachRepositoryError.ambiguousRecord { count += 1 }
+            try require(!deletion.hasChanges, "failed workout deletion leaves no changes for autosave")
+        }
+        try rejectAmbiguousDelete()
+        let wearables = try deletion.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+        try require(wearables.allSatisfy { $0.linkedWorkoutSessionID == workoutID } && wearables.count == 2,
+                    "ambiguous deletion preserves wearable links")
+        for item in wearables { item.linkedWorkoutSessionID = nil }
+        try deletion.save()
+        try rejectAmbiguousDelete()
+        let evidence = try deletion.fetch(FetchDescriptor<CoachSessionExecution>()).first
+        try require(evidence?.workoutSessionID == workoutID && evidence?.snapshotData == execution.snapshotData,
+                    "Coach evidence alone blocks ambiguous deletion and survives rollback")
+        evidence?.workoutSessionID = nil
+        try deletion.save()
+        try CoachDeletionService.deleteWorkout(right, context: deletion)
+        let remaining = try ModelContext(reopened).fetch(FetchDescriptor<ExerciseLog>())
+        try require(remaining.count == 1 && remaining.first?.notes == "Synthetic left set"
+                    && remaining.first?.workoutSession?.title == "Synthetic left workout",
+                    "deleting an unlinked copy preserves the other physical workout and its same-ID set")
+        let photoRepository = CoachRepository(context: ModelContext(reopened))
+        let front = try photoRepository.photos().first { $0.pose == "front" }!
+        try photoRepository.updatePhoto(recordID: front.persistentModelID, observedAt: date, pose: "edited")
+        let photoReader = CoachRepository(context: ModelContext(reopened))
+        let edited = try photoReader.photos()
+        try require(Set(edited.compactMap(\.pose)) == ["edited", "back"], "editing targets only the selected photo row")
+        try photoRepository.deletePhoto(recordID: front.persistentModelID)
+        let survivor = try CoachRepository(context: ModelContext(reopened)).photos()
+        try require(survivor.count == 1 && survivor.first?.pose == "back" && Data(contentsOf: photoURL) == originalBytes,
+                    "removing one duplicate photo preserves its sibling and JPEG")
+        try photoRepository.deletePhoto(recordID: survivor[0].persistentModelID)
+        try require(!files.fileExists(atPath: photoURL.path), "removing the last photo releases its JPEG")
         return count + (try await CoachLegacyDuplicateBackupRegressionChecks.run())
     }
-    private static func deduplicationIdentityChecks() throws -> Int {
+    private static func deduplicationIdentityChecks(store: ModelContainer) throws -> Int {
         var count = 0
         func require(_ value: Bool, _ message: String) throws {
             count += 1
@@ -266,6 +307,40 @@ enum CoachDuplicateBackupRegressionChecks {
         try require(!DataBackupService.areWeightEntriesDefiniteDuplicates(weight, otherWeight), "different provenance is retained")
         otherWeight.provenance = weight.provenance
         try require(DataBackupService.areWeightEntriesDefiniteDuplicates(weight, otherWeight), "exact weight contents remain duplicates")
+
+        let context = store.mainContext
+        let target = CoachNutritionTargetPeriod()
+        context.insert(target)
+        try context.save()
+        let activity = CoachBackupStatusSection.activity(context, since: nil)
+        try require(activity == .records(newSinceExport: 1) && activity.needsReminder(lastExport: nil),
+                    "a nutrition target alone needs a backup")
+        try require(CoachBackupStatusSection.Activity.unavailable.needsReminder(lastExport: date),
+                    "unavailable counts never imply a current backup")
+
+        let runs = (0..<3).map { _ in RunningSession(date: date, distance: 4, duration: 900) }
+        let workouts = (0..<3).map { _ in WorkoutSession(date: date, title: "Equal workouts") }
+        for row in runs { context.insert(row) }
+        for row in workouts { context.insert(row) }
+        let cardio = CardioWorkoutInboxItem(healthWorkoutUUID: UUID().uuidString, startDate: date,
+            endDate: date.addingTimeInterval(900), activityType: "running", distanceMeters: 4000, duration: 900)
+        cardio.status = .linked
+        cardio.linkedRunningSessionID = runs[1].id
+        let wearable = HealthWorkoutInboxItem(healthWorkoutUUID: UUID().uuidString, startDate: date,
+            endDate: date.addingTimeInterval(900), activityType: "traditionalStrengthTraining", duration: 900)
+        wearable.status = .linked
+        wearable.linkedWorkoutSessionID = workouts[1].id
+        let execution = CoachSessionExecution()
+        execution.workoutSessionID = workouts[2].id
+        execution.runSessionID = runs[2].id
+        context.insert(cardio)
+        context.insert(wearable)
+        context.insert(execution)
+        try context.save()
+        let maintenance = ModelContext(store)
+        let duplicates = try DataBackupService.duplicateHistory(in: maintenance)
+        try require(duplicates.runs.map(\.id) == [runs[0].id], "only the run without inbox or execution links can be removed")
+        try require(duplicates.workouts.map(\.id) == [workouts[0].id], "only the workout without inbox or execution links can be removed")
         return count
     }
 

@@ -14,6 +14,7 @@ struct CoachCheckInView: View {
     let destination: CoachCheckInDestination
     @State private var date: Date
     @State private var recordID: UUID?
+    @State private var loadedDay: String?
     @State private var calories = ""
     @State private var protein = ""
     @State private var carbs = ""
@@ -48,7 +49,8 @@ struct CoachCheckInView: View {
     }
     private var repository: CoachRepository { CoachRepository(context: ModelContext(modelContext.container)) }
     private var fields: [String] { [calories, protein, carbs, fat, sleep, soreness, energy, pain, painLocation, notes] }
-    private var hasUnsavedChanges: Bool { fields != loadedFields }
+    private var hasUnsavedChanges: Bool { loadedDay != nil && fields != loadedFields }
+    private var dayIsLoaded: Bool { loadedDay == CoachDate.civil(date) }
     var body: some View {
         NavigationStack {
             Form {
@@ -58,22 +60,28 @@ struct CoachCheckInView: View {
                     Text("Select a date to open that day's entry. Blank fields stay unknown; an entered zero stays zero.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if destination.isNutrition { nutritionFields } else { recoveryFields }
-                Section("Notes") { TextField("Optional notes", text: $notes, axis: .vertical).lineLimit(3...6) }
+                if dayIsLoaded {
+                    if destination.isNutrition { nutritionFields } else { recoveryFields }
+                    Section("Notes") { TextField("Optional notes", text: $notes, axis: .vertical).lineLimit(3...6) }
+                }
                 if let error { Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("coach.checkin.error") } }
-                if let saved { Section { Label(saved, systemImage: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("coach.checkin.saved") } }
-                Section {
-                    Button(destination.isNutrition ? "Save Draft" : "Save Check-in") { save(final: false) }
-                        .accessibilityIdentifier(destination.isNutrition ? "coach.nutrition.save" : "coach.recovery.save")
-                    if destination.isNutrition {
-                        Button("Mark Day Finished") { save(final: true) }
-                            .accessibilityIdentifier("coach.nutrition.finish")
+                if dayIsLoaded {
+                    if let saved { Section { Label(saved, systemImage: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("coach.checkin.saved") } }
+                    Section {
+                        Button(destination.isNutrition ? "Save Draft" : "Save Check-in") { save(final: false) }
+                            .accessibilityIdentifier(destination.isNutrition ? "coach.nutrition.save" : "coach.recovery.save")
+                        if destination.isNutrition {
+                            Button("Mark Day Finished") { save(final: true) }
+                                .accessibilityIdentifier("coach.nutrition.finish")
+                        }
+                        if recordID != nil {
+                            Button("Correct Saved Entry Date") { showCorrection = true }.disabled(hasUnsavedChanges)
+                            if hasUnsavedChanges { Text("Save your edits before correcting the saved entry date.").font(.caption).foregroundStyle(.secondary) }
+                            Button("Delete This Check-in", role: .destructive) { delete() }
+                        }
                     }
-                    if recordID != nil {
-                        Button("Correct Saved Entry Date") { showCorrection = true }.disabled(hasUnsavedChanges)
-                        if hasUnsavedChanges { Text("Save your edits before correcting the saved entry date.").font(.caption).foregroundStyle(.secondary) }
-                        Button("Delete This Check-in", role: .destructive) { delete() }
-                    }
+                } else if error != nil {
+                    Button("Retry Loading Day", action: load)
                 }
             }
             .scrollDismissesKeyboard(.interactively).navigationTitle(destination.isNutrition ? "Nutrition" : "Recovery")
@@ -190,6 +198,7 @@ struct CoachCheckInView: View {
         return "Calories and macro-derived calories differ. Review your entry if useful; food-label differences are allowed and your values will be retained."
     }
     private func load() {
+        loadedDay = nil; recordID = nil
         saved = nil; error = nil; healthOptions = []; selectedHealthSource = ""
         do {
             let key = CoachDate.civil(date)
@@ -214,9 +223,14 @@ struct CoachCheckInView: View {
                 savedHealthCoverage = try row?.healthSampleCoverageData.map { try JSONDecoder().decode(HealthKitManager.CoachSleepCoverage.self, from: $0) }
             }
             loadedFields = fields
-        } catch { self.error = error.localizedDescription }
+            loadedDay = key
+        } catch {
+            recordID = nil
+            self.error = error.localizedDescription
+        }
     }
     private func save(final: Bool) {
+        guard dayIsLoaded else { return }
         do {
             if destination.isNutrition {
                 recordID = try repository.saveNutrition(date: date, calories: CoachEntryNumber.optional(calories), protein: CoachEntryNumber.optional(protein), carbs: CoachEntryNumber.optional(carbs), fat: CoachEntryNumber.optional(fat), notes: CoachEntryNumber.note(notes), isFinal: final, id: recordID)
@@ -230,10 +244,10 @@ struct CoachCheckInView: View {
         } catch { self.error = error.localizedDescription; saved = nil }
     }
     private func delete() {
-        guard let recordID else { return }
+        guard dayIsLoaded, let recordID else { return }
         do {
-            if destination.isNutrition { try repository.deleteNutrition(id: recordID) }
-            else { try repository.deleteRecovery(id: recordID) }
+            if destination.isNutrition { try repository.deleteNutrition(id: recordID, date: date) }
+            else { try repository.deleteRecovery(id: recordID, date: date) }
             load(); saved = "Check-in deleted"
         } catch { self.error = error.localizedDescription }
     }
@@ -244,7 +258,7 @@ struct CoachCheckInView: View {
         defer { loadingHealth = false }
         do {
             let result = try await HealthKitManager.shared.coachSleep(on: selectedDate, requestAccess: true)
-            guard !Task.isCancelled, CoachDate.civil(selectedDate) == CoachDate.civil(date), WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation) else { return }
+            guard !Task.isCancelled, dayIsLoaded, CoachDate.civil(selectedDate) == CoachDate.civil(date), WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation) else { return }
             healthOptions = result
             selectedHealthSource = result.first(where: { $0.id == savedHealthCoverage?.sourceIdentifier })?.id ?? result.first?.id ?? ""
             if result.isEmpty {
@@ -254,7 +268,7 @@ struct CoachCheckInView: View {
         } catch { self.error = "Sleep could not be refreshed. Your manual entry is preserved. \(error.localizedDescription)" }
     }
     private func selectHealthSource() {
-        guard let option = healthOptions.first(where: { $0.id == selectedHealthSource }) else { return }
+        guard dayIsLoaded, let option = healthOptions.first(where: { $0.id == selectedHealthSource }) else { return }
         do {
             try repository.saveHealthSleep(date: date, hours: option.hours, source: option.sourceName, endDate: option.endDate, coverageData: JSONEncoder().encode(option.coverage))
             savedHealthHours = option.hours; savedHealthSource = option.sourceName; savedHealthCoverage = option.coverage

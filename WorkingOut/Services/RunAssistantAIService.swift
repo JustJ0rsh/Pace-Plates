@@ -18,8 +18,27 @@ final class RunAssistantAIService {
         var primaryGoal: String
         var durationWeeks: Int
         var daysPerWeek: Int
-        var prompt: String
+        var prompt: String?
+        var isBuiltIn: Bool { prompt == nil }
         var sessions: [RunPlanSessionBlueprint]
+
+        func validate() throws {
+            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AIError.invalidSchema("AI plan name is missing.")
+            }
+            guard targetDistanceMeters.isFinite, targetDistanceMeters > 0 else {
+                throw AIError.invalidSchema("AI plan distance is invalid.")
+            }
+            for session in sessions {
+                let distance = session.targetDistanceMeters
+                let duration = session.targetDurationSeconds
+                guard distance?.isFinite != false, duration?.isFinite != false,
+                      session.targetPaceMinPerMile.map({ $0.isFinite && $0 > 0 }) ?? true,
+                      session.sessionType == "rest" || ((distance ?? 0) > 0 && (duration ?? 0) > 0) else {
+                    throw AIError.invalidSchema("AI session targets are missing or invalid.")
+                }
+            }
+        }
     }
 
     enum AIError: Error, LocalizedError {
@@ -27,7 +46,6 @@ final class RunAssistantAIService {
         case invalidResponse
         case invalidSchema(String)
         case saveFailed
-        case activationFailed
 
         var errorDescription: String? {
             switch self {
@@ -39,8 +57,6 @@ final class RunAssistantAIService {
                 return message
             case .saveFailed:
                 return "The running plan couldn’t be saved. Please try again."
-            case .activationFailed:
-                return "The running plan was saved, but it couldn’t be activated. Please try starting it again."
             }
         }
     }
@@ -50,6 +66,12 @@ final class RunAssistantAIService {
     #if canImport(FoundationModels)
     @available(iOS 26, *)
     private var hasPrewarmedSession = false
+
+    private static let coachInstructions = """
+    You are a running coach that creates safe, progressive training plans.
+    Follow the provided schema exactly.
+    Keep notes concise, practical, and non-medical.
+    """
 
     @available(iOS 26, *)
     private static func generationOptions(
@@ -70,10 +92,6 @@ final class RunAssistantAIService {
     }
     #endif
 
-    func canGenerate() -> Bool {
-        AIProviderManager.currentStatus().canGenerateNow
-    }
-
     func prewarmIfPossible() {
         guard AIProviderManager.currentStatus().canGenerateNow else {
             return
@@ -83,13 +101,7 @@ final class RunAssistantAIService {
         if #available(iOS 26, *) {
             #if canImport(FoundationModels)
             guard !hasPrewarmedSession else { return }
-            let session = LanguageModelSession(
-                instructions: """
-                You are a running coach that creates safe, progressive training plans.
-                Follow the provided schema exactly.
-                Keep notes concise, practical, and non-medical.
-                """
-            )
+            let session = LanguageModelSession(instructions: Self.coachInstructions)
             session.prewarm()
             hasPrewarmedSession = true
             #endif
@@ -115,9 +127,8 @@ final class RunAssistantAIService {
 
         let decoded: AIRunPlanPayload
         do {
-            decoded = try await generatePayload(
+            decoded = try await generateGuidedPayload(
                 prompt: detailedPrompt,
-                providerStatus: status,
                 onStreamChunk: onStreamChunk
             )
         } catch {
@@ -125,15 +136,14 @@ final class RunAssistantAIService {
                 let compactPrompt = await buildPrompt(style: style, profile: profile, context: context, compact: true)
                 promptUsed = compactPrompt
                 do {
-                    decoded = try await generatePayload(
+                    decoded = try await generateGuidedPayload(
                         prompt: compactPrompt,
-                        providerStatus: status,
                         onStreamChunk: onStreamChunk
                     )
                 } catch {
                     if isModelContextOverflow(error) {
-                        let fallback = fallbackDraft(style: style, profile: profile, prompt: compactPrompt, context: context)
-                        return applyPaceGoalProgression(fallback, profile: profile, context: context)
+                        let fallback = fallbackDraft(style: style, profile: profile, context: context)
+                        return try applyPaceGoalProgression(fallback, profile: profile, context: context)
                     }
                     throw error
                 }
@@ -143,9 +153,9 @@ final class RunAssistantAIService {
         }
 
         let normalized = normalizePayload(decoded, profile: profile)
-        try validate(payload: normalized)
         let baseDraft = draftFromPayload(normalized, prompt: promptUsed)
-        return applyPaceGoalProgression(baseDraft, profile: profile, context: context)
+        try baseDraft.validate()
+        return try applyPaceGoalProgression(baseDraft, profile: profile, context: context)
     }
 
     @discardableResult
@@ -155,10 +165,11 @@ final class RunAssistantAIService {
         context: ModelContext,
         activate: Bool
     ) throws -> RunningPlan {
+        try draft.validate()
         let startDate = Calendar.current.startOfDay(for: Date())
         let plan = RunningPlan(
             name: draft.name,
-            source: "ai",
+            source: draft.isBuiltIn ? "built_in" : "ai",
             style: draft.style,
             targetDistanceMeters: draft.targetDistanceMeters,
             primaryGoal: draft.primaryGoal,
@@ -172,44 +183,9 @@ final class RunAssistantAIService {
             profileSnapshotJSON: profile.asJSONString(),
             aiPrompt: draft.prompt
         )
-        context.insert(plan)
-
-        for item in draft.sessions.sorted(by: { lhs, rhs in
-            if lhs.weekIndex == rhs.weekIndex {
-                if lhs.scheduledWeekday == rhs.scheduledWeekday {
-                    return lhs.dayIndex < rhs.dayIndex
-                }
-                return lhs.scheduledWeekday < rhs.scheduledWeekday
-            }
-            return lhs.weekIndex < rhs.weekIndex
-        }) {
-            let session = RunningPlanSession(
-                plan: plan,
-                weekIndex: item.weekIndex,
-                dayIndex: item.dayIndex,
-                scheduledDate: scheduledDate(startDate: plan.startDate, weekOffset: item.weekIndex, weekday: item.scheduledWeekday),
-                sessionType: item.sessionType,
-                targetDistanceMeters: item.targetDistanceMeters,
-                targetDurationSeconds: item.targetDurationSeconds,
-                targetPaceMinPerMile: item.targetPaceMinPerMile,
-                intensityLevel: item.intensityLevel,
-                notes: item.notes,
-                status: "pending"
-            )
-            context.insert(session)
-        }
-
-        guard PersistenceSave.commit(context, action: "save running plan") else {
-            context.rollback()
+        guard RunAssistantService.shared.savePlan(plan, inserting: draft.sessions, activate: activate, context: context) else {
             throw AIError.saveFailed
         }
-
-        if activate {
-            guard RunAssistantService.shared.setActivePlan(plan.id, context: context) else {
-                throw AIError.activationFailed
-            }
-        }
-
         return plan
     }
 
@@ -217,7 +193,10 @@ final class RunAssistantAIService {
 
     private func buildPrompt(style: String, profile: RunAssistantProfile, context: ModelContext, compact: Bool) async -> String {
         let runs = ((try? context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\RunningSession.date, order: .reverse)]))) ?? [])
-        let recentRuns = Array(runs.prefix(24)).filter { $0.duration > 0 && $0.distance > 0 }
+        let now = Date()
+        let activities = runs.filter { $0.date <= now && $0.duration.isFinite && $0.duration > 0 && $0.distance.isFinite && $0.distance > 0 }
+        let running = activities.filter(\.isRunningActivity)
+        let recentRuns = running.prefix(24)
         let calendar = Calendar.current
 
         let weights = ((try? context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\WeightEntry.date, order: .reverse)]))) ?? [])
@@ -233,17 +212,20 @@ final class RunAssistantAIService {
         let avgHeartRate = average(recentRuns.compactMap(\.avgHeartRate))
         let avgCadence = average(recentRuns.compactMap(\.avgCadence))
         let avgAscent = average(recentRuns.compactMap(\.totalAscent))
-        let localActivityMix = activityMixSummary(from: recentRuns)
+        let localActivityMix = activityMixSummary(activities.prefix(24).map { run in
+            let cleaned = run.activityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return cleaned.isEmpty ? "running" : cleaned
+        })
 
         let start4Weeks = calendar.date(byAdding: .day, value: -28, to: Date()) ?? Date()
-        let runs4Weeks = runs.filter { $0.date >= start4Weeks && $0.duration > 0 && $0.distance > 0 }
+        let runs4Weeks = running.filter { $0.date >= start4Weeks }
         let miles4Weeks = runs4Weeks.reduce(0.0) { $0 + miles(for: $1) }
         let avgWeeklyMiles = miles4Weeks / 4.0
         let activeDays4Weeks = Set(runs4Weeks.map { calendar.startOfDay(for: $0.date) }).count
 
         let daysPerWeek = max(1, min(profile.daysPerWeek, 7))
         let longRunWeekday = max(1, min(profile.longRunWeekday, 7))
-        let target = Int(profile.targetDistanceMiles.rounded())
+        let target = String(format: "%.0f", profile.targetDistanceMiles)
 
         let profileDeltaPace: String = {
             let delta = profile.paceGoalMinPerMile - profile.currentAveragePaceMinPerMile
@@ -262,22 +244,18 @@ final class RunAssistantAIService {
             let hkDurationMinutes = hkRuns.reduce(0.0) { $0 + ($1.duration / 60.0) }
             #if canImport(HealthKit)
             let hkDistanceMiles = hkRuns.reduce(0.0) { $0 + hkMiles(for: $1) }
-            let hkMix = hkActivityMixSummary(from: hkRuns)
+            let hkMix = activityMixSummary(hkRuns.map { hkActivityLabel($0.workoutActivityType) })
             #else
             let hkDistanceMiles = 0.0
             let hkMix = "n/a"
             #endif
 
             hkSummary = """
-            HealthKit cardio workouts: \(hkRuns.count), total distance: \(String(format: "%.1f", hkDistanceMiles)) mi, total duration: \(Int(hkDurationMinutes.rounded())) min, activity mix: [\(hkMix)], body weight (lb): \(hkWeight.map { String(format: "%.1f", $0) } ?? "n/a")
+            HealthKit cardio workouts: \(hkRuns.count), total distance: \(String(format: "%.1f", hkDistanceMiles)) mi, total duration: \(String(format: "%.0f", hkDurationMinutes)) min, activity mix: [\(hkMix)], body weight (lb): \(hkWeight.map { String(format: "%.1f", $0) } ?? "n/a")
             """
         }
 
-        if compact {
-            return """
-Create a progressive running plan.
-Follow the app schema exactly.
-
+        let profilePrompt = """
 STYLE: \(style)
 TARGET: \(target) mile(s)
 ABILITY: \(profile.abilityLevel)
@@ -286,6 +264,14 @@ LONG_RUN_WEEKDAY: \(longRunWeekday)
 PRIMARY_GOAL: \(profile.goalFocus)
 CURRENT_AVERAGE_PACE_MIN_PER_MILE: \(String(format: "%.2f", profile.currentAveragePaceMinPerMile))
 PACE_GOAL_MIN_PER_MILE: \(String(format: "%.2f", profile.paceGoalMinPerMile))
+"""
+
+        if compact {
+            return """
+Create a progressive running plan.
+Follow the app schema exactly.
+
+\(profilePrompt)
 LOCAL_LAST_4_WEEKS_MILES: \(String(format: "%.1f", miles4Weeks))
 LOCAL_AVG_WEEKLY_MILES: \(String(format: "%.1f", avgWeeklyMiles))
 LOCAL_MEDIAN_PACE: \(formatPace(medianPace))
@@ -306,14 +292,7 @@ Rules:
 Create a progressive running plan for a couch-to-distance assistant.
 Use the response schema provided by the app.
 
-STYLE: \(style)
-TARGET: \(target) mile(s)
-ABILITY: \(profile.abilityLevel)
-DAYS_PER_WEEK: \(daysPerWeek)
-LONG_RUN_WEEKDAY: \(longRunWeekday)
-PRIMARY_GOAL: \(profile.goalFocus)
-CURRENT_AVERAGE_PACE_MIN_PER_MILE: \(String(format: "%.2f", profile.currentAveragePaceMinPerMile))
-PACE_GOAL_MIN_PER_MILE: \(String(format: "%.2f", profile.paceGoalMinPerMile))
+\(profilePrompt)
 
 RUNNING_PROFILE_CONTEXT:
 - Goal focus: \(profile.goalFocus)
@@ -324,23 +303,23 @@ RUNNING_PROFILE_CONTEXT:
 - Target profile pace: \(String(format: "%.2f", profile.paceGoalMinPerMile)) min/mi
 - Pace delta to goal: \(profileDeltaPace)
 
-LOCAL_CARDIO_CONTEXT:
-- Local cardio sessions analyzed: \(recentCount)
+LOCAL_RUNNING_CONTEXT:
+- Local runs analyzed: \(recentCount)
 - Local total distance: \(String(format: "%.1f", totalDistanceMiles)) mi
-- Local total duration: \(Int(totalDurationMinutes.rounded())) min
+- Local total duration: \(String(format: "%.0f", totalDurationMinutes)) min
 - Local longest session: \(longestRunMiles.map { String(format: "%.2f mi", $0) } ?? "n/a")
 - Local median pace: \(formatPace(medianPace))
 - Local fastest pace: \(formatPace(fastestPace))
-- Local avg heart rate: \(avgHeartRate.map { "\(Int($0.rounded())) bpm" } ?? "n/a")
-- Local avg cadence: \(avgCadence.map { "\(Int($0.rounded())) spm" } ?? "n/a")
-- Local avg ascent: \(avgAscent.map { "\(Int($0.rounded())) m" } ?? "n/a")
-- Local activity mix: \(localActivityMix)
+- Local avg heart rate: \(avgHeartRate.map { "\(String(format: "%.0f", $0)) bpm" } ?? "n/a")
+- Local avg cadence: \(avgCadence.map { "\(String(format: "%.0f", $0)) spm" } ?? "n/a")
+- Local avg ascent: \(avgAscent.map { "\(String(format: "%.0f", $0)) m" } ?? "n/a")
+- Local activity mix (all cardio): \(localActivityMix)
 - Last 4 weeks total distance: \(String(format: "%.1f", miles4Weeks)) mi
 - Last 4 weeks average weekly distance: \(String(format: "%.1f", avgWeeklyMiles)) mi
 - Last 4 weeks active run days: \(activeDays4Weeks)
 
 BODY_CONTEXT:
-- Latest local weight: \(latestWeight.map { String(format: "%.1f \($0.weightUnit)", $0.weight) } ?? "n/a")
+- Latest local weight: \(latestWeight.map { String(format: "%.1f %@", $0.weight, $0.weightUnit) } ?? "n/a")
 - \(hkSummary)
 
 Rules:
@@ -374,7 +353,7 @@ Rules:
     }
 
     private func miles(for run: RunningSession) -> Double {
-        run.distanceUnit == "mi" ? run.distance : run.distance / 1.60934
+        UnitConverter.distance(run.distance, from: run.distanceUnit, to: "mi")
     }
 
     private func paceMinPerMile(for run: RunningSession) -> Double? {
@@ -399,21 +378,13 @@ Rules:
         return sorted[sorted.count / 2]
     }
 
-    private func activityMixSummary(from runs: [RunningSession]) -> String {
-        guard !runs.isEmpty else { return "n/a" }
-        let grouped = Dictionary(grouping: runs) { run in
-            let cleaned = run.activityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return cleaned.isEmpty ? "running" : cleaned
+    private func activityMixSummary(_ labels: [String]) -> String {
+        guard !labels.isEmpty else { return "n/a" }
+        let counts = Dictionary(grouping: labels, by: { $0 }).mapValues(\.count)
+        let ordered = counts.sorted { lhs, rhs in
+            lhs.value == rhs.value ? lhs.key < rhs.key : lhs.value > rhs.value
         }
-        let ordered = grouped.keys.sorted { lhs, rhs in
-            let left = grouped[lhs]?.count ?? 0
-            let right = grouped[rhs]?.count ?? 0
-            if left == right { return lhs < rhs }
-            return left > right
-        }
-        return ordered.prefix(4).map { key in
-            "\(key): \(grouped[key]?.count ?? 0)"
-        }.joined(separator: ", ")
+        return ordered.prefix(4).map { "\($0.key): \($0.value)" }.joined(separator: ", ")
     }
 
     #if canImport(HealthKit)
@@ -432,20 +403,6 @@ Rules:
         case .stairClimbing: return "stairs"
         default: return "other"
         }
-    }
-
-    private func hkActivityMixSummary(from workouts: [HKWorkout]) -> String {
-        guard !workouts.isEmpty else { return "n/a" }
-        let grouped = Dictionary(grouping: workouts) { hkActivityLabel($0.workoutActivityType) }
-        let ordered = grouped.keys.sorted { lhs, rhs in
-            let left = grouped[lhs]?.count ?? 0
-            let right = grouped[rhs]?.count ?? 0
-            if left == right { return lhs < rhs }
-            return left > right
-        }
-        return ordered.prefix(4).map { key in
-            "\(key): \(grouped[key]?.count ?? 0)"
-        }.joined(separator: ", ")
     }
     #endif
 
@@ -491,14 +448,6 @@ Rules:
         }
     }
 
-    private func generatePayload(
-        prompt: String,
-        providerStatus: AIProviderStatus,
-        onStreamChunk: (@MainActor (String) -> Void)?
-    ) async throws -> AIRunPlanPayload {
-        try await generateGuidedPayload(prompt: prompt, onStreamChunk: onStreamChunk)
-    }
-
     private func generateGuidedPayload(
         prompt: String,
         onStreamChunk: (@MainActor (String) -> Void)?
@@ -506,16 +455,9 @@ Rules:
         #if AI_FOUNDATION_AVAILABLE
         if #available(iOS 26, *) {
             #if canImport(FoundationModels)
-            let session = LanguageModelSession(
-                instructions: """
-                You are a running coach that creates safe, progressive training plans.
-                Follow the provided schema exactly.
-                Keep notes concise, practical, and non-medical.
-                """
-            )
+            let session = LanguageModelSession(instructions: Self.coachInstructions)
             var previousPreview = ""
             var emittedPreview = ""
-            var streamedAny = false
             var lastRawContent: GeneratedContent? = nil
 
             let stream = session.streamResponse(
@@ -537,7 +479,6 @@ Rules:
                 previousPreview = preview
                 guard !delta.isEmpty else { continue }
 
-                streamedAny = true
                 emittedPreview += delta
                 for piece in AIStreamSmoothing.wordChunked(delta, maxChunkChars: 50) {
                     onStreamChunk(piece)
@@ -545,9 +486,6 @@ Rules:
             }
 
             guard let lastRawContent else { throw AIError.invalidResponse }
-            if let onStreamChunk, !streamedAny, !previousPreview.isEmpty {
-                onStreamChunk(previousPreview)
-            }
 
             let generated = try AIRunPlanGeneratedPayload(lastRawContent)
             return payloadFromGenerated(generated)
@@ -567,9 +505,9 @@ Rules:
             return fallback
         }
 
-        let durationWeeks = max(1, min(intValue(root["durationWeeks"]) ?? 1, 24))
+        let durationWeeks = max(1, min(PlanPreviewValue.int(root["durationWeeks"]) ?? 1, 24))
         var lines: [String] = []
-        let planName = stringValue(root["planName"])
+        let planName = PlanPreviewValue.string(root["planName"])
         if !planName.isEmpty {
             lines.append(planName)
         } else {
@@ -578,19 +516,17 @@ Rules:
 
         var summaryParts: [String] = []
         summaryParts.append("\(durationWeeks) weeks")
-        let style = stringValue(root["style"])
+        let style = PlanPreviewValue.string(root["style"])
         if !style.isEmpty {
             summaryParts.append(style.replacingOccurrences(of: "_", with: " ").capitalized)
         }
-        if let daysPerWeek = intValue(root["daysPerWeek"]) {
+        if let daysPerWeek = PlanPreviewValue.int(root["daysPerWeek"]) {
             summaryParts.append("\(daysPerWeek) days/week")
         }
-        if !summaryParts.isEmpty {
-            lines.append(summaryParts.joined(separator: " • "))
-            lines.append("")
-        }
+        lines.append(summaryParts.joined(separator: " • "))
+        lines.append("")
 
-        if let sessionsValue = arrayValue(root["sessions"]) {
+        if let sessionsValue = root["sessions"] as? [Any] {
             var bucketed: [Int: [Int: [StreamPreviewSession]]] = [:]
             var renderedAnySession = false
 
@@ -631,35 +567,6 @@ Rules:
         return rendered.isEmpty ? fallback : rendered
     }
     #endif
-
-    private func runPlanPreview(from payload: AIRunPlanPayload) -> String {
-        var lines: [String] = []
-        lines.append(payload.planName)
-        lines.append("\(payload.durationWeeks) weeks • \(payload.primaryGoal.capitalized) • \(payload.daysPerWeek) days/week")
-        lines.append("")
-
-        let sortedSessions = payload.sessions.sorted {
-            if $0.weekIndex == $1.weekIndex {
-                return $0.weekday < $1.weekday
-            }
-            return $0.weekIndex < $1.weekIndex
-        }
-
-        for session in sortedSessions.prefix(14) {
-            let week = session.weekIndex + 1
-            let weekday = weekdayAbbreviation(session.weekday)
-            var line = "Week \(week) • \(weekday) • \(session.sessionType.capitalized)"
-            if let miles = session.targetDistanceMiles, miles > 0 {
-                line += " • \(String(format: "%.1f", miles)) mi"
-            }
-            if let minutes = session.targetDurationMinutes, minutes > 0 {
-                line += " • \(Int(minutes.rounded())) min"
-            }
-            lines.append(line)
-        }
-
-        return lines.joined(separator: "\n")
-    }
 
     private func normalizePayload(_ payload: AIRunPlanPayload, profile: RunAssistantProfile) -> AIRunPlanPayload {
         var normalized = payload
@@ -801,7 +708,6 @@ Rules:
             daysPerWeek: profile.daysPerWeek,
             longRunWeekday: profile.longRunWeekday
         )
-        guard !targetDays.isEmpty else { return sessions }
 
         let baselinePace = (profile.currentAveragePaceMinPerMile.isFinite && profile.currentAveragePaceMinPerMile > 0)
             ? profile.currentAveragePaceMinPerMile
@@ -813,7 +719,6 @@ Rules:
         }
 
         var output: [AIRunPlanPayload.Session] = []
-        let trainingCount = min(max(1, profile.daysPerWeek), 7)
         let longRunDay = min(max(profile.longRunWeekday, 1), 7)
 
         for week in 0..<durationWeeks {
@@ -839,7 +744,7 @@ Rules:
                     fallbackTrainingSession(
                         weekIndex: week,
                         weekday: longRunDay,
-                        sessionType: "easy",
+                        isLongRun: false,
                         durationWeeks: durationWeeks,
                         baselinePace: baselinePace,
                         profile: profile,
@@ -848,15 +753,14 @@ Rules:
                 )
             }
 
-            var selectedTraining = Array(trainingSessions.prefix(trainingCount))
-            while selectedTraining.count < trainingCount {
-                let nextDay = targetDays[min(selectedTraining.count, targetDays.count - 1)]
-                let nextType = nextDay == longRunDay ? "long" : "easy"
+            var selectedTraining = Array(trainingSessions.prefix(targetDays.count))
+            while selectedTraining.count < targetDays.count {
+                let nextDay = targetDays[selectedTraining.count]
                 selectedTraining.append(
                     fallbackTrainingSession(
                         weekIndex: week,
                         weekday: nextDay,
-                        sessionType: nextType,
+                        isLongRun: nextDay == longRunDay,
                         durationWeeks: durationWeeks,
                         baselinePace: baselinePace,
                         profile: profile,
@@ -867,8 +771,7 @@ Rules:
 
             var assignedByDay: [Int: AIRunPlanPayload.Session] = [:]
 
-            if let longIndex = selectedTraining.firstIndex(where: { $0.sessionType == "long" }),
-               targetDays.contains(longRunDay) {
+            if let longIndex = selectedTraining.firstIndex(where: { $0.sessionType == "long" }) {
                 var longSession = selectedTraining.remove(at: longIndex)
                 longSession.weekIndex = week
                 longSession.weekday = longRunDay
@@ -876,43 +779,18 @@ Rules:
             }
 
             let remainingDays = targetDays.filter { assignedByDay[$0] == nil }
-            for (index, day) in remainingDays.enumerated() {
-                guard index < selectedTraining.count else { break }
-                var session = selectedTraining[index]
+            for (day, selected) in zip(remainingDays, selectedTraining) {
+                var session = selected
                 session.weekIndex = week
                 session.weekday = day
                 assignedByDay[day] = session
             }
 
             for day in 1...7 {
-                if var session = assignedByDay[day] {
-                    session.targetDistanceMiles = max(0.4, session.targetDistanceMiles ?? defaultDistanceMiles(
-                        sessionType: session.sessionType,
-                        weekIndex: week,
-                        durationWeeks: durationWeeks,
-                        profile: profile
-                    ))
-                    if (session.targetDurationMinutes ?? 0) <= 0 {
-                        let pace = session.targetPaceMinPerMile ?? baselinePace
-                        session.targetDurationMinutes = max(12, (session.targetDistanceMiles ?? 1.0) * pace)
-                    }
-                    let note = session.notes?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if note?.isEmpty ?? true {
-                        session.notes = defaultSessionNote(for: session.sessionType, index: day)
-                    }
-                    output.append(session)
-                } else {
-                    output.append(restPlaceholder(weekIndex: week, weekday: day))
-                }
+                output.append(assignedByDay[day] ?? restPlaceholder(weekIndex: week, weekday: day))
             }
         }
-
-        return output.sorted(by: { lhs, rhs in
-            if lhs.weekIndex == rhs.weekIndex {
-                return lhs.weekday < rhs.weekday
-            }
-            return lhs.weekIndex < rhs.weekIndex
-        })
+        return output
     }
 
     private func preferredTrainingWeekdays(daysPerWeek: Int, longRunWeekday: Int) -> [Int] {
@@ -926,28 +804,19 @@ Rules:
             selected.append(day)
         }
 
-        while selected.count < validDays {
-            let fallback = ((selected.last ?? 1) % 7) + 1
-            if !selected.contains(fallback) {
-                selected.append(fallback)
-            } else {
-                break
-            }
-        }
-
         return selected.sorted()
     }
 
     private func fallbackTrainingSession(
         weekIndex: Int,
         weekday: Int,
-        sessionType: String,
+        isLongRun: Bool,
         durationWeeks: Int,
         baselinePace: Double,
         profile: RunAssistantProfile,
         index: Int
     ) -> AIRunPlanPayload.Session {
-        let type = sessionType == "rest" ? "easy" : sessionType
+        let type = isLongRun ? "long" : "easy"
         let distance = defaultDistanceMiles(
             sessionType: type,
             weekIndex: weekIndex,
@@ -955,25 +824,8 @@ Rules:
             profile: profile
         )
 
-        let paceOffset: Double
-        switch type {
-        case "interval": paceOffset = -0.40
-        case "tempo": paceOffset = -0.20
-        case "easy": paceOffset = 0.60
-        case "recovery": paceOffset = 1.00
-        case "long": paceOffset = 0.35
-        default: paceOffset = 0.60
-        }
-
-        let pace = min(max(baselinePace + paceOffset, 5.0), 20.0)
+        let pace = min(max(baselinePace + (isLongRun ? 0.35 : 0.60), 5.0), 20.0)
         let duration = max(12, distance * pace)
-        let intensity: String = {
-            switch type {
-            case "interval", "tempo": return "hard"
-            case "long": return "moderate"
-            default: return "easy"
-            }
-        }()
 
         return AIRunPlanPayload.Session(
             weekIndex: weekIndex,
@@ -982,7 +834,7 @@ Rules:
             targetDistanceMiles: distance,
             targetDurationMinutes: duration,
             targetPaceMinPerMile: pace,
-            intensityLevel: intensity,
+            intensityLevel: isLongRun ? "moderate" : "easy",
             notes: defaultSessionNote(for: type, index: index)
         )
     }
@@ -1042,8 +894,7 @@ Rules:
     }
 
     private func formatPace(_ minPerMile: Double) -> String {
-        guard minPerMile.isFinite, minPerMile > 0 else { return "--:--/mi" }
-        let totalSeconds = Int((minPerMile * 60.0).rounded())
+        guard minPerMile > 0, let totalSeconds = Int(exactly: (minPerMile * 60).rounded()) else { return "--:--/mi" }
         let mins = totalSeconds / 60
         let secs = totalSeconds % 60
         return String(format: "%d:%02d/mi", mins, secs)
@@ -1060,15 +911,17 @@ Rules:
     }
 
     private func parsePreviewSession(_ value: Any) -> StreamPreviewSession? {
-        guard let dictionary = dictionaryValue(value) else { return nil }
+        guard let dictionary = value as? [String: Any] else { return nil }
+        let type = PlanPreviewValue.string(dictionary["sessionType"])
+        let notes = PlanPreviewValue.string(dictionary["notes"])
         return StreamPreviewSession(
-            weekIndex: intValue(dictionary["weekIndex"]) ?? 0,
-            weekday: intValue(dictionary["weekday"]) ?? 1,
-            sessionType: stringValue(dictionary["sessionType"]).isEmpty ? "easy" : stringValue(dictionary["sessionType"]),
-            targetDistanceMiles: doubleValue(dictionary["targetDistanceMiles"]),
-            targetDurationMinutes: doubleValue(dictionary["targetDurationMinutes"]),
-            targetPaceMinPerMile: doubleValue(dictionary["targetPaceMinPerMile"]),
-            notes: stringValue(dictionary["notes"]).isEmpty ? nil : stringValue(dictionary["notes"])
+            weekIndex: PlanPreviewValue.int(dictionary["weekIndex"]) ?? 0,
+            weekday: PlanPreviewValue.int(dictionary["weekday"]) ?? 1,
+            sessionType: type.isEmpty ? "easy" : type,
+            targetDistanceMiles: PlanPreviewValue.double(dictionary["targetDistanceMiles"]),
+            targetDurationMinutes: PlanPreviewValue.double(dictionary["targetDurationMinutes"]),
+            targetPaceMinPerMile: PlanPreviewValue.double(dictionary["targetPaceMinPerMile"]),
+            notes: notes.isEmpty ? nil : notes
         )
     }
 
@@ -1108,83 +961,12 @@ Rules:
             line += " • \(String(format: "%.2f", distance)) mi"
         }
         if let duration = session.targetDurationMinutes {
-            line += " • \(Int(duration.rounded())) min"
+            line += " • \(String(format: "%.0f", duration)) min"
         }
         if let pace = session.targetPaceMinPerMile {
             line += " @ \(formatPace(pace))"
         }
         return line
-    }
-
-    private func dictionaryValue(_ value: Any?) -> [String: Any]? {
-        value as? [String: Any]
-    }
-
-    private func arrayValue(_ value: Any?) -> [Any]? {
-        value as? [Any]
-    }
-
-    private func stringValue(_ value: Any?) -> String {
-        if let string = value as? String { return string }
-        if let number = value as? NSNumber { return number.stringValue }
-        return ""
-    }
-
-    private func intValue(_ value: Any?) -> Int? {
-        if let int = value as? Int { return int }
-        if let number = value as? NSNumber { return number.intValue }
-        if let string = value as? String, let int = Int(string) { return int }
-        return nil
-    }
-
-    private func doubleValue(_ value: Any?) -> Double? {
-        if let double = value as? Double { return double }
-        if let number = value as? NSNumber { return number.doubleValue }
-        if let string = value as? String, let double = Double(string) { return double }
-        return nil
-    }
-
-    private func validate(payload: AIRunPlanPayload) throws {
-        if payload.planName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw AIError.invalidSchema("AI plan name is missing.")
-        }
-
-        if payload.durationWeeks <= 0 {
-            throw AIError.invalidSchema("AI plan must include at least one week.")
-        }
-
-        if payload.daysPerWeek < 1 || payload.daysPerWeek > 7 {
-            throw AIError.invalidSchema("AI plan daysPerWeek must be between 1 and 7.")
-        }
-
-        if payload.sessions.isEmpty {
-            throw AIError.invalidSchema("AI plan did not include any sessions.")
-        }
-
-        let validTypes = Set(["easy", "interval", "tempo", "long", "recovery", "rest"])
-        let validIntensity = Set(["easy", "moderate", "hard"])
-
-        for session in payload.sessions {
-            if session.weekIndex < 0 || session.weekIndex >= payload.durationWeeks {
-                throw AIError.invalidSchema("AI session weekIndex is out of bounds.")
-            }
-            if !(1...7).contains(session.weekday) {
-                throw AIError.invalidSchema("AI session weekday must be between 1 and 7.")
-            }
-            if !validTypes.contains(session.sessionType) {
-                throw AIError.invalidSchema("AI session type '\(session.sessionType)' is invalid.")
-            }
-            if !validIntensity.contains(session.intensityLevel) {
-                throw AIError.invalidSchema("AI session intensity '\(session.intensityLevel)' is invalid.")
-            }
-            if session.sessionType != "rest" {
-                let hasDistance = (session.targetDistanceMiles ?? 0) > 0
-                let hasDuration = (session.targetDurationMinutes ?? 0) > 0
-                if !hasDistance || !hasDuration {
-                    throw AIError.invalidSchema("AI session targets were incomplete.")
-                }
-            }
-        }
     }
 
     private func draftFromPayload(_ payload: AIRunPlanPayload, prompt: String) -> PlanDraft {
@@ -1217,7 +999,6 @@ Rules:
     private func fallbackDraft(
         style: String,
         profile: RunAssistantProfile,
-        prompt: String,
         context: ModelContext
     ) -> PlanDraft {
         let recommendations = RunAssistantService.shared.recommendedTemplates(for: profile)
@@ -1229,18 +1010,17 @@ Rules:
         let sessions = RunAssistantService.shared.blueprintsForTemplate(
             template,
             profile: profile,
-            startDate: Date(),
             context: context
         )
 
         return PlanDraft(
-            name: "AI Personalized \(template.name)",
+            name: template.name,
             style: template.style,
             targetDistanceMeters: template.targetDistanceMeters,
             primaryGoal: template.primaryGoal,
             durationWeeks: template.durationWeeks,
             daysPerWeek: profile.daysPerWeek,
-            prompt: prompt,
+            prompt: nil,
             sessions: sessions
         )
     }
@@ -1249,13 +1029,9 @@ Rules:
         _ draft: PlanDraft,
         profile: RunAssistantProfile,
         context: ModelContext
-    ) -> PlanDraft {
+    ) throws -> PlanDraft {
         var updated = draft
-        let baseline = baselinePaceMinPerMile(
-            context: context,
-            abilityLevel: profile.abilityLevel,
-            profileCurrentAveragePace: profile.currentAveragePaceMinPerMile
-        )
+        let baseline = RunAssistantService.shared.baselinePaceMinPerMile(profile: profile, context: context)
         let goal = profile.paceGoalMinPerMile
         let totalWeeks = max(1, draft.durationWeeks)
 
@@ -1313,6 +1089,7 @@ Rules:
             updatedSession.targetDurationSeconds = targetMiles * pace * 60.0
             return updatedSession
         }
+        try updated.validate()
         return updated
     }
 
@@ -1410,42 +1187,6 @@ Rules:
     private func quantizedMiles(_ miles: Double) -> Double {
         let clamped = max(0.4, miles)
         return (clamped * 4.0).rounded() / 4.0
-    }
-
-    private func baselinePaceMinPerMile(
-        context: ModelContext,
-        abilityLevel: String,
-        profileCurrentAveragePace: Double?
-    ) -> Double {
-        if let profileCurrentAveragePace, profileCurrentAveragePace.isFinite, (5.0...20.0).contains(profileCurrentAveragePace) {
-            return profileCurrentAveragePace
-        }
-
-        let runs = ((try? context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\RunningSession.date, order: .reverse)]))) ?? [])
-            .filter { $0.duration > 0 && $0.distance > 0 }
-            .prefix(20)
-
-        var paces: [Double] = []
-        for run in runs {
-            let miles = run.distanceUnit == "mi" ? run.distance : run.distance / 1.60934
-            guard miles > 0 else { continue }
-            paces.append((run.duration / 60.0) / miles)
-        }
-
-        if !paces.isEmpty {
-            let sorted = paces.sorted()
-            return sorted[sorted.count / 2]
-        }
-
-        switch abilityLevel {
-        case "brand_new": return 13.5
-        case "continuous": return 10.5
-        default: return 12.0
-        }
-    }
-
-    private func scheduledDate(startDate: Date, weekOffset: Int, weekday: Int) -> Date {
-        RunAssistantWeekday.scheduledDate(startDate: startDate, weekOffset: weekOffset, weekday: weekday)
     }
 
     #if canImport(FoundationModels)

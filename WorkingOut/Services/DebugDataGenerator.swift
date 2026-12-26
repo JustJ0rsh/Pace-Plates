@@ -129,13 +129,7 @@ enum DebugDataGenerator {
     private static func generateCardioInboxUniqueMatchFixture(
         context: ModelContext
     ) {
-        let calendar = Calendar.current
-        let day = calendar.date(
-            byAdding: .day,
-            value: -1,
-            to: calendar.startOfDay(for: Date())
-        ) ?? Date()
-        let start = calendar.date(byAdding: .hour, value: 18, to: day) ?? day
+        let start = wearableInboxFixtureWindow().start
         let localDuration: TimeInterval = 38 * 60
         let localEnd = start.addingTimeInterval(localDuration)
         let runID = UUID(uuidString: "81000000-0000-0000-0000-000000000001")!
@@ -451,7 +445,8 @@ enum DebugDataGenerator {
 
     private static func generateCoreTabsFixture(context: ModelContext) {
         let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
+        let now = Date()
+        let today = calendar.startOfDay(for: now)
 
         let weightFixtures: [(dayOffset: Int, weight: Double)] = [
             (6, 184.6),
@@ -501,7 +496,8 @@ enum DebugDataGenerator {
 
         for entry in weightFixtures {
             guard let date = calendar.date(byAdding: .day, value: -entry.dayOffset, to: today) else { continue }
-            let weightEntry = WeightEntry(date: calendar.date(byAdding: .hour, value: 7, to: date) ?? date, weight: entry.weight, weightUnit: "lbs")
+            let recordedAt = min(now, calendar.date(byAdding: .hour, value: 7, to: date) ?? date)
+            let weightEntry = WeightEntry(date: recordedAt, weight: entry.weight, weightUnit: "lbs")
             context.insert(weightEntry)
         }
 
@@ -529,7 +525,7 @@ enum DebugDataGenerator {
 
         for fixture in workoutFixtures {
             guard let date = calendar.date(byAdding: .day, value: -fixture.dayOffset, to: today) else { continue }
-            let sessionDate = calendar.date(byAdding: .hour, value: 18, to: date) ?? date
+            let sessionDate = min(now, calendar.date(byAdding: .hour, value: 18, to: date) ?? date)
             let session = WorkoutSession(date: sessionDate, notes: nil, title: fixture.title, executionStatus: .legacyRecorded)
             session.isSampleData = true
             context.insert(session)
@@ -609,7 +605,6 @@ enum DebugDataGenerator {
         let calendar = Calendar.current
         let today = Date()
 
-        // Generate data for the past 30 days
         for dayOffset in 0..<30 {
             guard let date = calendar.date(byAdding: .day, value: -dayOffset, to: today) else { continue }
 
@@ -685,47 +680,34 @@ enum DebugDataGenerator {
     }
 
     /// Removes only sample/debug data (not user data)
-    static func removeSampleData(context: ModelContext) {
-        // Delete exercise logs belonging to sample sessions (delete logs first since WorkoutSession->ExerciseLog is nullify)
-        let sampleSessionIDs: Set<UUID>
-        if let sessions = try? context.fetch(FetchDescriptor<WorkoutSession>()) {
-            let sampleSessions = sessions.filter {
-                $0.isSampleData || $0.sourceTemplateID == legacyWorkoutTemplateID || ($0.notes ?? "").contains(legacyDebugMarker)
-            }
-            sampleSessionIDs = Set(sampleSessions.map(\.id))
-
-            if let logs = try? context.fetch(FetchDescriptor<ExerciseLog>()) {
-                let sampleLogs = logs.filter { log in
-                    if let sessionID = log.workoutSession?.id, sampleSessionIDs.contains(sessionID) {
-                        return true
-                    }
-                    return (log.notes ?? "").contains(legacyDebugMarker)
-                }
-                sampleLogs.forEach { context.delete($0) }
-            }
-
-            sampleSessions.forEach { context.delete($0) }
-        } else {
-            sampleSessionIDs = []
+    static func removeSampleData(context source: ModelContext, defaults: UserDefaults = .standard) throws {
+        let context = ModelContext(source.container)
+        context.autosaveEnabled = false
+        let sessions = try context.fetch(FetchDescriptor<WorkoutSession>()).filter {
+            $0.isSampleData || $0.sourceTemplateID == legacyWorkoutTemplateID || ($0.notes ?? "").contains(legacyDebugMarker)
+        }
+        let sampleSessionIDs = Set(sessions.map(\.persistentModelID))
+        let logs = try context.fetch(FetchDescriptor<ExerciseLog>()).filter { log in
+            if let session = log.workoutSession { return sampleSessionIDs.contains(session.persistentModelID) }
+            return (log.notes ?? "").contains(legacyDebugMarker)
+        }
+        let runs = try context.fetch(FetchDescriptor<RunningSession>()).filter {
+            $0.isSampleData || ($0.healthWorkoutUUID ?? "").hasPrefix(legacyRunUUIDPrefix) || ($0.notes ?? "").contains(legacyDebugMarker)
         }
 
-        // Delete running sessions marked as sample data
-        if let runs = try? context.fetch(FetchDescriptor<RunningSession>()) {
-            let sampleRuns = runs.filter {
-                $0.isSampleData || ($0.healthWorkoutUUID ?? "").hasPrefix(legacyRunUUIDPrefix) || ($0.notes ?? "").contains(legacyDebugMarker)
+        // Legacy sample weights have only a synced UUID. Leave ambiguous restored rows alone.
+        let storedIDs = Set(defaults.stringArray(forKey: "debugWeightEntryIDs") ?? [])
+        if !storedIDs.isEmpty {
+            let weights = try context.fetch(FetchDescriptor<WeightEntry>()).filter { storedIDs.contains($0.id.uuidString) }
+            for matches in Dictionary(grouping: weights, by: \.id).values where matches.count == 1 {
+                context.delete(matches[0])
             }
-            sampleRuns.forEach { context.delete($0) }
         }
-
-        // Delete legacy sample weight entries (if any were generated in older builds)
-        let storedIDs = UserDefaults.standard.stringArray(forKey: "debugWeightEntryIDs") ?? []
-        if !storedIDs.isEmpty, let weights = try? context.fetch(FetchDescriptor<WeightEntry>()) {
-            let sampleWeights = weights.filter { storedIDs.contains($0.id.uuidString) }
-            sampleWeights.forEach { context.delete($0) }
-        }
-        UserDefaults.standard.removeObject(forKey: "debugWeightEntryIDs")
-
-        _ = PersistenceSave.commit(context, action: "save changes")
+        logs.forEach { context.delete($0) }
+        sessions.forEach { context.delete($0) }
+        runs.forEach { context.delete($0) }
+        try context.save()
+        defaults.removeObject(forKey: "debugWeightEntryIDs")
     }
 
     // MARK: - Workout Generation
@@ -777,11 +759,9 @@ enum DebugDataGenerator {
         session.isSampleData = true
         context.insert(session)
 
-        // Generate exercise logs
         for (exerciseOrder, exerciseName) in exercises.enumerated() {
             let muscleGroup = muscleGroups[exerciseName] ?? "Other"
 
-            // Find or create exercise definition
             let exerciseDef = findOrCreateExercise(name: exerciseName, muscleGroup: muscleGroup, context: context)
 
             // Generate 3-4 sets per exercise

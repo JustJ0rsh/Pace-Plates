@@ -8,7 +8,6 @@ straight from the selected source checkout. Set DEVELOPER_DIR to choose Xcode.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -36,7 +35,7 @@ assert "import GameKit" not in score + report
 assert "import UIKit" not in score + report and "import SwiftData" not in score + report
 (output / "GameCenterService.swift").write_text(score)
 (output / "StreakReporting.swift").write_text(report)
-files = [fixture / "mocks.swift", output / "GameCenterService.swift", output / "StreakReporting.swift"]
+files = [source / "UnitConverter.swift", fixture / "mocks.swift", output / "GameCenterService.swift", output / "StreakReporting.swift"]
 consent = source / "CommunityConsent.swift"
 if consent.exists():
     files.append(consent)

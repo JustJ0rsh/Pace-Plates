@@ -5,7 +5,7 @@ final class ReleaseFixesUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     override func record(_ issue: XCTIssue) {
-        attach("Failure")
+        attachScreenshot("Failure")
         super.record(issue)
     }
 
@@ -14,10 +14,10 @@ final class ReleaseFixesUITests: XCTestCase {
         defer { app.terminate() }
         let start = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
-        reveal(start, in: app)
+        revealBySwipingUp(start, in: app, initialWait: 3)
         start.tap()
         let addExercise = app.buttons["workout.addExercise"]
-        reveal(addExercise, in: app)
+        revealBySwipingUp(addExercise, in: app, initialWait: 3)
         addExercise.tap()
         let search = app.searchFields["exercise_picker.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
@@ -38,7 +38,7 @@ final class ReleaseFixesUITests: XCTestCase {
         let sets = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "8 reps @ 100"))
         let addSet = app.buttons["Add Set"]
         XCTAssertTrue(sets.firstMatch.waitForExistence(timeout: 10))
-        reveal(addSet, in: app)
+        revealBySwipingUp(addSet, in: app, initialWait: 3)
         addSet.tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(reps.value as? String, "8", "Add Set still starts from the previous set")
@@ -59,14 +59,14 @@ final class ReleaseFixesUITests: XCTestCase {
         XCTAssertTrue(sets.firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(sets.count, 1, "The unfinished set must not be in history")
 
-        reveal(addSet, in: app)
+        revealBySwipingUp(addSet, in: app, initialWait: 3)
         addSet.tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.buttons["Done"].tap()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 10))
         XCTAssertEqual(sets.count, 2, "Done saves the added set")
         XCTAssertTrue(app.staticTexts["Set 2"].exists)
-        attach("Second set saved")
+        attachScreenshot("Second set saved")
     }
 
     func testAskCoachOpensImportedWorkoutAndRecordsIt() {
@@ -94,7 +94,7 @@ final class ReleaseFixesUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Start Workout"].exists)
         XCTAssertFalse(app.buttons["Complete"].exists)
         XCTAssertFalse(app.buttons["Tomorrow"].exists)
-        attach("Ask Coach with an imported plan")
+        attachScreenshot("Ask Coach with an imported plan")
         app.buttons["ask_coach.plan.open"].tap()
         XCTAssertTrue(app.navigationBars["Your Plan"].waitForExistence(timeout: 10))
         app.navigationBars["Your Plan"].buttons.element(boundBy: 0).tap()
@@ -106,7 +106,24 @@ final class ReleaseFixesUITests: XCTestCase {
         start.tap()
         XCTAssertTrue(app.buttons["Finish"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        attach("Imported workout started from Ask Coach")
+        let set = app.buttons["coach.set.press.one"]
+        tap(set, in: app)
+        let reps = app.textFields["Reps, optional"]
+        tap(reps, in: app)
+        reps.typeText("8")
+        let save = app.buttons["coach.set.save"]
+        revealBySwipingUp(save, in: app, initialWait: 3)
+        save.tapPastNumberPad { !save.exists }
+        let completed = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "coach.set.press.one", "Completed: 8 reps"
+        )).firstMatch
+        XCTAssertTrue(completed.waitForExistence(timeout: 10))
+        tap(app.buttons["coach.workout.finish"], in: app)
+        XCTAssertTrue(app.buttons["coach.workout.finish"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(completed.waitForExistence(timeout: 10))
+        attachScreenshot("Recorded imported workout from Ask Coach")
     }
 
     func testHealthSaveNoticeCanBeDismissed() {
@@ -114,7 +131,7 @@ final class ReleaseFixesUITests: XCTestCase {
         defer { app.terminate() }
         let dismiss = app.buttons["health.saveNotice.dismiss"]
         XCTAssertTrue(dismiss.waitForExistence(timeout: 15))
-        attach("Health save notice")
+        attachScreenshot("Health save notice")
         let notice = app.otherElements["health.saveNotice"].firstMatch
         XCTAssertTrue(notice.exists)
         for tab in app.tabBars.buttons.allElementsBoundByIndex where tab.frame.minY > app.frame.midY {
@@ -122,7 +139,7 @@ final class ReleaseFixesUITests: XCTestCase {
         }
         app.selectAppTab("Runs")
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5) && dismiss.isHittable, "The notice follows the user across tabs")
-        attach("Health save notice on Runs")
+        attachScreenshot("Health save notice on Runs")
         dismiss.tap()
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
     }
@@ -136,8 +153,8 @@ final class ReleaseFixesUITests: XCTestCase {
         app.buttons["Continue"].tap()
         for title in ["Experience", "Weight goal", "Sex"] {
             let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-            reveal(menu, in: app)
-            attach("Onboarding \(title)")
+            revealBySwipingUp(menu, in: app, initialWait: 3)
+            attachScreenshot("Onboarding \(title)")
         }
         let sex = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sex")).firstMatch
         sex.tap()
@@ -156,25 +173,9 @@ final class ReleaseFixesUITests: XCTestCase {
         return app
     }
 
-    private func attach(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     private func tap(_ element: XCUIElement, in app: XCUIApplication) {
-        reveal(element, in: app)
+        revealBySwipingUp(element, in: app, initialWait: 3)
         element.tap()
-    }
-
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        _ = element.waitForExistence(timeout: 3)
-        for _ in 0..<8 {
-            if element.exists && element.isHittable { return }
-            app.swipeUp()
-        }
-        XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
     }
 
     private static let program = """

@@ -27,12 +27,10 @@ struct StorageIntegrationAcceptanceView: View {
                 } else {
                     count = try await CoachPersistenceRegressionChecks.run()
                     count += try await CoachPlannedActivityRegressionChecks.run()
+                    count += try ExerciseMaintenanceRegressionChecks.run()
                 }
-                let coldUnavailable = !isCloudRestoration
-                    && CoachPersistenceRegressionChecks.coldSourceMigrationStatus.hasPrefix("unsupported")
                 status = "PASS: \(count) synthetic storage checks"
-                    + (coldUnavailable ? "\nCold-source migration is unavailable; recovery safely retains its history." : "")
-                result = ["result": coldUnavailable ? "passed_with_limitations" : "passed", "checks": count,
+                result = ["result": "passed", "checks": count,
                           "scope": "Disposable synthetic SwiftData stores; no real integrations",
                           "suite": isCloudRestoration ? "icloud_restoration_checks" : "storage_integration_checks",
                           "runID": runID, "startedAt": startedAt,

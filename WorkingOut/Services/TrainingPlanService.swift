@@ -20,9 +20,15 @@ final class TrainingPlanService {
         context: ModelContext,
         activate: Bool = true
     ) -> TrainingPlan? {
-        let allPlans = (try? context.fetch(FetchDescriptor<TrainingPlan>())) ?? []
+        try? PersistenceSave.transaction(context) {
+            try prepareAIPlan(conversation: conversation, templates: templates, context: context, activate: activate)
+        }
+    }
+
+    private func prepareAIPlan(conversation: AIConversation, templates: [WorkoutTemplate], context: ModelContext, activate: Bool) throws -> TrainingPlan? {
+        let allPlans = try context.fetch(FetchDescriptor<TrainingPlan>())
         let matches = allPlans.filter { $0.sourceAIConversationID == conversation.id }
-        let sources = (try? context.fetch(FetchDescriptor<AIConversation>())) ?? []
+        let sources = try context.fetch(FetchDescriptor<AIConversation>())
         guard matches.count <= 1, sources.filter({ $0.id == conversation.id }).count <= 1,
               Set(templates.map(\.id)).count == templates.count else { return nil }
         let existing = matches.first
@@ -75,7 +81,7 @@ final class TrainingPlanService {
                     let session = existingByDay[globalDayIndex] ?? PlannedSession(
                         plan: plan,
                         title: day.title,
-                        activityType: activityType(for: day.type),
+                        activityType: activityType(forRawDayType: day.type.rawValue),
                         scheduledDate: calendar.date(byAdding: .day, value: globalDayIndex, to: startDate) ?? startDate,
                         weekIndex: weekIndex,
                         dayIndex: globalDayIndex
@@ -84,7 +90,7 @@ final class TrainingPlanService {
                     if existingByDay[globalDayIndex] == nil { context.insert(session) }
 
                     session.title = day.title
-                    session.activityType = activityType(for: day.type)
+                    session.activityType = activityType(forRawDayType: day.type.rawValue)
                     session.scheduledDate = calendar.date(byAdding: .day, value: globalDayIndex, to: startDate) ?? startDate
                     session.weekIndex = weekIndex
                     session.dayIndex = globalDayIndex
@@ -104,7 +110,6 @@ final class TrainingPlanService {
             }
 
             if activate { activatePlan(plan, among: allPlans, context: context) }
-            _ = PersistenceSave.commit(context, action: "save Coach plan")
             return plan
         }
         #endif
@@ -161,15 +166,20 @@ final class TrainingPlanService {
             context.delete(stale)
         }
         if activate { activatePlan(plan, among: allPlans, context: context) }
-        _ = PersistenceSave.commit(context, action: "save Coach plan")
         return plan
     }
 
     @discardableResult
     func syncRunningPlan(_ runningPlan: RunningPlan, context: ModelContext) -> TrainingPlan? {
-        let allPlans = (try? context.fetch(FetchDescriptor<TrainingPlan>())) ?? []
+        try? PersistenceSave.transaction(context) {
+            try prepareRunningPlan(runningPlan, context: context)
+        }
+    }
+
+    private func prepareRunningPlan(_ runningPlan: RunningPlan, context: ModelContext) throws -> TrainingPlan? {
+        let allPlans = try context.fetch(FetchDescriptor<TrainingPlan>())
         let matches = allPlans.filter { $0.sourceRunningPlanID == runningPlan.id }
-        let sources = (try? context.fetch(FetchDescriptor<RunningPlan>())) ?? []
+        let sources = try context.fetch(FetchDescriptor<RunningPlan>())
         guard matches.count <= 1, sources.filter({ $0.id == runningPlan.id }).count <= 1 else { return nil }
         let existing = matches.first
         if let existing, existing.currentRevisionID != nil { return existing }
@@ -241,12 +251,11 @@ final class TrainingPlanService {
         if runningPlan.isActive && !runningPlan.isArchived {
             activatePlan(plan, among: allPlans, context: context)
         }
-        _ = PersistenceSave.commit(context, action: "sync Coach running plan")
         return plan
     }
 
     func syncRunningPlans(context: ModelContext) {
-        let runningPlans = (try? context.fetch(FetchDescriptor<RunningPlan>())) ?? []
+        guard let runningPlans = try? context.fetch(FetchDescriptor<RunningPlan>()) else { return }
         for plan in runningPlans {
             _ = syncRunningPlan(plan, context: context)
         }
@@ -258,16 +267,17 @@ final class TrainingPlanService {
     /// Rebuilding missing rows keeps older installs and restored backups useful
     /// without duplicating AI or running source records.
     private func rebuildMissingAIPlans(context: ModelContext) {
-        let plans = (try? context.fetch(FetchDescriptor<TrainingPlan>())) ?? []
+        guard let plans = try? context.fetch(FetchDescriptor<TrainingPlan>()) else { return }
         var knownConversationIDs = Set(plans.compactMap(\.sourceAIConversationID))
         let descriptor = FetchDescriptor<AIConversation>(
             predicate: #Predicate { $0.mode == "plan" },
             sortBy: [SortDescriptor(\.date, order: .reverse)]
         )
-        let missing = ((try? context.fetch(descriptor)) ?? []).filter { !knownConversationIDs.contains($0.id) }
+        guard let conversations = try? context.fetch(descriptor) else { return }
+        let missing = conversations.filter { !knownConversationIDs.contains($0.id) }
         var rebuilt: [TrainingPlan] = []
         if !missing.isEmpty {
-            let templates = (try? context.fetch(FetchDescriptor<WorkoutTemplate>())) ?? []
+            guard let templates = try? context.fetch(FetchDescriptor<WorkoutTemplate>()) else { return }
             let byConversation = Dictionary(grouping: templates, by: \.sourceAIConversationId)
             for conversation in missing where !knownConversationIDs.contains(conversation.id) {
                 guard let matching = byConversation[conversation.id],
@@ -282,7 +292,7 @@ final class TrainingPlanService {
             }
         }
 
-        let refreshed = (try? context.fetch(FetchDescriptor<TrainingPlan>())) ?? []
+        guard let refreshed = try? context.fetch(FetchDescriptor<TrainingPlan>()) else { return }
         if !refreshed.contains(where: { $0.currentRevisionID != nil }),
            !refreshed.contains(where: { $0.status == "active" }),
            let newest = rebuilt.first ?? refreshed
@@ -334,50 +344,44 @@ final class TrainingPlanService {
         }
     }
 
-    func move(_ session: PlannedSession, to date: Date, context: ModelContext) {
-        session.scheduledDate = calendar.startOfDay(for: date)
-        session.plan?.updatedAt = Date()
-        if let runningID = session.runningPlanSessionID,
-           let source = fetchRunningSession(id: runningID, context: context) {
-            source.scheduledDate = session.scheduledDate
-            source.plan?.updatedAt = Date()
-        }
-        _ = PersistenceSave.commit(context, action: "move planned session")
+    @discardableResult
+    func move(_ session: PlannedSession, to date: Date, context: ModelContext) -> Bool {
+        do {
+            try PersistenceSave.transaction(context) {
+                session.scheduledDate = calendar.startOfDay(for: date)
+                session.plan?.updatedAt = Date()
+                if let runningID = session.runningPlanSessionID {
+                    let source = try fetchRunningSession(id: runningID, context: context)
+                    source.scheduledDate = session.scheduledDate
+                    source.plan?.updatedAt = Date()
+                }
+            }
+            return true
+        } catch { return false }
     }
 
+    @discardableResult
     func mark(
         _ session: PlannedSession,
         status: String,
-        completedWorkoutSessionID: UUID? = nil,
-        completedRunningSessionID: UUID? = nil,
         context: ModelContext
-    ) {
-        session.status = status
-        session.completedAt = status == "completed" ? Date() : nil
-        session.completedWorkoutSessionID = completedWorkoutSessionID
-        session.completedRunningSessionID = completedRunningSessionID
-        session.plan?.updatedAt = Date()
-
-        if let runningID = session.runningPlanSessionID,
-           let source = fetchRunningSession(id: runningID, context: context) {
-            RunAssistantService.shared.markSession(
-                source.id,
-                status: status,
-                completionSource: status == "completed" ? "manual" : nil,
-                completedRunSessionID: completedRunningSessionID,
-                context: context
-            )
-        }
-        _ = PersistenceSave.commit(context, action: "update planned session")
-    }
-
-    func archive(_ plan: TrainingPlan, context: ModelContext) {
-        plan.status = "archived"
-        plan.updatedAt = Date()
-        if let runningID = plan.sourceRunningPlanID {
-            RunAssistantService.shared.archivePlan(runningID, context: context)
-        }
-        _ = PersistenceSave.commit(context, action: "archive Coach plan")
+    ) -> Bool {
+        do {
+            try PersistenceSave.transaction(context) {
+                session.status = status
+                session.completedAt = status == "completed" ? Date() : nil
+                session.completedWorkoutSessionID = nil
+                session.completedRunningSessionID = nil
+                session.plan?.updatedAt = Date()
+                if let runningID = session.runningPlanSessionID {
+                    let source = try fetchRunningSession(id: runningID, context: context)
+                    RunAssistantService.shared.updateStatus(
+                        source, status: status, completionSource: status == "completed" ? "manual" : nil
+                    )
+                }
+            }
+            return true
+        } catch { return false }
     }
 
     private func activatePlan(_ plan: TrainingPlan, among plans: [TrainingPlan], context: ModelContext) {
@@ -387,7 +391,7 @@ final class TrainingPlanService {
             plan.status = "draft"
             return
         }
-        for other in plans where other.id != plan.id && other.status == "active" {
+        for other in plans where other !== plan && other.status == "active" {
             other.status = "draft"
             other.updatedAt = Date()
         }
@@ -395,9 +399,10 @@ final class TrainingPlanService {
         plan.updatedAt = Date()
     }
 
-    private func fetchRunningSession(id: UUID, context: ModelContext) -> RunningPlanSession? {
-        let sessions = (try? context.fetch(FetchDescriptor<RunningPlanSession>())) ?? []
-        return RecordIdentityLookup.uniqueIndex(sessions, by: \.id)[id]
+    private func fetchRunningSession(id: UUID, context: ModelContext) throws -> RunningPlanSession {
+        let sessions = try context.fetch(FetchDescriptor<RunningPlanSession>(predicate: #Predicate { $0.id == id }))
+        guard sessions.count == 1, let source = sessions.first else { throw CocoaError(.fileReadCorruptFile) }
+        return source
     }
 
     private func runningTitle(for type: String) -> String {
@@ -422,10 +427,6 @@ final class TrainingPlanService {
     }
 
     #if canImport(FoundationModels)
-    private func activityType(for type: DayType) -> String {
-        activityType(forRawDayType: type.rawValue)
-    }
-
     private func primaryTarget(in day: Day) -> Item? {
         day.items.first { $0.distance != nil || $0.durationMinutes != nil || $0.pace != nil }
     }
@@ -440,14 +441,15 @@ final class TrainingPlanService {
     }
     #endif
 
-    private func paceMinutesPerMile(_ value: String) -> Double? {
+    func paceMinutesPerMile(_ value: String) -> Double? {
         let normalized = value.lowercased()
         let components = normalized.split(whereSeparator: { !$0.isNumber && $0 != ":" })
-        guard let token = components.first else { return nil }
-        let time = token.split(separator: ":")
-        guard let minutes = Double(time[0]) else { return nil }
-        let seconds = time.count > 1 ? (Double(time[1]) ?? 0) : 0
-        let pace = minutes + seconds / 60
-        return normalized.contains("km") ? pace * 1.609344 : pace
+        guard let token = components.first(where: { $0.first?.isNumber == true }) else { return nil }
+        let time = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard time.count <= 2, let first = time.first, let minutes = Double(first),
+              let seconds = time.count == 2 ? Double(time[1]) : 0, (0..<60).contains(seconds) else { return nil }
+        let pace = (minutes + seconds / 60) * (normalized.contains("km") ? 1.609344 : 1)
+        guard pace > 0, Int(exactly: (pace * 60).rounded()) != nil else { return nil }
+        return pace
     }
 }

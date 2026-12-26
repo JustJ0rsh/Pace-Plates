@@ -4,6 +4,31 @@ import Charts
 import SwiftData
 import SwiftUI
 
+enum HomeActivity {
+    static func presentation(for type: String) -> (name: String, icon: String) {
+        switch type {
+        case "walking": return ("Walk", "figure.walk")
+        case "hiking": return ("Hike", "figure.hiking")
+        case "cycling": return ("Ride", "bicycle")
+        case "rowing": return ("Row", "figure.rower")
+        case "elliptical": return ("Elliptical", "figure.core.training")
+        case "stairStepper", "stairClimbing": return ("Stair Climb", "figure.stairs")
+        default: return ("Run", "figure.run")
+        }
+    }
+
+    static func clock(_ duration: TimeInterval) -> String {
+        guard let totalSeconds = Int32(exactly: duration.rounded(.towardZero)), totalSeconds >= 0 else { return "—" }
+        let hours = totalSeconds / 3_600
+        let minutes = totalSeconds / 60 % 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
 private struct HomeChartCard: View {
     enum Tab: Hashable { case volume, runs, weight }
 
@@ -30,33 +55,25 @@ private struct HomeChartCard: View {
         .floatingTile()
     }
 
-    // Last 7 days window (inclusive of today). X domain ends at start of tomorrow.
-    private var last7DaysDomain: ClosedRange<Date> {
-        let calendar = Calendar.current
-        let todayStart = calendar.startOfDay(for: Date())
-        let start = calendar.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart
-        let end = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
-        return start...end
-    }
-    
+    private var last7DaysDomain: ClosedRange<Date> { HistoryChartRange.days7.domain() }
+
     // MARK: Derived Data
 
-    private var recentRuns: (daily: [(date: Date, distance: Double)], longest: Double) {
+    private var recentRuns: (daily: [(date: Date, total: Double)], longest: Double) {
         let calendar = Calendar.current
         let start = last7DaysDomain.lowerBound
         var totals: [Date: Double] = [:]
         var longest = 0.0
-        for session in runningSessions.prefix(while: { $0.date >= start }) {
+        let now = Date()
+        for session in runningSessions.prefix(while: { $0.date >= start }) where session.date <= now {
             let distance = UnitConverter.distance(session.distance, from: session.distanceUnit, to: distanceUnit)
             longest = max(longest, distance)
             totals[calendar.startOfDay(for: session.date), default: 0] += distance
         }
-        let daily = totals.map { (date: $0.key, distance: $0.value) }.sorted { $0.date < $1.date }
+        let daily = totals.map { (date: $0.key, total: $0.value) }.sorted { $0.date < $1.date }
         return (daily, longest)
     }
 
-    // Build a sorted series for the chart in the preferred unit
-    // Optimized: Only process weights from the last 7 days
     private var weightDailySeriesLast7: [(date: Date, weight: Double)] {
         let calendar = Calendar.current
         let startOfWindow = last7DaysDomain.lowerBound
@@ -83,7 +100,6 @@ private struct HomeChartCard: View {
         guard let minVal = data.map(\.weight).min(),
               let maxVal = data.map(\.weight).max(),
               minVal.isFinite, maxVal.isFinite, minVal != maxVal else {
-            // Fallback to nil so Charts chooses automatically
             return nil
         }
         let span = max(5.0, (maxVal - minVal))
@@ -91,22 +107,15 @@ private struct HomeChartCard: View {
         return (minVal - padding)...(maxVal + padding)
     }
     
-    private var workoutVolumePerDayLast7: [(date: Date, volume: Double)] {
+    private var workoutVolumePerDayLast7: [(date: Date, total: Double)] {
         let totals = WorkoutStatistics.dailyVolume(
             newestFirst: workoutSessions, since: last7DaysDomain.lowerBound, unit: preferredWeightUnit
         )
-        let summed = totals.map { (date: $0.key, volume: $0.value) }
+        let summed = totals.map { (date: $0.key, total: $0.value) }
         return summed.sorted { $0.date < $1.date }
     }
 
     // MARK: Formatting & Utilities
-
-    // Formatter for week
-    private func formatWeek(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        return formatter.string(from: date)
-    }
 
     private func formattedWholeNumber(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0)).grouping(.automatic))
@@ -139,15 +148,17 @@ private struct HomeChartCard: View {
         switch selectedChartTab {
         case .volume:
             let data = workoutVolumePerDayLast7
-            let total = WorkoutStatistics.sumFiniteVolumes(data.map(\.volume))
+            let total = WorkoutStatistics.sumFiniteVolumes(data.map(\.total))
             chartSummary(total > 0 ? "You lifted \(formattedWholeNumber(total)) \(preferredWeightUnit) this week."
                                    : "Log a workout to see your volume trend.")
-            volumeChartView(data: data)
+            dailyChart(data, title: "Total Weight Lifted per Day", unit: preferredWeightUnit,
+                       empty: "No workout data yet")
         case .runs:
             let data = recentRuns
             chartSummary(data.longest > 0 ? "Longest activity: \(formattedOneDecimal(data.longest)) \(distanceUnit)."
                                          : "Start a run to see your distance trend.")
-            runsChartView(data: data.daily)
+            dailyChart(data.daily, title: "Total Distance per Day", unit: distanceUnit,
+                       empty: "No running data yet")
         case .weight:
             let data = weightDailySeriesLast7
             chartSummary(weightSummary(data))
@@ -169,16 +180,17 @@ private struct HomeChartCard: View {
     }
     
     @ViewBuilder
-    private func volumeChartView(data: [(date: Date, volume: Double)]) -> some View {
+    private func dailyChart(_ data: [(date: Date, total: Double)], title: LocalizedStringKey,
+                            unit: String, empty: String) -> some View {
         if !data.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Total Weight Lifted per Day")
+                Text(title)
                     .font(.headline)
                     .foregroundStyle(AppTheme.textColor)
                 Chart(data, id: \.date) { dataPoint in
                     BarMark(
                         x: .value("Date", dataPoint.date, unit: .day),
-                        y: .value("Total (\(preferredWeightUnit))", dataPoint.volume)
+                        y: .value("Total (\(unit))", dataPoint.total)
                     )
                     .cornerRadius(4)
                     .foregroundStyle(LinearGradient(colors: [AppTheme.accentColor.opacity(0.9), AppTheme.accentColor.opacity(0.6)], startPoint: .top, endPoint: .bottom))
@@ -195,41 +207,10 @@ private struct HomeChartCard: View {
                 .frame(height: 200)
             }
         } else {
-            placeholderChart(text: "No workout data yet")
+            placeholderChart(text: empty)
         }
     }
-    
-    @ViewBuilder
-    private func runsChartView(data: [(date: Date, distance: Double)]) -> some View {
-        if !data.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Total Distance per Day")
-                    .font(.headline)
-                    .foregroundStyle(AppTheme.textColor)
-                Chart(data, id: \.date) { point in
-                    BarMark(
-                        x: .value("Date", point.date, unit: .day),
-                        y: .value("Total (\(distanceUnit))", point.distance)
-                    )
-                    .cornerRadius(4)
-                    .foregroundStyle(LinearGradient(colors: [AppTheme.accentColor.opacity(0.9), AppTheme.accentColor.opacity(0.6)], startPoint: .top, endPoint: .bottom))
-                }
-                .chartYScale(domain: .automatic(includesZero: true))
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
-                        AxisGridLine(); AxisTick(); AxisValueLabel(format: .dateTime.month().day())
-                    }
-                }
-                .chartYAxis { AxisMarks(position: .leading) }
-                .chartPlotStyle { plot in plot.background(.clear) }
-                .chartXScale(domain: last7DaysDomain)
-                .frame(height: 200)
-            }
-        } else {
-            placeholderChart(text: "No running data yet")
-        }
-    }
-    
+
     @ViewBuilder
     private func weightChartView(data: [(date: Date, weight: Double)]) -> some View {
         if !data.isEmpty {
@@ -408,12 +389,13 @@ struct HomeView: View {
                     Divider().opacity(0.2)
                 }
 
+                let activity = HomeActivity.presentation(for: lastRun.activityType)
                 NavigationLink {
                     RunSessionDetailView(session: lastRun)
                 } label: {
                     HomeRecentActivityRow(
-                        icon: activityIcon(for: lastRun.activityType),
-                        title: activityDisplayName(for: lastRun.activityType),
+                        icon: activity.icon,
+                        title: activity.name,
                         subtitle: recentRunSubtitle(lastRun)
                     )
                 }
@@ -467,7 +449,7 @@ struct HomeView: View {
             to: distanceUnit
         )
         let distance = convertedDistance.formatted(.number.precision(.fractionLength(2)))
-        return "\(distance) \(distanceUnit) • \(formatActivityDuration(session.duration)) • \(session.date.formatted(date: .abbreviated, time: .omitted))"
+        return "\(distance) \(distanceUnit) • \(HomeActivity.clock(max(session.duration, 0))) • \(session.date.formatted(date: .abbreviated, time: .omitted))"
     }
 
     private func recentWeightSubtitle(_ entry: WeightEntry) -> String {
@@ -478,56 +460,6 @@ struct HomeView: View {
         )
         let weight = convertedWeight.formatted(.number.precision(.fractionLength(1)))
         return "\(weight) \(preferredWeightUnit) • \(entry.date.formatted(date: .abbreviated, time: .shortened))"
-    }
-
-    private func activityDisplayName(for activityType: String) -> String {
-        switch activityType {
-        case "walking":
-            return "Walk"
-        case "hiking":
-            return "Hike"
-        case "cycling":
-            return "Ride"
-        case "rowing":
-            return "Row"
-        case "elliptical":
-            return "Elliptical"
-        case "stairStepper", "stairClimbing":
-            return "Stair Climb"
-        default:
-            return "Run"
-        }
-    }
-
-    private func activityIcon(for activityType: String) -> String {
-        switch activityType {
-        case "walking":
-            return "figure.walk"
-        case "hiking":
-            return "figure.hiking"
-        case "cycling":
-            return "bicycle"
-        case "rowing":
-            return "figure.rower"
-        case "elliptical":
-            return "figure.core.training"
-        case "stairStepper", "stairClimbing":
-            return "figure.stairs"
-        default:
-            return "figure.run"
-        }
-    }
-
-    private func formatActivityDuration(_ duration: TimeInterval) -> String {
-        let totalSeconds = max(0, Int(duration))
-        let hours = totalSeconds / 3_600
-        let minutes = totalSeconds / 60 % 60
-        let seconds = totalSeconds % 60
-
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
     }
 
     @ViewBuilder
@@ -675,7 +607,6 @@ struct HomeView: View {
                     }
                 )
 
-                // Weather summary tile
                 WeatherSummaryView()
 
                 streakCard
@@ -705,7 +636,7 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 NavigationLink(destination: CommunityView()) {
@@ -743,7 +674,7 @@ struct HomeView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
                     .toolbarBackground(.visible, for: .navigationBar)
-                    .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+                    .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             }
             .id(quickCardioActivityType)
             .appBackground(AppTheme.gradientRuns)
@@ -857,8 +788,7 @@ private struct HomeWeightEntryDetailView: View {
                 )
 
                 if let weightChange {
-                    let isUp = weightChange >= 0
-                    let isTowardGoal = weightGoal == "gain" ? isUp : !isUp
+                    let trend = WeightTrend(change: weightChange, goal: weightGoal)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Change From Previous Entry")
@@ -870,9 +800,9 @@ private struct HomeWeightEntryDetailView: View {
                                 .font(.headline)
                                 .monospacedDigit()
                         } icon: {
-                            Image(systemName: isUp ? "arrow.up" : "arrow.down")
+                            Image(systemName: trend.icon)
                         }
-                        .foregroundStyle(isTowardGoal ? .green : .orange)
+                        .foregroundStyle(trend.color)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .floatingTile()
@@ -893,7 +823,7 @@ private struct HomeWeightEntryDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(AppTheme.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .appBackground(AppTheme.gradientWeight)
         .foregroundStyle(AppTheme.textColor)
         .tint(AppTheme.accentColor)

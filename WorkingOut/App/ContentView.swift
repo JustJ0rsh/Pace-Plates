@@ -25,9 +25,6 @@ struct ContentView: View {
     @State private var restoreError: String?
     @State private var showingRetainedCopies = false
     
-    // Error handling moved to App level
-    // @State private var showImportError: Bool = false
-    // @State private var importErrorMessage: String = ""
 
     var body: some View {
         Group {
@@ -80,6 +77,14 @@ struct ContentView: View {
             }
             #endif
             }
+        }
+        .alert("Couldn’t Save iCloud Cancellation", isPresented: Binding(
+            get: { persistenceController.cloudCancellationError != nil },
+            set: { if !$0 { persistenceController.cloudCancellationError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(persistenceController.cloudCancellationError ?? "")
         }
         .task { await persistenceController.prepareStorageIfNeeded() }
     }
@@ -205,7 +210,7 @@ struct ContentView: View {
         .preferredColorScheme(appTheme.preferredColorScheme)
         .toolbarBackground(AppTheme.backgroundColor, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .tabBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .tabBar)
         .id(persistenceController.storageGeneration)
         .onReceive(NotificationCenter.default.publisher(for: WorkoutSaveRecovery.notification)) { notification in
             if let recovery = notification.object as? WorkoutSaveRecovery {
@@ -261,7 +266,6 @@ struct ContentView: View {
         }
         .task {
             // Let the first frame draw before library and plan maintenance.
-            // These used to run in onAppear and held the launch screen up.
             await Task.yield()
             runLaunchMaintenance()
             if persistenceController.isCoachLocal {
@@ -285,9 +289,6 @@ struct ContentView: View {
             AppTheme.applyGlobalTheme()
             reconcileLiveActivities()
             if !launchConfiguration.shouldSkipAutomationSideEffects {
-                Task { @MainActor in
-                    await HealthKitManager.shared.refreshAuthorizationState()
-                }
                 HealthKitManager.shared.startWorkoutChangeObservationIfNeeded()
                 AIProviderManager.cleanUpLegacyOpenRouterArtifacts()
                 DataBackupService.removeStaleExportFiles()
@@ -295,10 +296,6 @@ struct ContentView: View {
             let userProfile = UserProfileStore.shared
             userProfile.retryLoadingIfUnavailable()
             userProfile.restoreUnitPreferences()
-            // Check if user needs to see onboarding
-            // Show onboarding if: 
-            // 1. They haven't completed profile setup AND
-            // 2. They haven't filled out basic profile info (age, height)
             if launchConfiguration.shouldShowOnboardingForTesting {
                 didCompleteProfileSetup = false
                 didShowTutorial = false
@@ -315,20 +312,16 @@ struct ContentView: View {
                 } else if !didCompleteProfileSetup && !hasProfileData {
                     showTutorial = true
                 } else {
-                    // If onboarding was completed or profile data exists, mark as complete
                     didCompleteProfileSetup = true
                     didShowTutorial = true
 
                 }
             }
             
-            // Schedule weekly reminders if enabled
             if !launchConfiguration.shouldSkipAutomationSideEffects {
                 ReminderService.scheduleIfEnabled()
             }
 
-            // No banner; we'll prompt for HK when appropriate
-            // Align unit preferences to the global measurement selection
             if userProfile.isAvailable {
                 // Read the restored preference immediately; AppStorage may still
                 // hold its registered fallback during this first render.
@@ -345,7 +338,6 @@ struct ContentView: View {
                 }
             }
 
-            // Ensure the Game Center access point dot is hidden by default
             GKAccessPoint.shared.isActive = false
         }
         .onChange(of: appTheme) { _, _ in
@@ -421,7 +413,6 @@ extension ContentView {
         showTutorial = false
     }
 
-    // Removed debug-only sample run feature and top banner
 }
 
 #Preview {

@@ -23,7 +23,6 @@ struct CoachSetResult: Codable, Hashable, Identifiable, Sendable {
     var substitutionIsEquivalent: Bool = false
 
     enum State: String, Codable, Sendable { case unlogged, completed, skipped }
-    var hasMeasurement: Bool { reps != nil || durationSeconds != nil || load != nil }
     var isValid: Bool {
         (reps.map { $0 >= 0 && $0 <= 10_000 } ?? true)
         && [load, durationSeconds].compactMap { $0 }.allSatisfy { $0.isFinite && $0 >= 0 }
@@ -47,6 +46,13 @@ struct CoachExecutionSnapshot: Codable, Sendable {
     var effortScale: String = "rpe"
     var effort: Double?
     var updatedAt: Date = Date()
+
+    var isValid: Bool {
+        version == 1 && setResults.count <= 10_000 && Set(setResults.map(\.id)).count == setResults.count
+            && setResults.allSatisfy(\.isValid)
+            && (effort.map { $0.isFinite && (0...10).contains($0) && ["rpe", "rir"].contains(effortScale) } ?? true)
+            && (intervalState?.isValid ?? true) && (restTimer?.isValid ?? true)
+    }
 }
 
 struct CoachRestTimerState: Codable, Equatable, Sendable {
@@ -65,7 +71,12 @@ struct CoachRestTimerState: Codable, Equatable, Sendable {
         lastChangedAt = now
         notificationID = "coach.rest.\(UUID().uuidString)"
     }
+    var isValid: Bool {
+        maximumRemaining >= 0 && maximumRemaining < Double(Int.max)
+            && (pausedRemaining.map { $0 >= 0 && $0 <= maximumRemaining } ?? true)
+    }
     func remaining(at now: Date = Date()) -> TimeInterval {
+        guard isValid else { return 0 }
         if let pausedRemaining { return max(0, pausedRemaining) }
         guard let deadline else { return 0 }
         // A clock moving backwards must not extend a prescribed rest indefinitely.
@@ -145,7 +156,7 @@ struct CoachRunIntervalState: Codable, Hashable, Sendable {
         && results.count == stepIndex && Set(steps.map(\.id)).count == steps.count
         && results.enumerated().allSatisfy { index, result in
             index < steps.count && result.id == steps[index].id && result.stepID == steps[index].id && result.repeatIndex == steps[index].repeatIndex
-            && result.activeDuration.isFinite && result.activeDuration >= 0
+            && result.activeDuration >= 0 && result.activeDuration < Double(Int.max)
             && (result.distanceMeters.map { $0.isFinite && $0 >= 0 } ?? true)
             && (result.effort.map { $0.isFinite && (0...10).contains($0) } ?? true)
             && (result.effort == nil || ["rir", "rpe"].contains(result.effortScale ?? ""))
@@ -153,10 +164,11 @@ struct CoachRunIntervalState: Codable, Hashable, Sendable {
             && ((result.completionMethod == .earlyFinish) == (result.state == .partial))
         }
         && baselineDuration.isFinite && baselineDuration >= 0
-        && lastKnownDuration.isFinite && lastKnownDuration >= baselineDuration
+        && lastKnownDuration < Double(Int.max) && lastKnownDuration >= baselineDuration
         && [baselineMeters, lastKnownMeters].compactMap { $0 }.allSatisfy { $0.isFinite && $0 >= 0 }
         && steps.allSatisfy { step in
             (step.targetSeconds != nil) != (step.targetMeters != nil)
+            && (step.targetSeconds.map { $0 < Double(Int.max) } ?? true)
             && [step.targetSeconds, step.targetMeters].compactMap { $0 }.allSatisfy { $0.isFinite && $0 > 0 }
         }
     }
@@ -196,7 +208,6 @@ struct CoachRunIntervalState: Codable, Hashable, Sendable {
         recoveredGap = true
     }
     mutating func finishEarly(duration: Double, meters: Double?) {
-        guard current != nil else { return }
         advance(duration: duration, meters: meters, method: .earlyFinish)
     }
     private func intervalDistance(_ meters: Double?) -> Double? {

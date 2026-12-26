@@ -69,6 +69,10 @@ struct CloudHistoryStatusDetailView: View {
                 Text(controller.cloudHistoryStatus.title).font(.headline)
                     .accessibilityIdentifier("cloud.history.title")
                 Text(controller.cloudHistoryStatus.message)
+                if let verifiedAt = controller.cloudHistoryStatus.previousVerificationAt {
+                    Text("Previous retained-history check: \(verifiedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if !controller.isUsingContinuedHistory && !controller.isUsingRecoveredHistory {
                     switch controller.cloudHistoryStatus.account {
                     case .available: Text("Your iCloud account is available.")

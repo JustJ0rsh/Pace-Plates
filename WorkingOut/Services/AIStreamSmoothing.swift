@@ -1,22 +1,6 @@
 import Foundation
 
 enum AIStreamSmoothing {
-    static func commonPrefixLength(previous: String, current: String) -> Int {
-        var previousIndex = previous.startIndex
-        var currentIndex = current.startIndex
-        var count = 0
-
-        while previousIndex < previous.endIndex,
-              currentIndex < current.endIndex,
-              previous[previousIndex] == current[currentIndex] {
-            count += 1
-            previous.formIndex(after: &previousIndex)
-            current.formIndex(after: &currentIndex)
-        }
-
-        return count
-    }
-
     static func appendableDelta(previous: String, current: String) -> String {
         guard !current.isEmpty else { return "" }
         guard !previous.isEmpty else { return current }
@@ -63,12 +47,8 @@ enum AIStreamSmoothing {
                 let cut = buffer.index(after: splitIndex)
                 let head = String(buffer[..<cut])
                 let tail = String(buffer[cut...])
-                if !head.isEmpty {
-                    chunks.append(head)
-                    buffer = tail
-                } else {
-                    flush()
-                }
+                chunks.append(head)
+                buffer = tail
             } else {
                 flush()
             }

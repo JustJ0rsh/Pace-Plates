@@ -8,20 +8,6 @@ class TemplateSeeder {
 
     private init() {}
     
-    /// Check if built-in templates have been seeded
-    func hasSeeded(context: ModelContext) -> Bool {
-        var descriptor = FetchDescriptor<WorkoutTemplate>(
-            predicate: #Predicate<WorkoutTemplate> { $0.isBuiltIn == true }
-        )
-        descriptor.fetchLimit = 1
-        let hasAnyBuiltIns = ((try? context.fetch(descriptor)) ?? []).isEmpty == false
-        if hasAnyBuiltIns {
-            // Heal legacy state where the DB was restored but UserDefaults didn't come along.
-            UserDefaults.standard.set(true, forKey: "hasSeededBuiltInTemplates_v1")
-        }
-        return hasAnyBuiltIns
-    }
-    
     /// Seed all built-in templates into the database
     func seedBuiltInTemplates(context: ModelContext) async throws {
         // Older app versions incorrectly marked user-created templates as built-in.
@@ -90,33 +76,8 @@ class TemplateSeeder {
             print("✅ Built-in templates already seeded")
         }
 
-        // Mark as seeded (legacy flag)
-        UserDefaults.standard.set(true, forKey: "hasSeededBuiltInTemplates_v1")
     }
     
-    /// Force reseed (for development/testing)
-    func forceSeed(context: ModelContext) async throws {
-        // Protect legacy user-created templates before deleting built-ins.
-        _ = migrateLegacyCustomTemplates(context: context)
-
-        // Delete all built-in templates
-        let descriptor = FetchDescriptor<WorkoutTemplate>(
-            predicate: #Predicate<WorkoutTemplate> { $0.isBuiltIn == true }
-        )
-        
-        let templates = try context.fetch(descriptor)
-        for template in templates {
-            context.delete(template)
-        }
-        
-        try context.save()
-        
-        // Reset seeded flag
-        UserDefaults.standard.set(false, forKey: "hasSeededBuiltInTemplates_v1")
-        
-        // Reseed
-        try await seedBuiltInTemplates(context: context)
-    }
 }
 
 // MARK: - Lightweight migrations
@@ -151,7 +112,6 @@ extension TemplateSeeder {
             "Advanced Powerlifting - Westside Speed Bench": "Powerlifting (Advanced) – Westside Speed Bench",
             "Advanced Powerlifting - Bulgarian Daily Max Squat": "Powerlifting (Advanced) – Bulgarian Daily Max Squat"
         ]
-        if mapping.isEmpty { return }
         let fetch = FetchDescriptor<WorkoutTemplate>(predicate: #Predicate { $0.isBuiltIn == true && $0.experienceLevel == "advanced" })
         let items = (try? context.fetch(fetch)) ?? []
         var changed = false
@@ -182,20 +142,7 @@ extension TemplateSeeder {
             groups[normalize(t.title), default: []].append(t)
         }
 
-        var deleted = 0
-        var changed = false
-        for (_, group) in groups where group.count > 1 {
-            // Keep the one with the earliest createdDate (more stable for users who customized titles/notes later).
-            let keeper = group.sorted { $0.createdDate < $1.createdDate }.first!
-            for dup in group where dup.id != keeper.id {
-                context.delete(dup)
-                deleted += 1
-                changed = true
-            }
-        }
-
-        if changed { _ = PersistenceSave.commit(context, action: "save changes") }
-        return deleted
+        return deleteDuplicates(in: groups.values, context: context)
     }
 
     /// Remove duplicate imported templates created from the same shared session id,
@@ -216,18 +163,19 @@ extension TemplateSeeder {
             groups[id, default: []].append(t)
         }
 
+        return deleteDuplicates(in: groups.values, context: context)
+    }
+
+    private func deleteDuplicates(in groups: some Sequence<[WorkoutTemplate]>, context: ModelContext) -> Int {
         var deleted = 0
-        var changed = false
-        for (_, group) in groups where group.count > 1 {
-            let keeper = group.sorted { $0.createdDate < $1.createdDate }.first!
-            for dup in group where dup.id != keeper.id {
-                context.delete(dup)
+        for group in groups where group.count > 1 {
+            guard let keeper = group.min(by: { $0.createdDate < $1.createdDate }) else { continue }
+            for duplicate in group where duplicate.id != keeper.id {
+                context.delete(duplicate)
                 deleted += 1
-                changed = true
             }
         }
-
-        if changed { _ = PersistenceSave.commit(context, action: "save changes") }
+        if deleted > 0 { _ = PersistenceSave.commit(context, action: "save changes") }
         return deleted
     }
 
@@ -277,9 +225,9 @@ extension TemplateSeeder {
         func parseDayPrefix(_ title: String) -> (index: Int?, dayTitle: String) {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let parts = trimmed.split(separator: ":", maxSplits: 1).map(String.init)
-            if parts.count == 2, let n = Int(parts[0].trimmingCharacters(in: .whitespacesAndNewlines)) {
+            if parts.count == 2, let n = Int(parts[0].trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 {
                 let dayTitle = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                return (max(0, n - 1), dayTitle.isEmpty ? trimmed : dayTitle)
+                return (n - 1, dayTitle.isEmpty ? trimmed : dayTitle)
             }
             return (nil, trimmed)
         }

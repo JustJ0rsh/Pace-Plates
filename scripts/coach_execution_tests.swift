@@ -166,10 +166,9 @@ struct CoachExecutionTests {
         evidence[0].revision = "resaved-with-no-actual-change"
         let unchangedAfterSave = try CoachProgressionRules.fingerprint(evidence)
         expect(unchangedAfterSave == unchanged, "resaving unchanged actuals cannot resurface dismissed suggestions")
-        let before = try CoachProgressionRules.fingerprint(evidence)
         evidence[0].results[0].reps = 11
         let after = try CoachProgressionRules.fingerprint(evidence)
-        expect(before != after, "actual correction changes evidence revision")
+        expect(unchangedAfterSave != after, "actual correction changes evidence revision")
         print("Coach execution checks passed: \(checks)")
     }
 }

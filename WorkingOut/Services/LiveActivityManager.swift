@@ -1,13 +1,11 @@
 import Foundation
-import SwiftUI
 
-#if canImport(ActivityKit)
 import ActivityKit
 
-@available(iOS 16.1, *)
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
     private var activity: Activity<RunningActivityAttributes>?
+    private var canAdoptPreviousActivity = true
 
     private init() {}
 
@@ -20,11 +18,12 @@ final class LiveActivityManager {
     }
 
     private func adoptSystemActivityIfNeeded() {
-        guard activity == nil else { return }
+        guard canAdoptPreviousActivity, activity == nil else { return }
         activity = Activity<RunningActivityAttributes>.activities.first
     }
 
-    func start(startDate: Date, distanceMeters: Double, paceSecondsPerUnit: Double?, distanceUnit: String, activityType: String = "running") {
+    func start(startDate: Date, distanceMeters: Double = 0, paceSecondsPerUnit: Double? = nil,
+               distanceUnit: String, activityType: String, duration: TimeInterval = 0) {
         // End any existing activity first
         end()
         guard !AppLaunchConfiguration.current.isUITest else { return }
@@ -37,12 +36,12 @@ final class LiveActivityManager {
         let attributes = RunningActivityAttributes(activityType: activityType)
         let content = RunningActivityAttributes.ContentState(
             startDate: startDate,
-            duration: 0,
+            duration: duration,
             distanceMeters: distanceMeters,
             paceSecondsPerUnit: paceSecondsPerUnit,
             distanceUnit: distanceUnit,
             isPaused: false,
-            timerReferenceDate: startDate
+            timerReferenceDate: Date().addingTimeInterval(-duration)
         )
         
         do {
@@ -55,9 +54,14 @@ final class LiveActivityManager {
         }
     }
 
-    func update(startDate: Date, duration: TimeInterval, distanceMeters: Double, paceSecondsPerUnit: Double?, distanceUnit: String, isPaused: Bool = false) {
+    func update(startDate: Date, duration: TimeInterval, distanceMeters: Double, paceSecondsPerUnit: Double?, distanceUnit: String, isPaused: Bool = false, resumeActivityType: String? = nil) {
         guard !AppLaunchConfiguration.current.isUITest else { return }
 
+        if let resumeActivityType, activity == nil || activity?.activityState == .ended || activity?.activityState == .dismissed {
+            start(startDate: startDate, distanceMeters: distanceMeters, paceSecondsPerUnit: paceSecondsPerUnit,
+                  distanceUnit: distanceUnit, activityType: resumeActivityType, duration: duration)
+            return
+        }
         adoptSystemActivityIfNeeded()
         guard let activity else {
             print("⚠️ No active Live Activity to update")
@@ -86,6 +90,8 @@ final class LiveActivityManager {
             return
         }
 
+        // Ending is asynchronous. A foreground event must not re-adopt a retiring activity.
+        canAdoptPreviousActivity = false
         let activitiesToEnd = activeActivities
         guard !activitiesToEnd.isEmpty else {
             activity = nil
@@ -122,14 +128,3 @@ final class LiveActivityManager {
         return activity != nil
     }
 }
-#else
-final class LiveActivityManager {
-    static let shared = LiveActivityManager()
-    private init() {}
-    func start(startDate: Date, distanceMeters: Double, paceSecondsPerUnit: Double?, distanceUnit: String, activityType: String = "running") {}
-    func update(startDate: Date, duration: TimeInterval, distanceMeters: Double, paceSecondsPerUnit: Double?, distanceUnit: String, isPaused: Bool = false) {}
-    func end() {}
-    func reconcileActivities(hasRecoverableRun: Bool) {}
-    var isActive: Bool { false }
-}
-#endif

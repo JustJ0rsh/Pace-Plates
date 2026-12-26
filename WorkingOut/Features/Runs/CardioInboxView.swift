@@ -23,7 +23,8 @@ struct CardioInboxView: View {
     @State private var linkingItem: CardioWorkoutInboxItem?
     @State private var itemPendingDismissal: CardioWorkoutInboxItem?
     @State private var createdSession: RunningSession?
-    @State private var workingItemID: UUID?
+    @State private var workingItemID: PersistentIdentifier?
+    @State private var actionFailed = false
     @State private var isSyncing = false
     @State private var syncErrorMessage: String?
 
@@ -39,15 +40,15 @@ struct CardioInboxView: View {
                 } else if pendingItems.isEmpty {
                     emptyState
                 } else {
-                    ForEach(pendingItems) { item in
-                        let suggestion = runningSessions.first {
-                            $0.id == item.suggestedRunningSessionID
-                        }
+                    ForEach(pendingItems, id: \.persistentModelID) { item in
+                        let suggestion = CardioWorkoutInboxService.uniqueSession(
+                            id: item.suggestedRunningSessionID, in: runningSessions
+                        )
                         CardioInboxRow(
                             item: item,
                             suggestedSession: suggestion,
                             distanceUnit: distanceUnit,
-                            isWorking: workingItemID == item.id,
+                            isWorking: workingItemID == item.persistentModelID,
                             onLinkSuggested: {
                                 guard let suggestion else { return }
                                 link(item, to: suggestion)
@@ -56,6 +57,7 @@ struct CardioInboxView: View {
                             onCreate: { createActivity(from: item) },
                             onDismiss: { itemPendingDismissal = item }
                         )
+                        .disabled(workingItemID != nil || isSyncing)
                     }
                 }
 
@@ -73,7 +75,7 @@ struct CardioInboxView: View {
         .foregroundStyle(AppTheme.textColor)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .tint(AppTheme.accentColor)
         .refreshable { await syncNow(requestAuthorization: true) }
         .task { await syncNow() }
@@ -86,6 +88,11 @@ struct CardioInboxView: View {
         }
         .navigationDestination(item: $createdSession) { session in
             RunSessionDetailView(session: session)
+        }
+        .alert("Couldn’t update activity", isPresented: $actionFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Refresh the inbox and check for duplicate recordings before trying again.")
         }
         .confirmationDialog(
             "Dismiss this workout?",
@@ -165,7 +172,7 @@ struct CardioInboxView: View {
     }
 
     private func syncNow(requestAuthorization: Bool = false) async {
-        guard !isSyncing else { return }
+        guard !isSyncing, workingItemID == nil, linkingItem == nil else { return }
         isSyncing = true
         syncErrorMessage = nil
         let result = await CardioWorkoutInboxService.sync(
@@ -181,7 +188,7 @@ struct CardioInboxView: View {
         to session: RunningSession
     ) {
         guard workingItemID == nil else { return }
-        workingItemID = item.id
+        workingItemID = item.persistentModelID
         Task {
             let didLink = await CardioWorkoutInboxService.link(
                 item,
@@ -190,18 +197,16 @@ struct CardioInboxView: View {
             )
             workingItemID = nil
             if didLink {
-                Haptics.notify(.success)
-                UIAccessibility.post(
-                    notification: .announcement,
-                    argument: "Activity linked"
-                )
+                announceActivityLinked()
+            } else {
+                actionFailed = true
             }
         }
     }
 
     private func createActivity(from item: CardioWorkoutInboxItem) {
         guard workingItemID == nil else { return }
-        workingItemID = item.id
+        workingItemID = item.persistentModelID
         Task {
             let session = await CardioWorkoutInboxService.createSession(
                 from: item,
@@ -211,13 +216,16 @@ struct CardioInboxView: View {
             if let session {
                 Haptics.notify(.success)
                 createdSession = session
+            } else {
+                actionFailed = true
             }
         }
     }
 
     private func dismissItem(_ item: CardioWorkoutInboxItem) {
+        guard workingItemID == nil else { return }
         withAnimation {
-            CardioWorkoutInboxService.dismiss(item, context: modelContext)
+            actionFailed = !CardioWorkoutInboxService.dismiss(item, context: modelContext)
         }
     }
 }
@@ -326,16 +334,14 @@ private struct CardioInboxRow: View {
     private var metrics: some View {
         metric(icon: "clock", text: cardioDuration(item.duration))
         if item.distanceMeters > 0 {
-            let distance = distanceUnit == "mi"
-                ? item.distanceMeters / 1609.34
-                : item.distanceMeters / 1000
+            let distance = UnitConverter.distance(item.distanceMeters, from: "m", to: distanceUnit)
             metric(icon: "location", text: String(format: "%.2f %@", distance, distanceUnit))
         }
-        if let heartRate = item.avgHeartRate {
-            metric(icon: "heart.fill", text: "\(Int(heartRate.rounded())) bpm")
+        if let heartRate = item.avgHeartRate, let bpm = Int(exactly: heartRate.rounded()) {
+            metric(icon: "heart.fill", text: "\(bpm) bpm")
         }
-        if let calories = item.calories {
-            metric(icon: "flame", text: "\(Int(calories.rounded())) kcal")
+        if let calories = item.calories, let kcal = Int(exactly: calories.rounded()) {
+            metric(icon: "flame", text: "\(kcal) kcal")
         }
     }
 
@@ -397,7 +403,8 @@ private struct CardioLinkPickerView: View {
                 .listRowBackground(Color.clear)
             } else {
                 Section {
-                    ForEach(candidates) { session in
+                    let suggested = CardioWorkoutInboxService.uniqueSession(id: item.suggestedRunningSessionID, in: allSessions)
+                    ForEach(candidates, id: \.persistentModelID) { session in
                         Button {
                             link(to: session)
                         } label: {
@@ -408,7 +415,7 @@ private struct CardioLinkPickerView: View {
                                     HStack(spacing: 6) {
                                         Text(CardioWorkoutInboxService.activityDisplayName(for: session.activityType))
                                             .font(.body.weight(.medium))
-                                        if session.id == item.suggestedRunningSessionID {
+                                        if session === suggested {
                                             Text("Suggested")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(AppTheme.accentColor)
@@ -446,9 +453,10 @@ private struct CardioLinkPickerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.disabled(linkingSessionID != nil)
             }
         }
+        .interactiveDismissDisabled(linkingSessionID != nil)
     }
 
     private func link(to session: RunningSession) {
@@ -463,11 +471,7 @@ private struct CardioLinkPickerView: View {
             )
             linkingSessionID = nil
             if didLink {
-                Haptics.notify(.success)
-                UIAccessibility.post(
-                    notification: .announcement,
-                    argument: "Activity linked"
-                )
+                announceActivityLinked()
                 dismiss()
             } else {
                 errorMessage = "This activity could not be linked. Please try again."
@@ -477,8 +481,15 @@ private struct CardioLinkPickerView: View {
 }
 
 private func cardioDuration(_ duration: TimeInterval) -> String {
-    let totalMinutes = max(Int(duration / 60), 1)
+    guard let minutesValue = Int(exactly: (duration / 60).rounded(.towardZero)) else { return "—" }
+    let totalMinutes = max(minutesValue, 1)
     let hours = totalMinutes / 60
     let minutes = totalMinutes % 60
     return hours > 0 ? "\(hours)h \(minutes)m" : "\(minutes)m"
+}
+
+@MainActor
+private func announceActivityLinked() {
+    Haptics.notify(.success)
+    UIAccessibility.post(notification: .announcement, argument: "Activity linked")
 }

@@ -20,12 +20,15 @@ sources += [ROOT / path for path in [
     'WorkingOut/Data/CoachPersistence.swift', 'WorkingOut/Models/ScheduledRunTarget.swift',
     'WorkingOut/Features/Coach/Execution/CoachExecutionState.swift',
     'WorkingOut/Features/Coach/Domain/CoachProgramDocument.swift',
+    'WorkingOut/Features/Coach/Domain/CoachPlanValidator.swift',
+    'WorkingOut/Services/WorkoutSharingService.swift',
     'WorkingOut/Services/UnitConverter.swift', 'WorkingOut/Services/WorkoutStatistics.swift',
     'WorkingOut/Services/ExerciseCatalogStrength.swift', 'WorkingOut/Data/ExerciseCatalogResolver.swift',
     'WorkingOut/Services/WorkoutStatisticsRegressionChecks.swift',
     'WorkingOut/Services/StreakService.swift', 'WorkingOut/Data/ExerciseCatalogMetadata.swift',
     'WorkingOut/Data/ExerciseIllustrationKey.swift', 'WorkingOut/Data/BuiltInTemplates.swift',
     'WorkingOut/Data/ExerciseLibrary.swift', 'scripts/ExerciseArt/Validate.swift',
+    'WorkingOut/Services/WorkoutCalendarPlan.swift',
     'WorkingOut/Services/WorkoutSetInput.swift', 'WorkingOut/Services/WorkoutTemplateService.swift',
     'WorkingOut/Services/ExerciseRecommendationService.swift', 'WorkingOut/Services/PersistenceSave.swift',
     'WorkingOut/Features/AI/PlanSchema.swift',
@@ -35,7 +38,7 @@ stub = out / 'LocalHistoryContinuationFixture.swift'
 stub.write_text('import Foundation\nenum LocalHistoryContinuation { static var activeDirectory: URL? { nil } }\n')
 compile_sources = [*sources, stub]
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
-command = ['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(out / 'module-cache'),
+command = ['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-D', 'PACE_CATALOG_HOST_CHECKS', '-module-cache-path', str(out / 'module-cache'),
            *map(str, compile_sources), '-o', str(out / 'workout-statistics-checks')]
 with (out / 'compile.log').open('w') as log:
     subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)

@@ -633,6 +633,7 @@ struct TutorialView: View {
         }
         let defaults = UserDefaults.standard
         defaults.set(measurementSystem, forKey: "measurementSystem")
+        defaults.set(measurementSystem == "metric" ? "km" : "mi", forKey: "distanceUnit")
         defaults.set(heightUnit, forKey: "heightUnit")
         defaults.set(weightUnit, forKey: "weightUnit")
 
@@ -715,6 +716,33 @@ private extension View {
     }
 }
 
+enum HeightPickerWheels: View {
+    case imperial(feet: Binding<Int>, inches: Binding<Int>)
+    case metric(centimeters: Binding<Int>, tenths: Binding<Int>, decimalLabel: LocalizedStringKey)
+
+    var body: some View {
+        HStack(spacing: 0) {
+            switch self {
+            case let .imperial(feet, inches):
+                Picker("Feet", selection: feet) {
+                    ForEach(3...8, id: \.self) { Text("\($0) ft").tag($0) }
+                }
+                Picker("Inches", selection: inches) {
+                    ForEach(0...11, id: \.self) { Text("\($0) in").tag($0) }
+                }
+            case let .metric(centimeters, tenths, label):
+                Picker("Centimeters", selection: centimeters) {
+                    ForEach(120...230, id: \.self) { Text("\($0)").tag($0) }
+                }
+                Picker(label, selection: tenths) {
+                    ForEach(0...9, id: \.self) { Text(".\($0)").tag($0) }
+                }
+            }
+        }
+        .pickerStyle(.wheel)
+    }
+}
+
 private struct HeightPickerSheet: View {
     let heightUnit: String
     let initialValue: Double?
@@ -758,37 +786,10 @@ private struct HeightPickerSheet: View {
                     .padding(.horizontal)
 
                 if heightUnit == "in" {
-                    HStack(spacing: 0) {
-                        Picker("Feet", selection: $feet) {
-                            ForEach(3...8, id: \.self) { value in
-                                Text("\(value) ft").tag(value)
-                            }
-                        }
-                        .pickerStyle(.wheel)
-
-                        Picker("Inches", selection: $inches) {
-                            ForEach(0...11, id: \.self) { value in
-                                Text("\(value) in").tag(value)
-                            }
-                        }
-                        .pickerStyle(.wheel)
-                    }
+                    HeightPickerWheels.imperial(feet: $feet, inches: $inches)
                 } else {
-                    HStack(spacing: 0) {
-                        Picker("Centimeters", selection: $centimeters) {
-                            ForEach(120...230, id: \.self) { value in
-                                Text("\(value)").tag(value)
-                            }
-                        }
-                        .pickerStyle(.wheel)
-
-                        Picker("Tenths of a centimeter", selection: $centimeterDecimal) {
-                            ForEach(0...9, id: \.self) { value in
-                                Text(".\(value)").tag(value)
-                            }
-                        }
-                        .pickerStyle(.wheel)
-                    }
+                    HeightPickerWheels.metric(centimeters: $centimeters, tenths: $centimeterDecimal,
+                                              decimalLabel: "Tenths of a centimeter")
                 }
 
                 if initialValue != nil {

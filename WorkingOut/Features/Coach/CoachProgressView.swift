@@ -87,16 +87,6 @@ struct CoachProgressView: View {
     private var start: Date? { range.start() }
     private func includes(_ date: Date) -> Bool { (start == nil || date >= start!) && CoachDate.civil(date) <= CoachDate.civil(Date()) }
     private var selectedPlan: TrainingPlan? { plans.first { $0.id == selectedPlanID } }
-    private var programSessions: [PlannedSession] { sessions.filter { $0.plan?.id == selectedPlanID && $0.activityType != "rest" && $0.completionProvenance != "removed_by_reviewed_revision" } }
-    private var filteredSessions: [PlannedSession] {
-        let zone = selectedPlan.map(CoachRepository.timeZone) ?? .current
-        let today = CoachDate.civil(Date(), timeZone: zone)
-        let lower = range.start(timeZone: zone).map { CoachDate.civil($0, timeZone: zone) }
-        return programSessions.filter {
-            let day = $0.currentCivilDate ?? CoachDate.civil($0.scheduledDate, timeZone: zone)
-            return day <= today && (lower == nil || day >= lower!)
-        }
-    }
     private var filteredNutrition: [CoachNutritionLog] { nutrition.filter { includes(CoachDate.date($0.civilDate)) } }
     private var filteredRecovery: [CoachRecoveryCheckIn] { recovery.filter { includes(CoachDate.date($0.civilDate)) } }
     private var filteredRuns: [RunningSession] { runs.filter { includes($0.date) && ["completed", "partial", "legacy_recorded"].contains($0.executionStatusRaw) } }
@@ -137,24 +127,25 @@ struct CoachProgressView: View {
                 Picker("Program", selection: $selectedPlanID) {
                     ForEach(plans) { Text($0.title).tag(Optional($0.id)) }
                 }
-                let required = filteredSessions.filter { !$0.isOptional }
-                let completed = required.filter { $0.status == "completed" }.count
-                LabeledContent("Adherence through today · Selected range", value: "\(completed) / \(required.count)")
-                if !required.isEmpty {
-                    ProgressView(value: Double(completed), total: Double(required.count))
+                let zone = selectedPlan.map(CoachRepository.timeZone) ?? .current
+                let rows = sessions.filter { $0.plan?.id == selectedPlanID }
+                let due = CoachRepository.progress(rows, timeZone: zone, from: range.start(timeZone: zone), through: Date())
+                LabeledContent("Adherence through today · Selected range", value: "\(due.completed) / \(due.required)")
+                if due.required > 0 {
+                    ProgressView(value: Double(due.completed), total: Double(due.required))
                         .accessibilityLabel("Required sessions completed through today in selected range")
-                        .accessibilityValue("\(completed) of \(required.count)")
+                        .accessibilityValue("\(due.completed) of \(due.required)")
                 } else { Text("No required sessions due in this range.").foregroundStyle(.secondary) }
-                ForEach(["partial", "skipped", "pending", "in_progress"], id: \.self) { status in
-                    LabeledContent(status.replacingOccurrences(of: "_", with: " ").capitalized, value: "\(required.filter { $0.status == status }.count)")
-                }
-                LabeledContent("Optional sessions completed", value: "\(filteredSessions.filter { $0.isOptional && $0.status == "completed" }.count)")
+                LabeledContent("Partial", value: "\(due.partial)")
+                LabeledContent("Skipped", value: "\(due.skipped)")
+                LabeledContent("Pending", value: "\(due.pending)")
+                LabeledContent("In Progress", value: "\(due.inProgress)")
+                LabeledContent("Optional sessions completed", value: "\(due.optionalCompleted)")
                 Text("Rest, optional sessions, and occurrences removed by a reviewed revision are excluded from the required-session denominator. Future days are excluded until due.").font(.caption).foregroundStyle(.secondary)
-                let wholeRequired = programSessions.filter { !$0.isOptional }
-                let wholeCompleted = wholeRequired.filter { $0.status == "completed" }.count
-                if wholeRequired.isEmpty { Text("Whole program: No required sessions.").foregroundStyle(.secondary) }
+                let whole = CoachRepository.progress(rows, timeZone: zone)
+                if whole.required == 0 { Text("Whole program: No required sessions.").foregroundStyle(.secondary) }
                 else {
-                    LabeledContent("Whole-program completion", value: "\(wholeCompleted) / \(wholeRequired.count)")
+                    LabeledContent("Whole-program completion", value: "\(whole.completed) / \(whole.required)")
                     Text("All scheduled required sessions, including future dates. Independent of the selected history range.").font(.caption).foregroundStyle(.secondary)
                 }
                 if let selectedPlan { NavigationLink("Open Program") { CoachProgramDetailView(plan: selectedPlan) } }

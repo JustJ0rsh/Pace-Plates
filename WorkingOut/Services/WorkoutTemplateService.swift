@@ -8,23 +8,31 @@ import FoundationModels
 
 final class WorkoutTemplateService {
     static let shared = WorkoutTemplateService()
-    private init() {}
+    private let save: (ModelContext) throws -> Void
+
+    init(save: @escaping (ModelContext) throws -> Void = { try $0.save() }) {
+        self.save = save
+    }
 
     // MARK: - AI Plan Template Creation (Idempotent)
 
-    func createTemplatesFromPlan(conversation: AIConversation, context: ModelContext) -> [WorkoutTemplate] {
-        #if canImport(FoundationModels)
-        if let json = conversation.structuredPlanJSON,
-           let plan = decodePlan(jsonString: json)
-        {
-            return createTemplatesFromStructuredPlan(plan: plan, conversation: conversation, context: context)
+    func createTemplatesFromPlan(
+        conversation: AIConversation, context: ModelContext, dayIndex: Int? = nil,
+        preferredUnit: String = UserDefaults.standard.string(forKey: "weightUnit") ?? "lbs"
+    ) throws -> [WorkoutTemplate] {
+        try PersistenceSave.transaction(context, save: save) {
+            #if canImport(FoundationModels)
+            if let json = conversation.structuredPlanJSON, let plan = decodePlan(jsonString: json) {
+                return try createTemplatesFromStructuredPlan(plan: plan, conversation: conversation, context: context, selectedDay: dayIndex)
+            }
+            #endif
+            return try createTemplatesFromMarkdownPlan(conversation: conversation, context: context, selectedDay: dayIndex,
+                                                       preferredUnit: UnitConverter.canonicalWeightUnit(preferredUnit))
         }
-        #endif
-        return createTemplatesFromMarkdownPlan(conversation: conversation, context: context, includeRestDays: true)
     }
 
     #if canImport(FoundationModels)
-    private func createTemplatesFromStructuredPlan(plan: WorkoutPlan, conversation: AIConversation, context: ModelContext) -> [WorkoutTemplate] {
+    private func createTemplatesFromStructuredPlan(plan: WorkoutPlan, conversation: AIConversation, context: ModelContext, selectedDay: Int?) throws -> [WorkoutTemplate] {
         guard !plan.weeks.isEmpty else { return [] }
 
         let planHash = stablePlanHash(structuredPlanJSON: conversation.structuredPlanJSON, markdown: conversation.response)
@@ -35,22 +43,12 @@ final class WorkoutTemplateService {
         for week in plan.weeks {
             for day in week.days {
                 let dayIndex = globalDayIndex
+                globalDayIndex += 1
+                if let selectedDay, selectedDay != dayIndex { continue }
                 let title = prefixedDayTitle(day.title, dayIndex: dayIndex)
-                let existing = findExistingTemplate(planHash: planHash, dayIndex: dayIndex, context: context)
+                let existing = try findExistingTemplate(planHash: planHash, dayIndex: dayIndex, context: context)
 
-                let template = existing ?? WorkoutTemplate(
-                    title: title,
-                    notes: nil,
-                    sourceAIConversationId: conversation.id,
-                    aiPlanHash: planHash,
-                    aiPlanTitle: planTitle,
-                    aiWeekTitle: week.title,
-                    aiDayIndex: dayIndex,
-                    aiDayType: day.type.rawValue,
-                    aiDayTitle: day.title,
-                    isBuiltIn: false
-                )
-
+                let template = existing ?? WorkoutTemplate(title: title)
                 template.title = title
                 template.sourceAIConversationId = conversation.id
                 template.aiPlanHash = planHash
@@ -66,183 +64,59 @@ final class WorkoutTemplateService {
                 if existing == nil { context.insert(template) }
                 deleteTemplateExercises(template, context: context)
 
-                var createdExercises = 0
                 for (index, item) in day.items.enumerated() {
-                    let mapped = mapItemToTemplateExercise(item, order: index, defaultWeightUnit: plan.unit)
-                    let templateExercise = TemplateExercise(
-                        name: mapped.name,
-                        order: mapped.order,
-                        sets: mapped.sets,
-                        reps: mapped.reps,
-                        suggestedWeight: mapped.suggestedWeight,
-                        weightUnit: mapped.weightUnit,
-                        notes: mapped.notes
-                    )
+                    let templateExercise = mapItemToTemplateExercise(item, order: index, defaultWeightUnit: plan.unit)
                     templateExercise.template = template
                     context.insert(templateExercise)
-                    if mapped.countsTowardExerciseCount { createdExercises += 1 }
                 }
 
-                template.exerciseCount = createdExercises
+                template.exerciseCount = day.items.count
                 result.append(template)
-                globalDayIndex += 1
             }
         }
 
-        _ = PersistenceSave.commit(context, action: "save changes")
         return result
     }
     #endif
 
-    /// Creates a WorkoutTemplate from an AI conversation's structured plan
-    /// - Parameters:
-    ///   - conversation: The AI conversation containing a structured plan JSON
-    ///   - dayIndex: Which day from the first week to use (default: 0, the first day)
-    ///   - context: The ModelContext to insert the template into
-    /// - Returns: The created WorkoutTemplate, or nil if parsing fails
-    func createTemplateFromAIPlan(conversation: AIConversation, dayIndex: Int = 0, context: ModelContext) -> WorkoutTemplate? {
-        #if canImport(FoundationModels)
-        guard let jsonString = conversation.structuredPlanJSON else {
-            print("❌ No structured plan JSON found in conversation")
-            return nil
-        }
-        
-        guard let data = jsonString.data(using: .utf8) else {
-            print("❌ Failed to convert JSON string to data")
-            return nil
-        }
-        
-        do {
-            let decoder = JSONDecoder()
-            let plan = try decoder.decode(WorkoutPlan.self, from: data)
-            
-            // Get the first week
-            guard let week = plan.weeks.first else {
-                print("❌ No weeks found in plan")
-                return nil
-            }
-            
-            // Get the specified day (or first strength day if index out of bounds)
-            guard dayIndex < week.days.count else {
-                print("❌ Day index \(dayIndex) out of bounds (week has \(week.days.count) days)")
-                return nil
-            }
-            
-            let day = week.days[dayIndex]
-            
-            let planHash = stablePlanHash(structuredPlanJSON: jsonString, markdown: conversation.response)
-            let planTitle = plan.title
-            let title = prefixedDayTitle(day.title, dayIndex: dayIndex)
-
-            // Idempotent: update an existing template for this plan/day if present.
-            let existing = findExistingTemplate(planHash: planHash, dayIndex: dayIndex, context: context)
-
-            let template = existing ?? WorkoutTemplate(
-                title: title,
-                notes: nil,
-                sourceAIConversationId: conversation.id,
-                aiPlanHash: planHash,
-                aiPlanTitle: planTitle,
-                aiWeekTitle: plan.weeks.first?.title,
-                aiDayIndex: dayIndex,
-                aiDayType: day.type.rawValue,
-                aiDayTitle: day.title,
-                isBuiltIn: false
-            )
-
-            template.title = title
-            template.aiPlanHash = planHash
-            template.aiPlanTitle = planTitle
-            template.aiWeekTitle = plan.weeks.first?.title
-            template.aiDayIndex = dayIndex
-            template.aiDayType = day.type.rawValue
-            template.aiDayTitle = day.title
-            template.isBuiltIn = false
-
-            // Provide a useful summary even for rest/recovery/yoga-style days.
-            template.templateDescription = templateDescription(for: day)
-            template.notes = notesSummary(for: day)
-            
-            if existing == nil { context.insert(template) }
-            deleteTemplateExercises(template, context: context)
-            
-            // Create template exercises from the day's items
-            var createdExercises = 0
-            for (index, item) in day.items.enumerated() {
-                let mapped = mapItemToTemplateExercise(item, order: index, defaultWeightUnit: plan.unit)
-                let templateExercise = TemplateExercise(
-                    name: mapped.name,
-                    order: mapped.order,
-                    sets: mapped.sets,
-                    reps: mapped.reps,
-                    suggestedWeight: mapped.suggestedWeight,
-                    weightUnit: mapped.weightUnit,
-                    notes: mapped.notes
-                )
-                
-                templateExercise.template = template
-                context.insert(templateExercise)
-                if mapped.countsTowardExerciseCount { createdExercises += 1 }
-            }
-            
-            template.exerciseCount = createdExercises
-            _ = PersistenceSave.commit(context, action: "save changes")
-            print("✅ Created template '\(template.title)' with \(createdExercises) exercises")
-            return template
-            
-        } catch {
-            print("❌ Failed to decode workout plan: \(error)")
-            return nil
-        }
-        #else
-        print("❌ FoundationModels not available")
-        return nil
-        #endif
-    }
-    
     /// Creates a WorkoutTemplate from a completed WorkoutSession
     /// - Parameters:
     ///   - session: The workout session to template-ize
     ///   - context: The ModelContext
     /// - Returns: The created WorkoutTemplate
-    func createTemplateFromWorkout(session: WorkoutSession, context: ModelContext) -> WorkoutTemplate {
-        let template = WorkoutTemplate(
-            title: session.title.isEmpty ? "Custom Workout" : session.title,
-            notes: session.notes,
-            isBuiltIn: false,
-            experienceLevel: "Custom",
-            goal: "Custom",
-            difficulty: 3, // Default to Medium
-            estimatedDuration: nil,
-            equipment: [],
-            muscleGroups: [],
-            templateDescription: "Created from workout on \(session.date.formatted(date: .abbreviated, time: .omitted))"
-        )
-        
-        context.insert(template)
-        
-        addExercises(from: session, to: template, context: context)
-        _ = PersistenceSave.commit(context, action: "save changes")
-        print("✅ Created custom template '\(template.title)'")
-        return template
-    }
-    
-    /// Updates an existing WorkoutTemplate from a WorkoutSession
-    func updateTemplate(template: WorkoutTemplate, from session: WorkoutSession, context: ModelContext) {
-        template.title = session.title.isEmpty ? "Custom Workout" : session.title
-        template.notes = session.notes
-        template.templateDescription = "Updated from workout on \(session.date.formatted(date: .abbreviated, time: .omitted))"
-        
-        // Clear existing exercises
-        if let existing = template.exercises {
-            for ex in existing {
-                context.delete(ex)
-            }
+    func createTemplateFromWorkout(session: WorkoutSession, context: ModelContext, linkToSession: Bool = false) throws -> WorkoutTemplate {
+        try PersistenceSave.transaction(context, save: save) {
+            let template = WorkoutTemplate(
+                title: session.title.isEmpty ? "Custom Workout" : session.title,
+                notes: session.notes,
+                isBuiltIn: false,
+                experienceLevel: "Custom",
+                goal: "Custom",
+                difficulty: 3, // Default to Medium
+                estimatedDuration: nil,
+                equipment: [],
+                muscleGroups: [],
+                templateDescription: "Created from workout on \(session.date.formatted(date: .abbreviated, time: .omitted))"
+            )
+
+            context.insert(template)
+
+            addExercises(from: session, to: template, context: context)
+            if linkToSession { session.generatedTemplate = template }
+            return template
         }
-        
-        addExercises(from: session, to: template, context: context)
-        _ = PersistenceSave.commit(context, action: "save changes")
-        print("✅ Updated custom template '\(template.title)'")
+    }
+
+    /// Updates an existing WorkoutTemplate from a WorkoutSession
+    func updateTemplate(template: WorkoutTemplate, from session: WorkoutSession, context: ModelContext) throws {
+        try PersistenceSave.transaction(context, save: save) {
+            template.title = session.title.isEmpty ? "Custom Workout" : session.title
+            template.notes = session.notes
+            template.templateDescription = "Updated from workout on \(session.date.formatted(date: .abbreviated, time: .omitted))"
+
+            deleteTemplateExercises(template, context: context)
+            addExercises(from: session, to: template, context: context)
+        }
     }
 
     private func addExercises(from session: WorkoutSession, to template: WorkoutTemplate, context: ModelContext) {
@@ -258,11 +132,11 @@ final class WorkoutTemplateService {
                 weightUnit: values.weightUnit,
                 notes: values.notes
             )
-            
+
             templateExercise.template = template
             context.insert(templateExercise)
         }
-        
+
         template.exerciseCount = groups.count
     }
 
@@ -271,75 +145,74 @@ final class WorkoutTemplateService {
     ///   - template: The template to create a workout from
     ///   - context: The ModelContext to insert the session into
     /// - Returns: The created WorkoutSession
-    func createWorkoutFromTemplate(template: WorkoutTemplate, context: ModelContext) -> WorkoutSession {
-        let session = WorkoutSession(
-            date: Date(),
-            notes: template.notes,
-            title: template.title,
-            sourceTemplateID: template.id
-        )
-        
-        session.executionStatusRaw = "in_progress"
-        context.insert(session)
-        
-        // Create exercise logs from template exercises
-        let exercises = template.exercises?.sorted(by: { $0.order < $1.order }) ?? []
-        
-        for templateExercise in exercises {
-            // Check if notes contain detailed per-set data (from imported workouts)
-            let perSetData = parsePerSetData(from: templateExercise.notes)
-            
-            if !perSetData.isEmpty {
-                // Use the detailed per-set data
-                for (index, setData) in perSetData.enumerated() {
-                    let log = ExerciseLog(
-                        reps: setData.reps,
-                        weight: setData.weight,
-                        weightUnit: setData.weightUnit,
-                        setNumber: index + 1,
-                        exerciseName: templateExercise.name,
-                        exerciseOrder: templateExercise.order,
-                        exerciseType: setData.isCardio ? "cardio" : "strength",
-                        durationSeconds: setData.durationSeconds,
-                        distance: setData.distance,
-                        distanceUnit: setData.distanceUnit,
-                        caloriesBurned: setData.caloriesBurned,
-                        avgHeartRate: setData.avgHeartRate,
-                        notes: setData.notes
-                    )
-                    
-                    log.isIsolated = setData.isIsolated
-                    log.workoutSession = session
-                    context.insert(log)
-                }
-            } else {
-                // Use the template's suggested values (standard template behavior)
-                guard templateExercise.sets > 0 else { continue }
-                // Older templates have no type. A prescription takes precedence over a catalog label.
-                let isCardio = templateExercise.reps == 0 && (templateExercise.suggestedWeight ?? 0) == 0
-                    && ExerciseCatalogMetadata.catalogEntry(matching: templateExercise.name)?.muscleGroup == "Cardio"
-                for setNumber in 1...templateExercise.sets {
-                    let log = ExerciseLog(
-                        reps: templateExercise.reps,
-                        weight: templateExercise.suggestedWeight ?? 0,
-                        weightUnit: templateExercise.weightUnit,
-                        setNumber: setNumber,
-                        exerciseName: templateExercise.name,
-                        exerciseOrder: templateExercise.order,
-                        exerciseType: isCardio ? "cardio" : "strength"
-                    )
-                    
-                    log.workoutSession = session
-                    context.insert(log)
+    func createWorkoutFromTemplate(template: WorkoutTemplate, context: ModelContext) throws -> WorkoutSession {
+        try PersistenceSave.transaction(context, save: save) {
+            let session = WorkoutSession(
+                date: Date(),
+                notes: template.notes,
+                title: template.title,
+                sourceTemplateID: template.id
+            )
+
+            context.insert(session)
+
+            // Create exercise logs from template exercises
+            let exercises = template.exercises?.sorted(by: { $0.order < $1.order }) ?? []
+
+            for templateExercise in exercises {
+                // Check if notes contain detailed per-set data (from imported workouts)
+                let perSetData = parsePerSetData(from: templateExercise.notes)
+
+                if !perSetData.isEmpty {
+                    // Use the detailed per-set data
+                    for (index, setData) in perSetData.enumerated() {
+                        let log = ExerciseLog(
+                            reps: setData.reps,
+                            weight: setData.weight,
+                            weightUnit: setData.weightUnit,
+                            setNumber: index + 1,
+                            exerciseName: templateExercise.name,
+                            exerciseOrder: templateExercise.order,
+                            exerciseType: setData.isCardio ? "cardio" : "strength",
+                            durationSeconds: setData.durationSeconds,
+                            distance: setData.distance,
+                            distanceUnit: setData.distanceUnit,
+                            caloriesBurned: setData.caloriesBurned,
+                            avgHeartRate: setData.avgHeartRate,
+                            notes: setData.notes
+                        )
+
+                        log.isIsolated = setData.isIsolated
+                        log.workoutSession = session
+                        context.insert(log)
+                    }
+                } else {
+                    // Use the template's suggested values (standard template behavior)
+                    guard templateExercise.sets > 0 else { continue }
+                    // Older templates have no type. A prescription takes precedence over a catalog label.
+                    let isCardio = templateExercise.reps == 0 && (templateExercise.suggestedWeight ?? 0) == 0
+                        && ExerciseCatalogMetadata.catalogEntry(matching: templateExercise.name)?.muscleGroup == "Cardio"
+                    for setNumber in 1...templateExercise.sets {
+                        let log = ExerciseLog(
+                            reps: templateExercise.reps,
+                            weight: templateExercise.suggestedWeight ?? 0,
+                            weightUnit: templateExercise.weightUnit,
+                            setNumber: setNumber,
+                            exerciseName: templateExercise.name,
+                            exerciseOrder: templateExercise.order,
+                            exerciseType: isCardio ? "cardio" : "strength"
+                        )
+
+                        log.workoutSession = session
+                        context.insert(log)
+                    }
                 }
             }
+
+            return session
         }
-        
-        _ = PersistenceSave.commit(context, action: "save changes")
-        print("✅ Created workout session from template '\(template.title)'")
-        return session
     }
-    
+
     private struct TemplateSet {
         var reps = 0
         var weight = 0.0
@@ -369,7 +242,7 @@ final class WorkoutTemplateService {
             .grouping(.never).precision(.significantDigits(1...17)))
     }
 
-    static func strengthSetLine(number: Int, reps: Int, isIsolated: Bool, weight: Double, unit: String, notes: String?) -> String {
+    static func strengthSetLine(number: Int, reps: Int, isIsolated: Bool, weight: Double, unit: String, notes: String?, durationSeconds: Int? = nil) -> String {
         // 2.5.4 reads only decimal weights and total reps. It ignores the extra line.
         let total = templateReps(reps, isIsolated: isIsolated)
         let amount = templateDecimal(weight)
@@ -379,6 +252,9 @@ final class WorkoutTemplateService {
         }
         if isIsolated {
             line += "\n" + perSideLine(number: number, reps: reps)
+        }
+        if let durationSeconds, durationSeconds > 0 {
+            line += "\n  ↳ Set \(number) • \(durationSeconds) seconds"
         }
         return line
     }
@@ -393,12 +269,12 @@ final class WorkoutTemplateService {
             guard index + 1 < lines.count, lines[index + 1].hasPrefix(prefix) else { return nil }
             return String(lines[index + 1].dropFirst(prefix.count))
         }
-        
+
         for (index, line) in lines.enumerated() {
             // Continue accepting the original shared workout spelling, "8 x 2".
             if let match = try? NSRegularExpression(pattern: "^Set\\s+(\\d+):\\s+(\\d+)\\s+(reps|x\\s*2)\\s+@\\s+([0-9.]+)\\s+([^\\s|]+)(?:\\s+\\|\\s*(.*))?$", options: [])
                 .firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
-                
+
                 if let unit = capturedString(at: 5, from: match, in: line) {
                     let reps = capturedInt(at: 2, from: match, in: line)
                     let weight = capturedString(at: 4, from: match, in: line).flatMap(WorkoutSetInput.decimal)
@@ -412,6 +288,12 @@ final class WorkoutTemplateService {
                        lines[index + 1] == Self.perSideLine(number: number, reps: reps / 2) {
                         set.reps = reps / 2
                         set.isIsolated = true
+                    }
+                    let durationIndex = index + (set.isIsolated && !perSide ? 2 : 1)
+                    if let number = capturedInt(at: 1, from: match, in: line), durationIndex < lines.count,
+                       let duration = lines[durationIndex].wholeMatch(of: #/  ↳ Set (\d+) • (\d+) seconds/#),
+                       Int(duration.1) == number, let seconds = Int(duration.2), seconds > 0 {
+                        set.durationSeconds = seconds
                     }
                     result.append(set)
                 }
@@ -444,7 +326,7 @@ final class WorkoutTemplateService {
                                           notes: capturedString(at: 7, from: match, in: line) ?? followingNote(index)))
             }
         }
-        
+
         return result
     }
 
@@ -482,7 +364,9 @@ final class WorkoutTemplateService {
         }
 
         let lines = sortedLogs.map { log -> String in
-            let isCardio = log.isCardio || log.durationSeconds != nil || log.distance != nil
+            // Older backups defaulted distance sets to strength with a placeholder rep.
+            let isCardio = WorkoutSetInput.isCardio(log)
+                || ((0...1).contains(log.reps) && log.weight == 0 && log.distance != nil)
             let base: String
             if isCardio {
                 let totalSeconds = max(log.durationSeconds ?? 0, 0)
@@ -504,7 +388,8 @@ final class WorkoutTemplateService {
                 base = cardio
             } else {
                 return Self.strengthSetLine(number: log.setNumber, reps: log.reps, isIsolated: log.isIsolated,
-                                            weight: log.weight, unit: log.weightUnit, notes: log.notes)
+                                            weight: log.weight, unit: log.weightUnit, notes: log.notes,
+                                            durationSeconds: log.durationSeconds)
             }
 
             guard let notes = log.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -523,22 +408,10 @@ final class WorkoutTemplateService {
             lines.joined(separator: "\n")
         )
     }
-    
-    /// Creates templates from markdown-based AI plan (creates a template for each workout day)
-    /// - Parameters:
-    ///   - conversation: The AI conversation containing markdown plan
-    ///   - context: The ModelContext to insert templates into
-    /// - Returns: Array of created templates
-    func createTemplatesFromMarkdownPlan(conversation: AIConversation, context: ModelContext) -> [WorkoutTemplate] {
-        createTemplatesFromMarkdownPlan(conversation: conversation, context: context, includeRestDays: false)
-    }
 
-    func createTemplatesFromMarkdownPlan(conversation: AIConversation, context: ModelContext, includeRestDays: Bool) -> [WorkoutTemplate] {
+    private func createTemplatesFromMarkdownPlan(conversation: AIConversation, context: ModelContext, selectedDay: Int?, preferredUnit: String) throws -> [WorkoutTemplate] {
         let workoutDays = parseWorkoutDaysFromMarkdown(text: conversation.response)
         var templates: [WorkoutTemplate] = []
-        // Build baselines once for recommended weights
-        #if canImport(Foundation)
-        let preferredUnit = UserDefaults.standard.string(forKey: "weightUnit") ?? "lbs"
         let baselines = ExerciseRecommendationService.baselines(context: context, preferredUnit: preferredUnit)
         // Avoid crashing on duplicate keys (e.g., "Bench Press" vs "bench press")
         var baselineMap: [String: ExerciseBaseline] = [:]
@@ -553,36 +426,20 @@ final class WorkoutTemplateService {
                 baselineMap[key] = baseline
             }
         }
-        #else
-        let preferredUnit = "lbs"
-        let baselineMap: [String: ExerciseBaseline] = [:]
-        #endif
 
-        let planHash = stablePlanHash(structuredPlanJSON: conversation.structuredPlanJSON, markdown: conversation.response)
+        let planHash = stablePlanHash(structuredPlanJSON: nil, markdown: conversation.response)
         let planTitle = derivePlanTitle(conversation: conversation)
-        
+
         for (dayIndex, day) in workoutDays.enumerated() {
             let isRest = day.title.lowercased().contains("rest") ||
                 day.title.lowercased().contains("recovery") ||
                 day.details.lowercased().contains("rest day")
 
-            if isRest && !includeRestDays { continue }
+            if let selectedDay, selectedDay != dayIndex { continue }
 
             let title = prefixedDayTitle(day.title, dayIndex: dayIndex)
-            let existing = findExistingTemplate(planHash: planHash, dayIndex: dayIndex, context: context)
-            let template = existing ?? WorkoutTemplate(
-                title: title,
-                notes: day.details,
-                sourceAIConversationId: conversation.id,
-                aiPlanHash: planHash,
-                aiPlanTitle: planTitle,
-                aiWeekTitle: "Week 1",
-                aiDayIndex: dayIndex,
-                aiDayType: isRest ? "rest" : "workout",
-                aiDayTitle: day.title,
-                isBuiltIn: false
-            )
-
+            let existing = try findExistingTemplate(planHash: planHash, dayIndex: dayIndex, context: context)
+            let template = existing ?? WorkoutTemplate(title: title)
             template.title = title
             template.notes = day.details
             template.sourceAIConversationId = conversation.id
@@ -594,21 +451,21 @@ final class WorkoutTemplateService {
             template.aiDayTitle = day.title
             template.isBuiltIn = false
             template.templateDescription = isRest ? "Rest / Recovery" : "AI plan day"
-            
+
             if existing == nil { context.insert(template) }
             templates.append(template)
             deleteTemplateExercises(template, context: context)
-            
+
             // Parse exercises from markdown details
             let exercises = parseExercisesFromMarkdown(details: day.details, weightUnit: preferredUnit)
-            
+
             for (exerciseIndex, exercise) in exercises.enumerated() {
                 // Choose safe, realistic suggested weight:
                 // - Prefer user's last working set at same reps
                 // - Otherwise derive conservatively from e1RM
                 // - If AI provided a number, clamp it to safe bounds
                 let suggested: Double? = safeSuggestedWeight(
-                    ai: exercise.weight,
+                    ai: exercise.weight.map { UnitConverter.weight($0, from: exercise.weightUnit, to: preferredUnit) },
                     name: exercise.name,
                     reps: exercise.reps,
                     unit: preferredUnit,
@@ -623,17 +480,15 @@ final class WorkoutTemplateService {
                     weightUnit: preferredUnit,
                     notes: exercise.notes
                 )
-                
+
                 templateExercise.template = template
                 context.insert(templateExercise)
             }
 
             template.exerciseCount = exercises.count
-            
-            print("✅ Created template '\(template.title)' from markdown")
+
         }
-        
-        _ = PersistenceSave.commit(context, action: "save changes")
+
         return templates
     }
 
@@ -647,7 +502,6 @@ final class WorkoutTemplateService {
         }
         #endif
         let workoutDays = parseWorkoutDaysFromMarkdown(text: conversation.response)
-        if workoutDays.isEmpty { return [] }
         return workoutDays.enumerated().map { (index: $0.offset, title: $0.element.title, type: $0.element.title.lowercased().contains("rest") ? "rest" : "day") }
     }
 
@@ -668,13 +522,6 @@ final class WorkoutTemplateService {
     }
 
     private func derivePlanTitle(conversation: AIConversation) -> String {
-        #if canImport(FoundationModels)
-        if let jsonString = conversation.structuredPlanJSON,
-           let plan = decodePlan(jsonString: jsonString)
-        {
-            return plan.title
-        }
-        #endif
         let firstLine = conversation.response.split(separator: "\n").first.map(String.init) ?? ""
         let trimmedFirst = firstLine.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
         if trimmedFirst.count >= 6 { return trimmedFirst }
@@ -682,15 +529,18 @@ final class WorkoutTemplateService {
         return prompt.isEmpty ? "AI Plan" : prompt
     }
 
-    private func findExistingTemplate(planHash: String, dayIndex: Int, context: ModelContext) -> WorkoutTemplate? {
+    private func findExistingTemplate(planHash: String, dayIndex: Int, context: ModelContext) throws -> WorkoutTemplate? {
         let hash: String? = planHash
         let idx: Int? = dayIndex
-        let descriptor = FetchDescriptor<WorkoutTemplate>(
+        var descriptor = FetchDescriptor<WorkoutTemplate>(
             predicate: #Predicate { t in
                 t.aiPlanHash == hash && t.aiDayIndex == idx
             }
         )
-        return (try? context.fetch(descriptor))?.first
+        descriptor.fetchLimit = 2
+        let matches = try context.fetch(descriptor)
+        guard matches.count <= 1 else { throw CocoaError(.fileReadCorruptFile) }
+        return matches.first
     }
 
     private func deleteTemplateExercises(_ template: WorkoutTemplate, context: ModelContext) {
@@ -724,78 +574,58 @@ final class WorkoutTemplateService {
         return nil
     }
 
-    private struct MappedItem {
-        let name: String
-        let order: Int
-        let sets: Int
-        let reps: Int
-        let suggestedWeight: Double?
-        let weightUnit: String
-        let notes: String?
-        let countsTowardExerciseCount: Bool
-    }
-
-    private func mapItemToTemplateExercise(_ item: Item, order: Int, defaultWeightUnit: String) -> MappedItem {
+    private func mapItemToTemplateExercise(_ item: Item, order: Int, defaultWeightUnit: String) -> TemplateExercise {
         if let sets = item.sets, let reps = item.reps {
             let (suggestedWeight, weightUnit) = parseSuggestedWeight(item.suggestedWeight, defaultUnit: defaultWeightUnit)
-            return MappedItem(
+            return TemplateExercise(
                 name: item.name,
                 order: order,
                 sets: sets,
                 reps: reps,
                 suggestedWeight: suggestedWeight,
                 weightUnit: weightUnit,
-                notes: item.notes,
-                countsTowardExerciseCount: true
+                notes: item.notes
             )
         }
 
         // Cardio / yoga / recovery activity:
         // - If duration/distance present, encode a "Set 1: mm:ss ..." line so workout creation can generate a cardio log.
         // - Otherwise store a summary and avoid generating logs later by using 0 sets.
-        let summary = activitySummary(item: item)
         if item.durationMinutes != nil || item.distance != nil {
             let firstLine = cardioSetLine(item: item)
             var lines: [String] = [firstLine]
             if let pace = item.pace, !pace.isEmpty { lines.append("Pace: \(pace)") }
             if let effort = item.effort, !effort.isEmpty { lines.append("Effort: \(effort)") }
             if let notes = item.notes, !notes.isEmpty { lines.append(notes) }
-            return MappedItem(
+            return TemplateExercise(
                 name: item.name,
                 order: order,
                 sets: 1,
                 reps: 0,
                 suggestedWeight: nil,
                 weightUnit: defaultWeightUnit.lowercased().contains("kg") ? "kg" : "lbs",
-                notes: lines.joined(separator: "\n"),
-                countsTowardExerciseCount: true
+                notes: lines.joined(separator: "\n")
             )
         }
-        return MappedItem(
+        return TemplateExercise(
             name: item.name,
             order: order,
             sets: 0,
             reps: 0,
             suggestedWeight: nil,
             weightUnit: defaultWeightUnit.lowercased().contains("kg") ? "kg" : "lbs",
-            notes: summary,
-            countsTowardExerciseCount: true
+            notes: activitySummary(item: item)
         )
     }
 
     private func parseSuggestedWeight(_ weightString: String?, defaultUnit: String) -> (Double?, String) {
-        guard let weightString, !weightString.isEmpty else {
-            return (nil, defaultUnit.lowercased().contains("kg") ? "kg" : "lbs")
-        }
-        let components = weightString.components(separatedBy: .whitespaces)
-        let suggestedWeight = Double(components.first ?? "")
-        let unit: String
-        if weightString.lowercased().contains("kg") {
-            unit = "kg"
-        } else {
-            unit = "lbs"
-        }
-        return (suggestedWeight, unit)
+        let fallback = UnitConverter.canonicalWeightUnit(defaultUnit)
+        guard let weightString,
+              let match = weightString.wholeMatch(of: #/\s*([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:\s*([A-Za-z]+)(?:\s+[^\d%]*)?)?\s*/#),
+              let value = Double(match.1), value.isFinite else { return (nil, fallback) }
+        guard let unit = match.2 else { return (value, fallback) }
+        guard let mass = UnitConverter.massUnit(for: String(unit)) else { return (nil, fallback) }
+        return (value, mass == .kilograms ? "kg" : "lbs")
     }
 
     private func activitySummary(item: Item) -> String {
@@ -835,21 +665,21 @@ final class WorkoutTemplateService {
         if title.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix) { return title }
         return "\(dayIndex + 1): \(title)"
     }
-    
+
     // MARK: - Private Markdown Parsing Helpers
-    
+
     private func parseWorkoutDaysFromMarkdown(text: String) -> [(title: String, details: String)] {
         var workoutDays: [(String, String)] = []
         let lines = text.components(separatedBy: .newlines)
         var currentDay: String?
         var currentDetails: [String] = []
-        
+
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
-            
+
             // Check for day headers
-            if let dayTitle = extractDayTitleFromLine(line: trimmed) {
+            if let dayTitle = WorkoutCalendarPlan.dayTitle(from: trimmed, forCalendar: false) {
                 // Save previous day
                 if let day = currentDay, !currentDetails.isEmpty {
                     workoutDays.append((day, currentDetails.joined(separator: "\n")))
@@ -863,54 +693,15 @@ final class WorkoutTemplateService {
                 }
             }
         }
-        
+
         // Save last day
         if let day = currentDay, !currentDetails.isEmpty {
             workoutDays.append((day, currentDetails.joined(separator: "\n")))
         }
-        
+
         return workoutDays
     }
-    
-    private func extractDayTitleFromLine(line: String) -> String? {
-        // More flexible patterns for various AI output formats
-        let patterns = [
-            // "### Day 1: Title" or "## Day 1" (1-6 hash marks)
-            "^#{1,6}\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // "- Day 1: Title" or "• Day 1" (bullet lists)
-            "^[-•*]\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // "1. Day 1: Title" (numbered lists)
-            "^\\d+\\.\\s*\\*{0,2}\\s*Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // "**Day 1: Title**" (bold without prefix)
-            "^\\*{2}\\s*Day\\s+(\\d+)\\s*[:\\-–]?\\s*(.*)\\*{0,2}$",
-            // "Day 1: Title" (no prefix at all)
-            "^Day\\s+(\\d+)\\s*[:\\-–]?\\s*(.*)$",
-            // "### Week 1, Day 1: Title" or "Week 1 - Day 1"
-            "^#{0,6}\\s*\\*{0,2}\\s*Week\\s*\\d+[,:\\-–\\s]+Day\\s+(\\d+)\\s*\\*{0,2}\\s*[:\\-–]?\\s*(.*)$",
-            // Weekday patterns: "### Monday: Title"
-            "^#{1,6}\\s*\\*{0,2}\\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s*\\*{0,2}\\s*[:\\-–](.*)$",
-            // Weekday bullet: "- Monday: Title"
-            "^[-•*]\\s*\\*{0,2}\\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s*\\*{0,2}\\s*[:\\-–](.*)$",
-            // Weekday no prefix: "Monday: Title" or "**Monday: Title**"
-            "^\\*{0,2}\\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s*\\*{0,2}\\s*[:\\-–](.*)$"
-        ]
 
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                let range = NSRange(line.startIndex..., in: line)
-                if let match = regex.firstMatch(in: line, range: range), match.numberOfRanges >= 2 {
-                    if let dayRange = Range(match.range(at: 1), in: line) {
-                        let day = String(line[dayRange]).trimmingCharacters(in: .whitespaces)
-                        let titleRange = match.numberOfRanges >= 3 ? Range(match.range(at: 2), in: line) : nil
-                        let title = titleRange.map { String(line[$0]).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "") } ?? ""
-                        return title.isEmpty ? day : "\(day): \(title)"
-                    }
-                }
-            }
-        }
-        return nil
-    }
-    
     private struct ParsedExercise {
         let name: String
         let sets: Int
@@ -919,52 +710,51 @@ final class WorkoutTemplateService {
         let weightUnit: String
         let notes: String?
     }
-    
+
     private func parseExercisesFromMarkdown(details: String, weightUnit: String) -> [ParsedExercise] {
         var exercises: [ParsedExercise] = []
         let lines = details.components(separatedBy: .newlines)
-        
+
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "- ", with: "")
-                .replacingOccurrences(of: "• ", with: "")
-            
+                .replacingOccurrences(of: #"^[-•*]\s+"#, with: "", options: .regularExpression)
+
             if trimmed.isEmpty { continue }
-            
+
             // Skip summary lines like "Compound Lifts:" or "Accessory Work:"
             if trimmed.hasSuffix(":") && !trimmed.contains("sets") { continue }
-            
+
             // Try to parse exercise with sets/reps
             // Patterns like "Bench Press - 4 sets of 6 reps" or "Squats: 3x8"
             if let exercise = parseExerciseLine(line: trimmed, defaultWeightUnit: weightUnit) {
                 exercises.append(exercise)
             }
         }
-        
+
         return exercises
     }
-    
+
     private func parseExerciseLine(line: String, defaultWeightUnit: String) -> ParsedExercise? {
         // Multiple flexible patterns for various AI output formats
         // All patterns capture: (1) name, (2) sets, (3) reps, (4) weight?, (5) unit?, (6) notes?
         let patterns = [
             // "Exercise Name - 4 sets of 6 reps (185 lbs)"
-            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*sets?\\s*(?:of\\s*)?(\\d+)\\s*reps?(?:\\s*\\(?([0-9.]+)\\s*(lbs|kg)?\\)?)?(.*)$",
+            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*sets?\\s*(?:of\\s*)?(\\d+)\\s*reps?(?:\\s*\\(?([0-9.]+)\\s*(lbs?|kgs?)?\\)?)?(.*)$",
             // "Exercise Name: 4x6 @ 185 lbs"
-            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*[@at]\\s*([0-9.]+)\\s*(lbs|kg)?)?(.*)$",
+            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*(?:@|at)\\s*([0-9.]+)\\s*(lbs?|kgs?)?)?(.*)$",
             // "Exercise Name (3x10)" or "Exercise Name (3 x 10)"
-            "^([^(]+)\\s*\\((\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*[@at]\\s*([0-9.]+)\\s*(lbs|kg)?)?\\)(.*)$",
+            "^([^(]+)\\s*\\((\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*(?:@|at)\\s*([0-9.]+)\\s*(lbs?|kgs?)?)?\\)(.*)$",
             // "Exercise Name: 3 sets, 10 reps" (comma separated)
-            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*sets?,?\\s*(\\d+)\\s*reps?(?:\\s*[@at]\\s*([0-9.]+)\\s*(lbs|kg)?)?(.*)$",
+            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*sets?,?\\s*(\\d+)\\s*reps?(?:\\s*(?:@|at)\\s*([0-9.]+)\\s*(lbs?|kgs?)?)?(.*)$",
             // "Exercise Name - 3 sets x 10 reps"
-            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*sets?\\s*[xX×]\\s*(\\d+)\\s*reps?(?:\\s*\\(?([0-9.]+)\\s*(lbs|kg)?\\)?)?(.*)$",
+            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*sets?\\s*[xX×]\\s*(\\d+)\\s*reps?(?:\\s*\\(?([0-9.]+)\\s*(lbs?|kgs?)?\\)?)?(.*)$",
             // "Exercise Name – 3x10-12" (rep ranges, take first number)
-            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*[-–]\\s*\\d+)?(?:\\s*[@at]\\s*([0-9.]+)\\s*(lbs|kg)?)?(.*)$",
+            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*[-–]\\s*\\d+)?(?:\\s*(?:@|at)\\s*([0-9.]+)\\s*(lbs?|kgs?)?)?(.*)$",
             // "Exercise Name: 3 x 10 reps @ 135 lbs" (spaces around x)
-            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*[xX×]\\s*(\\d+)\\s*(?:reps?)?(?:\\s*[@at]\\s*([0-9.]+)\\s*(lbs|kg)?)?(.*)$",
+            "^([^-–:]+)[-–:]\\s*(\\d+)\\s*[xX×]\\s*(\\d+)\\s*(?:reps?)?(?:\\s*(?:@|at)\\s*([0-9.]+)\\s*(lbs?|kgs?)?)?(.*)$",
             // "Exercise Name 3x10" (no separator, space before sets)
-            "^([A-Za-z][A-Za-z\\s]+?)\\s+(\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*[@at]\\s*([0-9.]+)\\s*(lbs|kg)?)?$"
+            "^([A-Za-z][A-Za-z\\s]+?)\\s+(\\d+)\\s*[xX×]\\s*(\\d+)(?:\\s*(?:@|at)\\s*([0-9.]+)\\s*(lbs?|kgs?)?)?$"
         ]
 
         for pattern in patterns {
@@ -976,22 +766,22 @@ final class WorkoutTemplateService {
                           let repsRange = Range(match.range(at: 3), in: line) else {
                         continue
                     }
-                    
+
                     let name = String(line[nameRange]).trimmingCharacters(in: .whitespaces)
                     let sets = Int(String(line[setsRange])) ?? 3
                     let reps = Int(String(line[repsRange])) ?? 10
-                    
+
                     var weight: Double? = nil
                     var unit = defaultWeightUnit
-                    
+
                     if match.numberOfRanges >= 5, let weightRange = Range(match.range(at: 4), in: line) {
                         weight = Double(String(line[weightRange]))
                     }
-                    
+
                     if match.numberOfRanges >= 6, let unitRange = Range(match.range(at: 5), in: line) {
                         unit = String(line[unitRange])
                     }
-                    
+
                     var notes: String? = nil
                     if match.numberOfRanges >= 7, let notesRange = Range(match.range(at: 6), in: line) {
                         let notesText = String(line[notesRange]).trimmingCharacters(in: .whitespaces)
@@ -999,12 +789,12 @@ final class WorkoutTemplateService {
                             notes = notesText
                         }
                     }
-                    
+
                     return ParsedExercise(name: name, sets: sets, reps: reps, weight: weight, weightUnit: unit, notes: notes)
                 }
             }
         }
-        
+
         return nil
     }
 
@@ -1024,27 +814,6 @@ final class WorkoutTemplateService {
         }
         if let ai, ai > 0 { return roundDownToPlates(ai, unit: unit) }
         return nil
-    }
-
-    private func recommendedWeight(for name: String, reps: Int, unit: String, baselines: [String: ExerciseBaseline]) -> Double? {
-        let key = name.lowercased().trimmingCharacters(in: .whitespaces)
-        if let b = baselines[key] { return computeFromBaseline(b, reps: reps, unit: unit) }
-        if let b = baselines.first(where: { key.contains($0.key) || $0.key.contains(key) })?.value {
-            return computeFromBaseline(b, reps: reps, unit: unit)
-        }
-        return nil
-    }
-
-    private func computeFromBaseline(_ baseline: ExerciseBaseline, reps: Int, unit: String) -> Double {
-        // If we have a recent set at this rep target, use that value (no auto‑increase to avoid overshooting).
-        if let last = baseline.lastByReps[reps] {
-            return roundToPlates(last, unit: unit)
-        }
-        // Otherwise derive a conservative load from e1RM and round down to plates.
-        let loads = ExerciseRecommendationService.suggestedLoads(e1rm: baseline.e1rm, unit: unit, repTargets: [reps])
-        let aggressive = loads[reps] ?? (baseline.e1rm * 0.7)
-        let conservative = aggressive * 0.9 // nudge down to avoid overestimation
-        return roundDownToPlates(conservative, unit: unit)
     }
 
     private func roundToPlates(_ value: Double, unit: String) -> Double {

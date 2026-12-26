@@ -7,7 +7,9 @@ struct CoachHomeView: View {
     var body: some View {
         Group {
             if persistence.isCoachLocal {
-                CoachLocalHomeView()
+                CoachTodayView()
+                    .background(AppTheme.backgroundColor)
+                    .accessibilityIdentifier("coach.dashboard")
             } else {
                 ContentUnavailableView(
                     "Coach storage is unavailable",
@@ -34,14 +36,6 @@ struct CoachHomeView: View {
     }
 }
 
-private struct CoachLocalHomeView: View {
-    var body: some View {
-        CoachTodayView()
-            .background(AppTheme.backgroundColor)
-            .accessibilityIdentifier("coach.dashboard")
-    }
-}
-
 enum CoachDate {
     static func civil(_ date: Date, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
@@ -63,7 +57,7 @@ struct CoachTodayView: View {
     @Query(sort: \TrainingPlan.updatedAt, order: .reverse) private var plans: [TrainingPlan]
     @Query private var occurrences: [PlannedSession]
     @State private var checkIn: CoachCheckInDestination?
-    @State private var backupActivity = CoachBackupStatusSection.Activity()
+    @State private var backupActivity = CoachBackupStatusSection.Activity.empty
     @AppStorage(CoachBackupReminder.lastExportKey) private var lastExportStored: Double = 0
     @State private var planFromAnotherDevice = false
     /// Plain reference box: mutating it never invalidates `body`, so re-appearance and scene
@@ -164,12 +158,12 @@ struct CoachTodayView: View {
     }
 
     @ViewBuilder private var backupReminder: some View {
-        if !compact, CoachBackupReminder.isDue(lastExport: CoachBackupReminder.date(fromStored: lastExportStored),
-                                               hasCoachRecords: backupActivity.hasRecords,
-                                               newRecordsSinceExport: backupActivity.newSinceExport) {
+        if !compact, backupActivity.needsReminder(lastExport: CoachBackupReminder.date(fromStored: lastExportStored)) {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Back up your Coach data", systemImage: "externaldrive.badge.exclamationmark").font(.headline)
-                Text("Your Coach data is on this device only. Export a backup in Settings → Backup & Data to keep it.")
+                Text(backupActivity == .unavailable
+                     ? "Couldn’t check your Coach records. Review Backup & Data in Settings."
+                     : "Your Coach data is on this device only. Export a backup in Settings → Backup & Data to keep it.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

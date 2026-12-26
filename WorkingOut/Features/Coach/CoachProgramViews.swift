@@ -44,7 +44,6 @@ struct CoachProgramDetailView: View {
     @State private var exportDocument: CoachProgramFile?
     @State private var exporting = false
     @State private var reviewExport = false
-    @State private var startDate = Date()
     @State private var confirmingDelete = false
     @State private var deleting = false
     @Query private var calendarMappings: [CoachCalendarMapping]
@@ -176,7 +175,6 @@ struct CoachProgramDetailView: View {
             let repository = CoachRepository(context: context)
             missingLocalRevision = try repository.isFromAnotherDevice(plan)
             document = try repository.document(for: plan)
-            startDate = plan.startDate
             selectedWeek = currentWeek
         } catch { self.error = error.localizedDescription }
     }
@@ -229,7 +227,6 @@ struct CoachScheduleEditorView: View {
     @State private var expectedUpdatedAt: Date?
     @State private var repeatDate = Date()
     @State private var repeatWeekID = ""
-    @State private var confirmingRepeat = false
     @State private var error: String?
     @State private var success: String?
     private var rows: [PlannedSession] { allSessions.filter { $0.plan?.id == plan.id }.sorted { ($0.scheduledDate, $0.intraDayOrder) < ($1.scheduledDate, $1.intraDayOrder) } }

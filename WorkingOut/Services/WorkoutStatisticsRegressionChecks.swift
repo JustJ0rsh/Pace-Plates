@@ -49,13 +49,13 @@ enum WorkoutStatisticsRegressionChecks {
             let press = ExerciseDefinition(name: "QA Press", muscleGroup: "Chest")
             let ride = ExerciseDefinition(id: press.id, name: "QA Ride", muscleGroup: "Cardio")
             catalog.insert(press)
-            let pending = ExerciseCatalogSelection(definition: press, equipment: .barbell, illustration: .pushUp)
+            let pending = ExerciseCatalogSelection(definition: press, equipment: .barbell)
             let unsaved = try catalog.fetch(FetchDescriptor<ExerciseDefinition>())
             try check(pending.resolve(in: unsaved) === press && pending.canLinkToCoach(in: unsaved),
                       "a single pending catalog insert can be selected before saving")
             catalog.insert(ride)
             try catalog.save()
-            let picks = [press, ride].map { ExerciseCatalogSelection(definition: $0, equipment: .other, illustration: .pushUp) }
+            let picks = [press, ride].map { ExerciseCatalogSelection(definition: $0, equipment: .other) }
             let saved = try catalog.fetch(FetchDescriptor<ExerciseDefinition>())
             for rows in [saved, Array(saved.reversed())] {
                 try check(picks.compactMap { $0.resolve(in: rows)?.persistentModelID } == [press.persistentModelID, ride.persistentModelID],
@@ -177,7 +177,7 @@ enum WorkoutStatisticsRegressionChecks {
         let crunch = log(source, reps: 10, weight: 0)
         crunch.exerciseName = "Bicycle Crunches"
         let templates = WorkoutTemplateService.shared
-        let template = templates.createTemplateFromWorkout(session: source, context: context)
+        let template = try templates.createTemplateFromWorkout(session: source, context: context)
         guard let curlExercise = template.exercises?.first(where: { $0.name == curl.exerciseName }),
               let curlNotes = curlExercise.notes else { throw Failure.failed("missing mixed curl sets") }
         // Version 2.5.4 reads only the ordinary strength lines, even in a mixed template.
@@ -187,7 +187,7 @@ enum WorkoutStatisticsRegressionChecks {
         try check(curlExercise.sets == 2 && curlExercise.reps == 16
                   && curlExercise.suggestedWeight == 25.5 && curlExercise.weightUnit == "kg",
                   "template fallback preserves the first set's total reps and load")
-        let replay = templates.createWorkoutFromTemplate(template: template, context: context)
+        let replay = try templates.createWorkoutFromTemplate(template: template, context: context)
         let copies = replay.exerciseLogs ?? []
         let replayedCurls = copies.filter { $0.exerciseName == curl.exerciseName }.sorted { $0.setNumber < $1.setNumber }
         try check(copies.count == 3 && replayedCurls.count == 2
@@ -204,11 +204,11 @@ enum WorkoutStatisticsRegressionChecks {
                   "template reuse preserves the per-limb strength estimate")
 
         curlExercise.notes = curlNotes.replacingOccurrences(of: "16 reps", with: "14 reps")
-        let editedCurls = templates.createWorkoutFromTemplate(template: template, context: context).exerciseLogs ?? []
+        let editedCurls = try templates.createWorkoutFromTemplate(template: template, context: context).exerciseLogs ?? []
         try check(editedCurls.contains { $0.exerciseName == curl.exerciseName && $0.reps == 14 && !$0.isIsolated },
                   "an edited rep count takes precedence over stale per-side metadata")
         curlExercise.notes = "Set 1: 7 x 2 @ 15.5 kg\n  Note: Alternate\nSet 2: 5 reps @ 10 kg"
-        let sharedCurls = templates.createWorkoutFromTemplate(template: template, context: context).exerciseLogs ?? []
+        let sharedCurls = try templates.createWorkoutFromTemplate(template: template, context: context).exerciseLogs ?? []
         try check(sharedCurls.count == 3 && sharedCurls.contains {
             $0.isIsolated && $0.reps == 7 && $0.weight == 15.5 && $0.notes == "Alternate"
         } && sharedCurls.contains { !$0.isIsolated && $0.reps == 5 && $0.weight == 10 },
@@ -317,12 +317,15 @@ enum WorkoutStatisticsRegressionChecks {
             _ = log(older)
             func chart(_ category: String? = nil) -> [Date: Double] {
                 WorkoutStatistics.dailyVolume(newestFirst: [planned, legacy, manual, emptyLegacy, older],
-                    since: previous, unit: "kg", category: category, calendar: calendar)
+                    since: previous, through: next, unit: "kg", category: category, calendar: calendar)
             }
             try check(chart() == [day: 550, previous: 0], "daily volume honors window, zero days and unchecked plans")
             try check(chart("Legs") == [day: 0, previous: 0], "filtered days with activity remain on the chart")
             performed.isCompleted = true
             try check(chart()[next] == 200, "checking a set immediately adds its day")
+            try check(WorkoutStatistics.dailyVolume(newestFirst: [planned, legacy], since: previous,
+                       through: next.addingTimeInterval(-1), unit: "kg", calendar: calendar)[next] == nil,
+                       "future logged activity is excluded from historical volume")
             performed.isCompleted = false
             planned.date = legacy.date
             emptyLegacy.date = legacy.date
@@ -465,13 +468,29 @@ enum WorkoutStatisticsRegressionChecks {
                   "distance alone counts as activity without adding lifting volume")
         try check(WorkoutStatistics.confirmedHistorySets(in: distanceOnly, normalizedExerciseName: "fixture")
             .first?.summaryText == "\(2.5.formatted()) km", "history shows a distance-only cardio entry")
-        let distanceTemplate = templates.createTemplateFromWorkout(session: distanceOnly, context: context)
-        let replayedRun = templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs?.first
+        let distanceTemplate = try templates.createTemplateFromWorkout(session: distanceOnly, context: context)
+        let replayedRun = try templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs?.first
         try check(replayedRun?.isCardio == true && replayedRun?.durationSeconds == nil
                   && replayedRun?.distance == 2.5 && replayedRun?.distanceUnit == "km",
                   "distance-only local templates must not invent a zero duration")
+        // Older backups defaulted a missing exercise type to strength.
+        for type: String? in [nil, "strength", "Cardio"] {
+            let legacyCardio = session("Legacy cardio")
+            let legacyRun = log(legacyCardio, reps: 1, weight: 0, duration: 1500)
+            legacyRun.exerciseType = type
+            legacyRun.distance = 5
+            legacyRun.distanceUnit = "km"
+            legacyRun.caloriesBurned = 260
+            legacyRun.avgHeartRate = 142
+            let legacyTemplate = try templates.createTemplateFromWorkout(session: legacyCardio, context: context)
+            let replayedLegacy = try templates.createWorkoutFromTemplate(template: legacyTemplate, context: context).exerciseLogs?.first
+            try check(replayedLegacy?.isCardio == true && replayedLegacy?.durationSeconds == 1500
+                      && replayedLegacy?.distance == 5 && replayedLegacy?.distanceUnit == "km"
+                      && replayedLegacy?.caloriesBurned == 260 && replayedLegacy?.avgHeartRate == 142,
+                      "legacy cardio with a placeholder rep keeps its measurements on template replay")
+        }
         distanceTemplate.exercises?.first?.notes = "Set 1: 3.10 mi\nSet 2: 12:05 2.0 km ; calories=110 ; avgHR=130"
-        let sharedRuns = (templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? [])
+        let sharedRuns = (try templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? [])
             .sorted { $0.setNumber < $1.setNumber }
         try check(sharedRuns.count == 2 && sharedRuns[0].isCardio && sharedRuns[0].durationSeconds == nil
                   && sharedRuns[0].distance == 3.1 && sharedRuns[0].distanceUnit == "mi"
@@ -485,7 +504,7 @@ enum WorkoutStatisticsRegressionChecks {
         strengthExercise?.suggestedWeight = 70
         for note in ["Set 1: 8 reps", "Set 1: 8"] {
             strengthExercise?.notes = note
-            let logs = templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? []
+            let logs = try templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? []
             try check(logs.count == 2 && logs.allSatisfy {
                 !$0.isCardio && $0.reps == 8 && $0.weight == 70 && $0.distance == nil
             }, "freeform strength notes must not turn into distance-only cardio")
@@ -497,7 +516,7 @@ enum WorkoutStatisticsRegressionChecks {
             strengthExercise?.name = name
             strengthExercise?.reps = reps
             strengthExercise?.suggestedWeight = load
-            let logs = templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? []
+            let logs = try templates.createWorkoutFromTemplate(template: distanceTemplate, context: context).exerciseLogs ?? []
             try check(logs.count == 2 && logs.allSatisfy {
                 $0.exerciseType == type && $0.reps == reps && $0.weight == load
             }, "plain \(name) template with \(reps) reps and \(load) load should replay as \(type)")
@@ -629,7 +648,7 @@ enum WorkoutStatisticsRegressionChecks {
         // Assistance load basis excluded; high reps capped at 12 (100 kg x 30 -> 140 kg, not 200 kg)
         let e1rmEdge = session("Edge 1RM")
         let assisted = log(e1rmEdge, reps: 8, weight: 30, completed: false)
-        assisted.exerciseName = "Assisted Pull-Ups"
+        assisted.exerciseName = "Cable Row"
         assisted.loadBasis = "assistance"
         let highRep = log(e1rmEdge, reps: 30, weight: 100, completed: false)
         highRep.exerciseName = "Leg Press"
@@ -637,7 +656,7 @@ enum WorkoutStatisticsRegressionChecks {
             from: WorkoutStatistics.confirmedStrengthSets(in: e1rmEdge),
             targetUnit: "kg"
         )
-        try check(edge1RM["assisted pull ups"] == nil,
+        try check(edge1RM["cable row"] == nil,
                   "assistance load basis is excluded from Est. 1RM")
         try check(abs((edge1RM["leg press"] ?? 0) - 140.0) < 0.01,
                   "high-rep Epley estimate is capped at 12 reps to avoid inflation")
@@ -713,7 +732,7 @@ enum WorkoutStatisticsRegressionChecks {
             in: e1rmPlanned,
             normalizedExerciseName: "barbell back squat"
         )
-        try check(historyRows.count == 1 && historyRows.first?.summaryText == "5 reps @ 60.0 kg",
+        try check(historyRows.count == 1 && historyRows.first?.summaryText == "5 reps @ \(60.0.formatted(.number.grouping(.never).precision(.fractionLength(1...3)))) kg",
                   "confirmed history sets use explicit planned actuals and omit unchecked or zero-actual targets")
 
         // Strength summary tracks both Est. 1RM and highest actual weight lifted independently
@@ -801,6 +820,14 @@ enum WorkoutStatisticsRegressionChecks {
         addSetBase.durationSeconds = 20
         addSetBase.isIsolated = true
         try context.save()
+        let timedTemplate = try templates.createTemplateFromWorkout(session: addSetSession, context: context)
+        let timedReplay = try templates.createWorkoutFromTemplate(template: timedTemplate, context: context)
+        let replayedSet = timedReplay.exerciseLogs?.first
+        try check(replayedSet?.isCardio == false && replayedSet?.weight == 80 && replayedSet?.reps == 5 &&
+                  replayedSet?.durationSeconds == 20 && replayedSet?.isIsolated == true,
+                  "timed unilateral strength keeps load, per-side reps and time on replay")
+        context.delete(timedReplay)
+        try context.save()
         let addSetRows = { try context.fetch(FetchDescriptor<ExerciseLog>()).filter { $0.exerciseName == "Paused Bench" } }
         let addSetDraft = NewSetDraft(following: [addSetBase], in: addSetSession)
         try check(addSetDraft != nil, "a set can be added after an existing one")
@@ -855,6 +882,8 @@ enum WorkoutStatisticsRegressionChecks {
         let backgroundSnapshot = backgroundBox.value
         try check(backgroundSnapshot != nil && backgroundSnapshot?.fingerprints.count == mainSnapshot.fingerprints.count,
                   "background context reads every fixture session")
+        try check(backgroundSnapshot?.fingerprints[repeated.id] == [],
+                  "a reloaded copy of unchecked targets must have no recorded measurements")
         try check(backgroundSnapshot?.fingerprints == mainSnapshot.fingerprints,
                   "background-context measurements equal MainActor-context measurements")
         try check(backgroundSnapshot?.fingerprints == mainActorFingerprints,
@@ -902,6 +931,138 @@ enum WorkoutStatisticsRegressionChecks {
         try check(removed && !afterRemoval.contains { $0.id == removalTargetID }
                     && afterRemoval.first { $0.id == removalNeighborID }?.notes == "Second pending edit",
                   "a successful removal deletes only the target log")
+
+        do {
+            let duplicate = session("Duplicate IDs in one session")
+            let row = log(duplicate, reps: 5, weight: 20)
+            let press = log(duplicate, reps: 8, weight: 10)
+            row.exerciseName = "Row"
+            press.exerciseName = "Press"
+            press.id = row.id
+            try context.save()
+            let summary = WorkoutStatistics.breakdown(for: duplicate, unit: "kg")
+            try check(summary.totalVolume == 180 && summary.exercises.first { $0.name == "Press" }?.volume == 80 &&
+                      summary.exercises.first { $0.name == "Row" }?.volume == 100, "per-exercise totals use physical sets")
+            let survivorID = press.persistentModelID
+            try check(ExerciseLogRemoval.remove(row, in: context) { (try? $0.save()) != nil }, "duplicate log removal saves")
+            let reread = try ModelContext(container).fetch(FetchDescriptor<ExerciseLog>()).first { $0.persistentModelID == survivorID }
+            try check(reread?.workoutSession?.id == duplicate.id, "a duplicate survives removal of its sibling in the same workout")
+            let extreme = session("Unrepresentable duration")
+            _ = log(extreme, type: "cardio", duration: Int.max)
+            try check(WorkoutStatistics.confirmedHistorySets(in: extreme, normalizedExerciseName: "fixture").isEmpty,
+                      "an unrepresentable duration is skipped safely")
+        }
+
+        do {
+            let conversation = AIConversation(mode: "plan", goal: "strength", prompt: "", response: """
+                ### Day 1: Upper
+                - QA Training Press: 3x8 @ 100 lbs
+                - QA Training Row - 4 sets of 6 reps
+                """, model: "fixture", structuredPlanJSON: "invalid")
+            let plans = try templates.createTemplatesFromPlan(conversation: conversation, context: context, preferredUnit: "kg")
+            let rows = plans.first?.exercises?.sorted { $0.order < $1.order } ?? []
+            try check(rows.count == 2 && rows[0].suggestedWeight == 45 && rows[0].weightUnit == "kg" &&
+                      rows[1].sets == 4 && rows[1].reps == 6, "convert pounds before rounding and preserve markdown separators")
+            guard let original = plans.first else { throw Failure.failed("missing markdown plan") }
+            let duplicate = WorkoutTemplate(title: "Retained copy", aiPlanHash: original.aiPlanHash, aiDayIndex: original.aiDayIndex)
+            context.insert(duplicate)
+            try context.save()
+            do {
+                _ = try templates.createTemplatesFromPlan(conversation: conversation, context: context, preferredUnit: "lbs")
+                throw Failure.failed("ambiguous restored templates must reject replacement")
+            } catch let error as CocoaError where error.code == .fileReadCorruptFile {}
+            try check(duplicate.title == "Retained copy" && original.exercises?.count == 2 && rows[0].weightUnit == "kg",
+                      "ambiguous template lookup preserves both copies")
+            context.delete(duplicate)
+            try context.save()
+            #if canImport(FoundationModels)
+            conversation.structuredPlanJSON = """
+                {"title":"Plan","unit":"kg","guidance":"","overview":"","weeks":[{"title":"W","days":[
+                {"title":"Mon","type":"strengthUpper","items":[
+                {"name":"QA Press","sets":3,"reps":8,"suggestedWeight":"42"},
+                {"name":"QA Row","sets":3,"reps":8,"suggestedWeight":"25lbs"},
+                {"name":"QA Curl","sets":3,"reps":8,"suggestedWeight":"2.5 KG per side"},
+                {"name":"QA Fly","sets":3,"reps":8,"suggestedWeight":".5 kg"},
+                {"name":"QA Dip","sets":3,"reps":8,"suggestedWeight":"20 kg – 25 kg"},
+                {"name":"QA Squat","sets":3,"reps":8,"suggestedWeight":"70% of 1RM"},
+                {"name":"QA Raise","sets":3,"reps":8,"suggestedWeight":"20–25 lbs"},
+                {"name":"QA Pull","sets":3,"reps":8,"suggestedWeight":"2x20 kg"}]}]}]}
+                """
+            let structured = try templates.createTemplatesFromPlan(conversation: conversation, context: context)
+            let loads = structured.first?.exercises?.sorted { $0.order < $1.order } ?? []
+            try check(loads.map(\.suggestedWeight) == [42, 25, 2.5, 0.5, nil, nil, nil, nil],
+                      "percentages, ranges and set prescriptions are not literal weights")
+            try check(loads.prefix(3).map(\.weightUnit) == ["kg", "lbs", "kg"],
+                      "use the plan unit only when a weight omits its unit")
+            #endif
+            let before = try context.fetchCount(FetchDescriptor<WorkoutSession>())
+            let failing = WorkoutTemplateService { _ in throw CocoaError(.fileWriteNoPermission) }
+            do {
+                _ = try failing.createWorkoutFromTemplate(template: template, context: context)
+                throw Failure.failed("template start must propagate a failed save")
+            } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+            try context.save()
+            try check(try ModelContext(container).fetchCount(FetchDescriptor<WorkoutSession>()) == before,
+                      "a failed workout start cannot be committed later")
+        }
+
+        do {
+            let runSession = session("Share Fixture")
+            let set = log(runSession, type: "cardio")
+            set.distance = 300
+            set.distanceUnit = "m"
+            try context.save()
+            let sharing = WorkoutSharingService.shared
+            var payload = sharing.convertToShared(runSession)
+            var earlier = payload.exercises[0]
+            earlier.id = UUID()
+            earlier.order = SharedWorkoutLimits.maxExercises - 1
+            payload.exercises[0].order = 7
+            payload.exercises.append(earlier)
+            let ordinary = try payload.sanitizedForImport()
+            try check(ordinary.exercises.map(\.order) == [7, earlier.order], "preserve valid sparse order values")
+            payload.exercises[0].order = Int.max
+            let sanitized = try payload.sanitizedForImport()
+            try check(sanitized.exercises.first?.sets.first?.distance == 0.3 &&
+                      sanitized.exercises.first?.sets.first?.distanceUnit == "km",
+                      "the import boundary converts meters")
+            try check(sanitized.exercises.map(\.order) == [1, 0],
+                      "same-name blocks retain distinct, bounded positions in their original relative order")
+            let hold = SharedExerciseSet(id: UUID(), setNumber: 1, reps: 3, weight: 20, weightUnit: "kg")
+            var strength = SharedExercise(id: UUID(), name: "Hold", order: 0, type: "strength", sets: [hold])
+            try check(strength.fitsLegacyPrecision, "allow a lossless legacy strength match")
+            strength.sets[0].durationSeconds = 30
+            try check(!strength.fitsLegacyPrecision, "a legacy untimed strength match would discard the timer")
+            guard let firstURL = sharing.exportWorkout(session: runSession) else { throw Failure.failed("first export") }
+            defer { try? FileManager.default.removeItem(at: firstURL) }
+            runSession.notes = "Changed version"
+            guard let secondURL = sharing.exportWorkout(session: runSession) else { throw Failure.failed("second export") }
+            defer { try? FileManager.default.removeItem(at: secondURL) }
+            let original = try sharing.parseWorkoutFile(url: firstURL)
+            try check(firstURL != secondURL && original.notes == "Retain", "same-title exports retain separate payloads")
+            try check(firstURL.pathExtension == "paceandplates", "export a registered workout file")
+            let legacyData = Data("""
+                {"id":"\(UUID())","title":"Press","date":0,"exercises":[
+                  {"id":"\(UUID())","name":"Press","order":0,"type":"strength","sets":[
+                    {"id":"\(UUID())","setNumber":1,"reps":7,"weight":80,"weightUnit":"kg"}]}]}
+                """.utf8)
+            for suffix in ["paceplate", "ppworkout"] {
+                let legacy = directory.appendingPathComponent("legacy.\(suffix)")
+                try legacyData.write(to: legacy)
+                let reopened = try sharing.parseWorkoutFile(url: legacy)
+                try check(reopened.exercises.first?.sets.first?.displayRepsText == "7 reps",
+                          "read a .\(suffix) workout from before per-side reps")
+            }
+            strength.sets[0].isIsolated = true
+            let isolated = try JSONDecoder().decode(SharedExercise.self, from: JSONEncoder().encode(strength))
+            try check(isolated.sets.first?.displayRepsText == "3 x 2", "preserve per-side reps on new exports")
+            let oversized = directory.appendingPathComponent("large.paceplate")
+            try Data(count: SharedWorkoutLimits.maxPayloadBytes + 1).write(to: oversized)
+            do {
+                _ = try sharing.parseWorkoutFile(url: oversized)
+                throw Failure.failed("oversized input reached the decoder")
+            } catch SharedWorkoutImportError.payloadTooLarge { count += 1 }
+        }
 
         // Recognized external load bases (picker Est. 1RM gate for bodyweight movements).
         for basis in ["totalExternal", "perImplement", "addedToBodyweight", " TotalExternal "] {

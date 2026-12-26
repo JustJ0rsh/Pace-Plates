@@ -15,30 +15,13 @@ struct WorkoutLogView: View {
     @Query private var trainingPlans: [TrainingPlan]
     @State private var newSessionToOpen: WorkoutSession? = nil
     @State private var pastSessionID: UUID? = nil
-    @State private var newlyCreatedSessionID: UUID? = nil
     @State private var isEditing: Bool = false
     @State private var showTemplates: Bool = false
     @State private var showWorkoutActions: Bool = false
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
     
-    // Filters
-    private enum TimeRange: String, CaseIterable, Identifiable {
-        case days7 = "7 Days"
-        case month1 = "1 Month"
-        case months6 = "6 Months"
-        case year1 = "1 Year"
-        var id: String { rawValue }
-        var days: Int {
-            switch self {
-            case .days7: return 7
-            case .month1: return 30
-            case .months6: return 180
-            case .year1: return 365
-            }
-        }
-    }
     @State private var selectedCategory: String = "All"
-    @State private var selectedRange: TimeRange = .days7
+    @State private var selectedRange: HistoryChartRange = .days7
     @State private var selectedChartDate: Date? = nil
     @State private var lockedChartDate: Date? = nil // Keeps summary open until X is clicked
     @State private var pendingDeleteSession: WorkoutSession? = nil
@@ -47,19 +30,8 @@ struct WorkoutLogView: View {
     @State private var quickViewSession: WorkoutSession? = nil
     @State private var historySearchText: String = ""
     @State private var historyRange: HistoryRange = .all
-    @State private var historyCategory: String? = nil
     @State private var lastWearableSyncAt: Date? = nil
     
-    // Dynamic chart domain
-    private var last7DaysDomain: ClosedRange<Date> {
-        let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
-        let days = max(1, selectedRange.days - 1)
-        let start = cal.date(byAdding: .day, value: -days, to: todayStart) ?? todayStart
-        let end = cal.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
-        return start...end
-    }
-
     // MARK: Body
 
     var body: some View {
@@ -115,26 +87,14 @@ struct WorkoutLogView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
 
-                                Menu {
-                                    ForEach(TimeRange.allCases) { r in
-                                        Button(r.rawValue) { selectedRange = r }
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "calendar")
-                                        Text(selectedRange.rawValue)
-                                    }
-                                    .padding(8)
-                                    .background(AppTheme.secondaryBackgroundColor)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
+                                HistoryChartMenu(selectedRange: $selectedRange)
                             }
                             Text("Total Weight Lifted per Day")
                                 .font(.headline)
                                 .foregroundStyle(AppTheme.textColor)
                             WorkoutVolumeChartSection(
                                 preferredWeightUnit: preferredWeightUnit,
-                                xDomain: last7DaysDomain,
+                                xDomain: selectedRange.domain(),
                                 selectedCategory: selectedCategory,
                                 rangeDescription: rangeDescription,
                                 selectedChartDate: $selectedChartDate,
@@ -157,7 +117,7 @@ struct WorkoutLogView: View {
                             HistoryFilterBar(
                                 searchText: $historySearchText,
                                 selectedRange: $historyRange,
-                                selectedCategory: $historyCategory,
+                                selectedCategory: .constant(nil),
                                 resultCount: historySessions.count,
                                 searchPrompt: "Search workouts or exercises",
                                 accessibilityIdentifier: "workouts.history.filters"
@@ -204,7 +164,7 @@ struct WorkoutLogView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+            .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     HStack(spacing: 12) {
@@ -241,7 +201,6 @@ struct WorkoutLogView: View {
             .sheet(isPresented: $showTemplates) {
                 NavigationStack {
                     WorkoutTemplateListView { session in
-                        newlyCreatedSessionID = session.id
                         pastSessionID = nil
                         newSessionToOpen = session
                     }
@@ -257,7 +216,7 @@ struct WorkoutLogView: View {
                             subtitle: "Create a new workout session.",
                             systemImage: "play.fill",
                             accessibilityIdentifier: "workouts.action.start_now",
-                            handler: addWorkoutSession
+                            handler: { addWorkoutSession() }
                         ),
                         QuickActionSheetAction(
                             id: "workout.log-past",
@@ -265,7 +224,7 @@ struct WorkoutLogView: View {
                             subtitle: "Create a workout with an editable date.",
                             systemImage: "calendar",
                             accessibilityIdentifier: "workouts.action.log_past",
-                            handler: addPastWorkoutSession
+                            handler: { addWorkoutSession(past: true) }
                         ),
                         QuickActionSheetAction(
                             id: "workout.use-template",
@@ -293,7 +252,7 @@ struct WorkoutLogView: View {
                 WorkoutSessionDetailView(
                     session: session,
                     allowDateEdit: session.id == pastSessionID,
-                    isNewSession: session.id == newlyCreatedSessionID
+                    isNewSession: true
                 )
             }
             .alert("Delete Workout?", isPresented: $showDeleteConfirm) {
@@ -301,14 +260,8 @@ struct WorkoutLogView: View {
                 Button("Delete", role: .destructive) {
                     if let session = pendingDeleteSession {
                         withAnimation {
-                            do { try CoachDeletionService.detachActual(workoutID: session.id, context: modelContext) }
-                            catch { saveErrorMessage = error.localizedDescription; return }
-                            modelContext.delete(session)
-                            _ = PersistenceSave.commit(
-                                modelContext,
-                                action: "delete workout session",
-                                onFailure: { message in saveErrorMessage = message }
-                            )
+                            do { try CoachDeletionService.deleteWorkout(session, context: modelContext) }
+                            catch { saveErrorMessage = error.localizedDescription }
                         }
                     }
                     pendingDeleteSession = nil
@@ -334,59 +287,25 @@ struct WorkoutLogView: View {
 
     // MARK: Actions
 
-    private func addWorkoutSession() {
+    private func addWorkoutSession(past: Bool = false) {
         let newSession = WorkoutSession()
         modelContext.insert(newSession)
         guard PersistenceSave.commit(
             modelContext,
-            action: "create workout session",
+            action: past ? "create past workout session" : "create workout session",
             onFailure: { message in saveErrorMessage = message }
         ) else {
             modelContext.delete(newSession)
             return
         }
-        // Trigger navigation to the new session's detail view
-        newlyCreatedSessionID = newSession.id
-        pastSessionID = nil
+        pastSessionID = past ? newSession.id : nil
         newSessionToOpen = newSession
-    }
-
-    private func addPastWorkoutSession() {
-        let newSession = WorkoutSession()
-        modelContext.insert(newSession)
-        guard PersistenceSave.commit(
-            modelContext,
-            action: "create past workout session",
-            onFailure: { message in saveErrorMessage = message }
-        ) else {
-            modelContext.delete(newSession)
-            return
-        }
-        newlyCreatedSessionID = newSession.id
-        pastSessionID = newSession.id
-        newSessionToOpen = newSession
-    }
-
-    private func deleteWorkoutSessions(offsets: IndexSet) {
-        withAnimation {
-            do {
-                for session in offsets.map({ workoutSessions[$0] }) {
-                    try CoachDeletionService.detachActual(workoutID: session.id, context: modelContext)
-                    modelContext.delete(session)
-                }
-            } catch { saveErrorMessage = error.localizedDescription; return }
-            _ = PersistenceSave.commit(
-                modelContext,
-                action: "delete workout sessions",
-                onFailure: { message in saveErrorMessage = message }
-            )
-        }
     }
 
     // MARK: Helpers
 
     private func historyRows(_ sessions: ArraySlice<WorkoutSession>) -> some View {
-        ForEach(sessions) { session in
+        ForEach(sessions, id: \.persistentModelID) { session in
             let row = WorkoutSessionRowContent(session: session, isEditing: isEditing) {
                 pendingDeleteSession = session
                 showDeleteConfirm = true
@@ -451,7 +370,6 @@ struct WorkoutLogView: View {
     private func clearWorkoutHistoryFilters() {
         historySearchText = ""
         historyRange = .all
-        historyCategory = nil
     }
 
     private var rangeDescription: String {
@@ -499,6 +417,7 @@ private struct WearableInboxLabel: View {
                         .background(Color.red)
                         .clipShape(Capsule())
                         .offset(x: 8, y: -8)
+                        .accessibilityHidden(true)
                 }
             }
             .accessibilityLabel(pendingCount == 0
@@ -563,11 +482,11 @@ private struct WorkoutQuickViewSheet: View {
                 }
 
                 HStack(spacing: 12) {
-                    quickMetric(title: "Sets", value: "\(breakdown.setCount)")
-                    quickMetric(title: "Exercises", value: "\(breakdown.exercises.count)")
+                    QuickMetric(title: "Sets", value: "\(breakdown.setCount)")
+                    QuickMetric(title: "Exercises", value: "\(breakdown.exercises.count)")
                 }
 
-                quickMetric(
+                QuickMetric(
                     title: "Total Volume",
                     value: String(format: "%.0f %@", breakdown.totalVolume, preferredWeightUnit)
                 )
@@ -614,22 +533,6 @@ private struct WorkoutQuickViewSheet: View {
         .appBackground(AppTheme.gradientWorkouts)
         .foregroundStyle(AppTheme.textColor)
     }
-
-    @ViewBuilder
-    private func quickMetric(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryTextColor)
-            Text(value)
-                .font(.headline)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(AppTheme.secondaryBackgroundColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
 }
 
 // MARK: - Extracted subview to lower type-checking complexity
@@ -642,9 +545,9 @@ private struct WorkoutVolumeChartSection: View {
     @Binding var lockedChartDate: Date?
     let workoutSessions: [WorkoutSession]
 
-    private var chartData: (dailyVolume: [(date: Date, value: Double)], groupedVolume: [Date: Double]) {
+    private func chartData(through now: Date) -> (dailyVolume: [(date: Date, value: Double)], groupedVolume: [Date: Double]) {
         let groupedVolume = WorkoutStatistics.dailyVolume(
-            newestFirst: workoutSessions, since: xDomain.lowerBound,
+            newestFirst: workoutSessions, since: xDomain.lowerBound, through: now,
             unit: preferredWeightUnit, category: selectedCategory == "All" ? nil : selectedCategory
         )
         let dailyVolume = groupedVolume.map { (date: $0.key, value: $0.value) }.sorted { $0.date < $1.date }
@@ -659,7 +562,8 @@ private struct WorkoutVolumeChartSection: View {
     }
 
     var body: some View {
-        let data = chartData
+        let now = Date()
+        let data = chartData(through: now)
         let dailyVolume = data.dailyVolume
         let groupedVolume = data.groupedVolume
         let minV = dailyVolume.lazy.map { $0.value }.min() ?? 0
@@ -684,7 +588,9 @@ private struct WorkoutVolumeChartSection: View {
             // Use locked date to keep summary open until X is clicked
             if let lockedDate = lockedChartDate,
                let selectedPoint = points.first(where: { calendar.isDate($0.date, inSameDayAs: lockedDate) }) {
-                let sessionsOnDay = workoutSessions.filter { calendar.isDate($0.date, inSameDayAs: lockedDate) }
+                let sessionsOnDay = workoutSessions.filter {
+                    $0.date <= now && calendar.isDate($0.date, inSameDayAs: lockedDate) && WorkoutStatistics.hasActivity($0)
+                }
                 let counts = countsForSessions(sessionsOnDay)
 
                 SelectionSummary(

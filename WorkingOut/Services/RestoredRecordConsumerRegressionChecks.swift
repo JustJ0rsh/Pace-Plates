@@ -4,7 +4,7 @@ import SwiftData
 
 @MainActor
 enum RestoredRecordConsumerRegressionChecks {
-    static func run() async throws -> Int {
+    static func run() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("RestoredRecordConsumers-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -14,14 +14,12 @@ enum RestoredRecordConsumerRegressionChecks {
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = container.mainContext
         context.autosaveEnabled = false
-        var checks = 0
         func require(_ value: Bool, _ message: String) throws {
-            checks += 1
             if !value { throw CoachRepositoryError.invalidValue("restored-record regression: " + message) }
         }
         func rejectsAmbiguity(_ operation: () throws -> Void) throws {
             do { try operation() }
-            catch CoachRepositoryError.ambiguousRecord { checks += 1; return }
+            catch CoachRepositoryError.ambiguousRecord { return }
             throw CoachRepositoryError.invalidValue("duplicate identifier rejection")
         }
         let plan = TrainingPlan(title: "Synthetic preserved rows", goal: "Review", source: "manual", startDate: Date())
@@ -147,7 +145,7 @@ enum RestoredRecordConsumerRegressionChecks {
                     selected: restore ? [] : [original.id], addSourceKeys: [], expectedRevisionID: reviewed.currentRevisionID,
                     expectedUpdatedAt: reviewed.updatedAt, restoreRemovedIDs: restore ? [original.id] : [])
                 throw CoachRepositoryError.invalidValue("ambiguous reviewed revision should fail")
-            } catch CoachRepositoryError.ambiguousRecord { checks += 1 }
+            } catch CoachRepositoryError.ambiguousRecord { continue }
         }
         try require(try fresh.fetchCount(FetchDescriptor<CoachPlanRevision>()) == revisionCount
             && CoachRepository(context: fresh).occurrences(planID: reviewedPlanID).count == 2, "rejected revision and restore retain both records and create no revision")
@@ -190,7 +188,6 @@ enum RestoredRecordConsumerRegressionChecks {
         let savedWorkout = try reopenedContext.fetch(FetchDescriptor<WorkoutSession>()).first { $0.id == workout.id }!
         try require(abs(WorkoutStatistics.volume(for: savedWorkout, unit: "kg") - 300) < 0.000001, "converted actual statistics remain correct after reopening")
         _ = duplicateOccurrences // Retain both model identities throughout the check.
-        return checks
     }
 }
 #endif

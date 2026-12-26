@@ -95,10 +95,3 @@ enum CoachWeightRepository {
         if FileManager.default.fileExists(atPath: anchorURL.path) { try FileManager.default.removeItem(at: anchorURL) }
     }
 }
-
-extension CoachRepository {
-    @discardableResult
-    func importHealthWeights(preferredUnit: String = "kg") async throws -> Int {
-        try await CoachWeightRepository.importHealth(context: context, preferredUnit: preferredUnit)
-    }
-}

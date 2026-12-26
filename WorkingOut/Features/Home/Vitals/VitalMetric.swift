@@ -30,6 +30,12 @@ struct VitalMetric: Identifiable, Equatable {
     let source: String
 
     static func metrics(for preference: WearableDevicePreference, values: VitalMetricValues) -> [VitalMetric] {
+        let latestOnly = values.restingHeartRate == "—" && values.heartRate != "—"
+        func pulse(_ source: String) -> VitalMetric {
+            latestOnly
+                ? metric("heartRate", "Heart Rate", "heart.fill", values.heartRate, source)
+                : metric("restingHeartRate", "Resting HR", "heart.fill", values.restingHeartRate, source)
+        }
         switch preference {
         case .none:
             return [
@@ -40,7 +46,7 @@ struct VitalMetric: Identifiable, Equatable {
             ]
         case .appleWatch:
             return [
-                metric("restingHeartRate", "Resting HR", "heart.fill", values.restingHeartRateOrHeartRate, "Apple Watch"),
+                pulse("Apple Watch"),
                 metric("hrv", "HRV", "waveform.path.ecg", values.hrv, "Apple Watch"),
                 metric("respiratoryRate", "Resp. Rate", "lungs.fill", values.respiratoryRate, "Apple Watch"),
                 metric("spo2", "SpO2", "drop.fill", values.spo2, "Apple Watch"),
@@ -62,7 +68,7 @@ struct VitalMetric: Identifiable, Equatable {
             return [
                 metric("steps", "Steps", "figure.walk", values.stepsToday, "Apple Health"),
                 metric("activeEnergy", "Active Energy", "flame.fill", values.activeEnergy, "Apple Health"),
-                metric("restingHeartRate", "Resting HR", "heart.fill", values.restingHeartRateOrHeartRate, "Fitbit"),
+                pulse("Fitbit"),
                 metric("sleep", "Sleep", "bed.double.fill", values.sleepDuration, "Fitbit"),
                 metric("spo2", "SpO2", "drop.fill", values.spo2, "Fitbit"),
                 metric("respiratoryRate", "Resp. Rate", "lungs.fill", values.respiratoryRate, "Fitbit")

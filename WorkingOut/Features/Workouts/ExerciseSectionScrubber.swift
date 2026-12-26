@@ -101,7 +101,6 @@ struct ExerciseSectionScrubber: View {
     }
 
     private func nearestSection(forY y: CGFloat) -> String? {
-        guard !sections.isEmpty else { return nil }
         var bestSection: String?
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for section in sections {

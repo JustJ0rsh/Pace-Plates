@@ -140,7 +140,7 @@ struct RunAssistantOnboardingView: View {
                 HStack {
                     Text("Current Baseline")
                     Spacer()
-                    Text(formatPace(profile.currentAveragePaceMinPerMile))
+                    Text(RunAssistantProfile.formatPace(profile.currentAveragePaceMinPerMile))
                         .foregroundStyle(AppTheme.secondaryTextColor)
                         .monospacedDigit()
                 }
@@ -159,7 +159,7 @@ struct RunAssistantOnboardingView: View {
                 HStack {
                     Text("Target Pace")
                     Spacer()
-                    Text(formatPace(profile.paceGoalMinPerMile))
+                    Text(RunAssistantProfile.formatPace(profile.paceGoalMinPerMile))
                         .foregroundStyle(AppTheme.secondaryTextColor)
                         .monospacedDigit()
                 }
@@ -191,16 +191,7 @@ struct RunAssistantOnboardingView: View {
                     Spacer()
                     DatePicker(
                         "",
-                        selection: Binding(
-                            get: {
-                                Calendar.current.date(bySettingHour: profile.reminderHour, minute: profile.reminderMinute, second: 0, of: Date()) ?? Date()
-                            },
-                            set: { newValue in
-                                let comps = Calendar.current.dateComponents([.hour, .minute], from: newValue)
-                                profile.reminderHour = comps.hour ?? 7
-                                profile.reminderMinute = comps.minute ?? 0
-                            }
-                        ),
+                        selection: $profile.reminderTime,
                         displayedComponents: .hourAndMinute
                     )
                     .labelsHidden()
@@ -267,11 +258,5 @@ struct RunAssistantOnboardingView: View {
                 .buttonStyle(.plain)
             }
         }
-    }
-
-    private func formatPace(_ minPerMile: Double) -> String {
-        let mins = Int(minPerMile)
-        let secs = Int((minPerMile - Double(mins)) * 60)
-        return String(format: "%d:%02d /mi", mins, secs)
     }
 }

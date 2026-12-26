@@ -9,7 +9,11 @@ final class UserDefaults {
 }
 class UIViewController: NSObject {
     var presentedViewController: UIViewController?
-    func present(_ controller: UIViewController, animated: Bool) {}
+    weak var presentingViewController: UIViewController?
+    func present(_ controller: UIViewController, animated: Bool) {
+        presentedViewController = controller
+        controller.presentingViewController = self
+    }
 }
 final class UINavigationController: UIViewController { var visibleViewController: UIViewController? }
 final class UITabBarController: UIViewController { var selectedViewController: UIViewController? }
@@ -29,7 +33,11 @@ final class GKAccessPoint: NSObject {
     var isActive = false
     var location = Location.topTrailing
     @objc dynamic var isPresentingGameCenter = false
-    func trigger(state: GKGameCenterViewControllerState, handler: () -> Void) { handler() }
+    var presentations: [GKGameCenterViewControllerState] = []
+    func trigger(state: GKGameCenterViewControllerState, handler: () -> Void) {
+        presentations.append(state)
+        handler()
+    }
 }
 enum GKLeaderboard {
     static var sent: [Int] = []
