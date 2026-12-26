@@ -91,7 +91,9 @@ enum WorkoutStatistics {
         guard let rules = SessionRules(session) else { return [] }
         var result: [ConfirmedStrengthSet] = []
         for log in session.exerciseLogs ?? [] {
-            guard case let .strength(reps, weight) = rules.measurement(log),
+            // These sets came from their own workout. Reading the parent back makes each hold the
+            // other, so a background scan would never be freed.
+            guard case let .strength(reps, weight) = rules.memberMeasurement(log),
                   reps > 0, weight.isFinite, weight > 0 else { continue }
             guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
             let normalized = normalizeExerciseName(rawName)
@@ -273,6 +275,10 @@ enum WorkoutStatistics {
 
         nonisolated func measurement(_ log: ExerciseLog) -> Measurement? {
             guard acceptsParentMembership(ownerID: log.workoutSession?.id, sessionID: id) else { return nil }
+            return memberMeasurement(log)
+        }
+
+        nonisolated func memberMeasurement(_ log: ExerciseLog) -> Measurement? {
             if planned {
                 guard log.isCompleted else { return nil }
                 // A zero or invalid actual must never fall back to a planned target.

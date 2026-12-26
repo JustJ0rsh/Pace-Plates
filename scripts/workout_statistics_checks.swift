@@ -66,6 +66,22 @@ struct WorkoutStatisticsChecks {
         guard session.exerciseLogs?.count == 1, edited.summaries["bench press"]?.estimatedOneRepMax.rounded() == 196 else {
             throw WorkoutStatisticsRegressionChecks.Failure.failed("fresh picker scan missed an in-place edit")
         }
-        return 6
+        // Reading a set's parent back during the scan would keep the whole history alive after it.
+        weak var scanned: ExerciseLog?
+        try autoreleasepool {
+            let scan = ModelContext(container)
+            let sessions = try scan.fetch(FetchDescriptor<WorkoutSession>())
+            guard sessions.flatMap({ WorkoutStatistics.confirmedStrengthSets(in: $0) }).count == 1 else {
+                throw WorkoutStatisticsRegressionChecks.Failure.failed("scan fixture lost its set")
+            }
+            scanned = sessions.first?.exerciseLogs?.first
+            guard scanned != nil else {
+                throw WorkoutStatisticsRegressionChecks.Failure.failed("scan fixture has no live set")
+            }
+        }
+        guard scanned == nil else {
+            throw WorkoutStatisticsRegressionChecks.Failure.failed("strength scan kept its sets in memory")
+        }
+        return 7
     }
 }
