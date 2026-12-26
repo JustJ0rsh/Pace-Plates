@@ -1013,6 +1013,16 @@ enum WorkoutStatisticsRegressionChecks {
         let reader = ModelContext(long.container)
         try check(try home(reader) == 91, "live streaks extend beyond the first window")
         try check(try home(reader, weekly: true) == 43, "a weekly streak continues from runs into older workouts")
+        // Home recounts after every save, so a recount must not keep its workouts in memory.
+        weak var counted: ExerciseLog?
+        try autoreleasepool {
+            let recount = ModelContext(live.container)
+            let sets = try recount.fetch(FetchDescriptor<WorkoutSession>()).flatMap { $0.exerciseLogs ?? [] }
+            _ = try home(recount) // Today has only a workout, so its sets are read.
+            counted = sets.first
+            try check(counted != nil, "the recount fixture has a live set")
+        }
+        try check(counted == nil, "a streak recount frees its workouts and sets")
         var loaded = 0
         _ = try StreakService.homeStreak(using: reader, weekly: false, now: now, calendar: calendar) { loaded += $0 }
         try check(loaded < 20, "a streak must stop loading workouts at its first gap, but loaded \(loaded) of 200")
