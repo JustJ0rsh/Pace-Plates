@@ -30,7 +30,11 @@ score = score.replace("import GameKit\n", "").replace("import UIKit\n", "")
 start = streak.index("private extension StreakService {")
 thresholds = re.findall(r"^    (?:nonisolated )?static let (?:daily|weekly)Thresholds:.*$", streak, re.MULTILINE)
 assert len(thresholds) == 2
-report = "import Foundation\nenum StreakService {\n" + "\n".join(thresholds) + "\n}\n"
+refresh = re.search(r"^    static func refreshAndReport\(.*?^    }$", streak, re.MULTILINE | re.DOTALL)
+assert refresh
+reads = """    nonisolated(unsafe) static var streakReads = 0
+    static func streaks(using context: ModelContext) -> (daily: Int, weekly: Int) { streakReads += 1; return (7, 4) }"""
+report = "import Foundation\nenum StreakService {\n" + "\n".join(thresholds + [reads, refresh.group(0)]) + "\n}\n"
 report += streak[start:].replace("private extension StreakService {", "extension StreakService {", 1)
 assert "import GameKit" not in score + report
 assert "import UIKit" not in score + report and "import SwiftData" not in score + report
@@ -45,7 +49,7 @@ manifest = {
     "source_root": str(args.source_root),
     "source_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [source / "GameCenterService.swift", source / "StreakService.swift"] + ([consent] if consent.exists() else [])},
     "no_live_framework_imports": True,
-    "transforms": ["remove GameKit/UIKit imports to bind inert doubles", "extract exact StreakService reporting extension and actual threshold constants; widen private visibility only"],
+    "transforms": ["remove GameKit/UIKit imports to bind inert doubles", "extract exact StreakService refresh, reporting extension and actual threshold constants; count streak reads in place of SwiftData; widen private visibility only"],
 }
 (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
