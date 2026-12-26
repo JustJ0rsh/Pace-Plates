@@ -6,6 +6,90 @@ import SwiftData
 enum WorkoutStatisticsRegressionChecks {
     enum Failure: Error { case failed(String) }
 
+    /// The set editor's hint and history sheets read the store directly. They must agree with a walk
+    /// over every workout and load only a few of its sets.
+    @MainActor private static func storedLookupChecks(schema: Schema, directory: URL) throws -> Int {
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration("StoredLookup", schema: schema,
+            url: directory.appendingPathComponent("lookup.store"), cloudKitDatabase: .none)])
+        func reader() -> ModelContext { let context = ModelContext(container); context.autosaveEnabled = false; return context }
+        let context = reader()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let press = ExerciseDefinition(name: "Développé Couché", muscleGroup: "Chest")
+        let twin = ExerciseDefinition(name: "  DE\u{301}VELOPPE\u{301}—couche\u{301} ", muscleGroup: "Chest")
+        let filler = ExerciseDefinition(name: "Filler", muscleGroup: "Back")
+        let never = ExerciseDefinition(name: "Never", muscleGroup: "Back")
+        [press, twin, filler, never].forEach(context.insert)
+        func add(_ session: WorkoutSession, _ name: String?, _ definition: ExerciseDefinition?, reps: Int, set: Int = 1) -> ExerciseLog {
+            let log = ExerciseLog(reps: reps, weight: 40, setNumber: set, exerciseName: name)
+            context.insert(log)
+            log.exerciseDefinition = definition
+            log.workoutSession = session
+            return log
+        }
+        // Workouts 60...62 share one date. Later workouts hold only fillers and an unchecked plan.
+        var sessions: [WorkoutSession] = []
+        for index in 0..<120 {
+            let day = (60...62).contains(index) ? 60 : index
+            let session = WorkoutSession(date: start.addingTimeInterval(Double(day) * 86_400), title: "W\(index)")
+            context.insert(session)
+            sessions.append(session)
+            for set in 1...6 { _ = add(session, "Filler", set == 1 ? nil : filler, reps: 5, set: set) }
+        }
+        _ = add(sessions[10], "Old", press, reps: 10)
+        _ = add(sessions[60], nil, twin, reps: 11)
+        let tied = add(sessions[61], "développé  couché", nil, reps: 12)
+        _ = add(sessions[62], "Développé Couché", press, reps: 0)
+        sessions[90].completionProvenance = "planned_workout"
+        _ = add(sessions[90], "Développé Couché", press, reps: 13)
+        // More empty sets than one page holds sit between today and the only real one.
+        for session in sessions[20..<110] { for set in 1...2 { _ = add(session, "Paged", nil, reps: 0, set: set) } }
+        _ = add(sessions[5], "Paged", nil, reps: 9)
+        let draft = add(sessions[119], "Never", never, reps: 0)
+        try context.save()
+
+        var count = 0
+        func check(_ value: Bool, _ message: String) throws {
+            guard value else { throw Failure.failed(message) }
+            count += 1
+        }
+        let newestFirst = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        func compare(_ context: ModelContext, _ state: String) throws {
+            for name in ["Développé Couché", "DÉVELOPPÉ-COUCHÉ", "Developpe Couche", "Old", "Filler", "Paged", "Never", "Unknown", " - "] {
+                for excluded in [nil, tied.id, draft.id] {
+                    let walked = WorkoutStatistics.latestStrengthSet(forExerciseName: name, excludingLogID: excluded,
+                                                                     in: try context.fetch(newestFirst))
+                    try check(WorkoutStatistics.latestStrengthSet(forExerciseName: name, excludingLogID: excluded, in: context) == walked,
+                              "stored hint matches the full walk for \(name), \(state)")
+                }
+                let target = WorkoutStatistics.normalizeExerciseName(name)
+                let walked = try context.fetch(newestFirst).lazy.map {
+                    WorkoutStatistics.confirmedHistorySets(in: $0, normalizedExerciseName: target).map(\.id)
+                }.filter { !$0.isEmpty }.prefix(3)
+                try check(WorkoutStatistics.recentHistory(forExerciseName: name, in: context).map { $0.sets.map(\.id) } == Array(walked),
+                          "stored history matches the full walk for \(name), \(state)")
+            }
+        }
+        try compare(reader(), "saved")
+        let edited = reader()
+        let recent = try edited.fetch(newestFirst)
+        recent[0].exerciseLogs?.first?.exerciseName = "Unknown"
+        recent[0].exerciseLogs?.first?.exerciseDefinition = nil
+        recent.first { $0.title == "W10" }?.date = start.addingTimeInterval(200 * 86_400)
+        try check(edited.hasChanges, "the lookup fixture has unsaved edits")
+        try compare(edited, "unsaved edits")
+
+        let logIDs = try context.fetch(FetchDescriptor<ExerciseLog>()).map(\.persistentModelID)
+        for name in ["Never", "Unknown", "Développé Couché"] {
+            let lookup = reader()
+            _ = WorkoutStatistics.latestStrengthSet(forExerciseName: name, excludingLogID: draft.id, in: lookup)
+            let hint = logIDs.filter { (lookup.registeredModel(for: $0) as ExerciseLog?) != nil }.count
+            _ = WorkoutStatistics.recentHistory(forExerciseName: name, in: lookup)
+            let sheet = logIDs.filter { (lookup.registeredModel(for: $0) as ExerciseLog?) != nil }.count
+            try check(hint < 250 && sheet < 250, "\(name) lookup loaded \(hint) then \(sheet) of \(logIDs.count) sets")
+        }
+        return count
+    }
+
     @MainActor static func run() throws -> Int {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WorkoutStatistics-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -65,6 +149,7 @@ enum WorkoutStatisticsRegressionChecks {
             }
             try check(picks[0].resolve(in: [ride]) == nil, "a missing exercise cannot silently link to another row")
         }
+        count += try storedLookupChecks(schema: schema, directory: directory)
         func session(_ title: String, status: CoachExecutionStatus = .inProgress) -> WorkoutSession {
             let value = WorkoutSession(date: Date(timeIntervalSince1970: 1_800_000_000), notes: "Retain", title: title,
                                        executionStatus: status)

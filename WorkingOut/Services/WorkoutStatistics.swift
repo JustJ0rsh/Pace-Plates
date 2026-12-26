@@ -175,6 +175,146 @@ enum WorkoutStatistics {
         return nil
     }
 
+    /// The answer `latestStrengthSet(forExerciseName:excludingLogID:in:)` gives for every saved
+    /// workout, without loading the sets of workouts that never held the exercise.
+    static func latestStrengthSet(
+        forExerciseName rawName: String,
+        excludingLogID: UUID? = nil,
+        in context: ModelContext
+    ) -> LatestStrengthSet? {
+        newestResults(forExerciseName: rawName, limit: 1, in: context) {
+            latestStrengthSet(forExerciseName: rawName, excludingLogID: excludingLogID, in: [$0])
+        }.first
+    }
+
+    /// Confirmed rows from the newest workouts that have any for an exercise.
+    static func recentHistory(
+        forExerciseName rawName: String,
+        limit: Int = 3,
+        in context: ModelContext
+    ) -> [(date: Date, sets: [ConfirmedHistorySet])] {
+        let target = normalizeExerciseName(rawName)
+        return newestResults(forExerciseName: rawName, limit: limit, in: context) { session in
+            let sets = confirmedHistorySets(in: session, normalizedExerciseName: target)
+            return sets.isEmpty ? nil : (session.date, sets)
+        }
+    }
+
+    /// The first `limit` results in newest-first workout order. `result` must return nil for a
+    /// workout without the exercise.
+    private static func newestResults<Result>(
+        forExerciseName rawName: String,
+        limit: Int,
+        in context: ModelContext,
+        _ result: (WorkoutSession) -> Result?
+    ) -> [Result] {
+        let target = normalizeExerciseName(rawName)
+        guard !target.isEmpty else { return [] }
+        func collect(_ sessions: [WorkoutSession]) -> [Result] {
+            var results: [Result] = []
+            for session in sessions {
+                guard let value = result(session) else { continue }
+                results.append(value)
+                if results.count == limit { break }
+            }
+            return results
+        }
+
+        let newestFirst = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        // Limits and relationship predicates read the store, so unsaved edits need the full walk.
+        if !context.hasChanges {
+            do {
+                // Most exercises were done in the last few workouts. Look further back only for one
+                // that is in regular use.
+                var newest = newestFirst
+                for depth in [6, 18] {
+                    newest.fetchLimit = depth
+                    let sessions = try context.fetch(newest)
+                    let recent = collect(sessions)
+                    if recent.count == limit || sessions.count < depth { return recent }
+                    if recent.isEmpty { break }
+                }
+
+                if let dates = try newestDates(ofExercise: target, limit: limit, in: context, where: { result($0) != nil }) {
+                    guard !dates.isEmpty else { return [] }
+                    // Fetching by date keeps the full walk's order for workouts that share one.
+                    var dated = newestFirst
+                    dated.predicate = #Predicate { dates.contains($0.date) }
+                    return collect(try context.fetch(dated))
+                }
+            } catch {
+                // Fall through to the full walk.
+            }
+        }
+        return collect((try? context.fetch(newestFirst)) ?? [])
+    }
+
+    /// Dates of the newest `limit` workouts that hold the exercise and pass `matches`, or nil when
+    /// the library has so many names that walking the history is cheaper.
+    private static func newestDates(
+        ofExercise target: String,
+        limit: Int,
+        in context: ModelContext,
+        where matches: (WorkoutSession) -> Bool
+    ) throws -> [Date]? {
+        let definitions = try context.fetch(FetchDescriptor<ExerciseDefinition>())
+            .filter { normalizeExerciseName($0.name) == target }
+            .map(\.persistentModelID)
+        guard definitions.count <= 8, let unlinked = try unlinkedExerciseNames(in: context) else { return nil }
+        let names: [String?] = unlinked.filter { normalizeExerciseName($0) == target }
+
+        var found: [PersistentIdentifier: Date] = [:]
+        func search(_ predicate: Predicate<ExerciseLog>) throws {
+            var query = FetchDescriptor(predicate: predicate, sortBy: [SortDescriptor(\.workoutSession?.date, order: .reverse)])
+            var pageSize = 60
+            var offset = 0
+            var visited = Set<PersistentIdentifier>()
+            var remaining = limit
+            while true {
+                query.fetchLimit = pageSize
+                query.fetchOffset = offset
+                let logs = try context.fetch(query)
+                for session in logs.compactMap(\.workoutSession) where visited.insert(session.persistentModelID).inserted {
+                    guard matches(session) else { continue }
+                    found[session.persistentModelID] = session.date
+                    remaining -= 1
+                    if remaining == 0 { return }
+                }
+                if logs.count < pageSize { return }
+                offset += pageSize
+                pageSize *= 4
+            }
+        }
+        // One query per duplicate definition: SQLite only uses its index for a plain comparison.
+        for definition in definitions {
+            try search(#Predicate { $0.exerciseDefinition?.persistentModelID == definition })
+        }
+        if !names.isEmpty {
+            try search(#Predicate { $0.exerciseDefinition == nil && names.contains($0.exerciseName) })
+        }
+        return Array(found.values.sorted(by: >).prefix(limit))
+    }
+
+    /// Distinct names on sets without a definition, as template and Coach workouts save them.
+    /// Each pass skips the names already seen, so the number of passes stays small. Nil past 500 names.
+    private static func unlinkedExerciseNames(in context: ModelContext) throws -> [String]? {
+        // SQLite compares bytes, while Swift treats composed and decomposed accents as equal.
+        var seen: [[UInt8]: String] = [:]
+        var limit = 100
+        while true {
+            let known: [String?] = Array(seen.values)
+            var query = FetchDescriptor<ExerciseLog>(predicate: #Predicate {
+                $0.exerciseDefinition == nil && $0.exerciseName != nil && !known.contains($0.exerciseName)
+            })
+            query.fetchLimit = limit
+            let names = try context.fetch(query).compactMap(\.exerciseName)
+            for name in names { seen[Array(name.utf8)] = name }
+            if names.count < limit { return Array(seen.values) }
+            guard seen.count > known.count, seen.count <= 500 else { return nil }
+            limit *= 4
+        }
+    }
+
     /// Upper sanity bound for displayed Est. 1RM values to prevent overflow traps.
     nonisolated static let maxDisplayableEstimate: Double = 1_000_000
 
