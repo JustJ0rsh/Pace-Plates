@@ -53,10 +53,8 @@ void render(const std::filesystem::path& output, const string& key, const Motion
         }
         previous = current.joints;
     }
-    vector<vector<uint8_t>> frames;
-    for (int i = 0; i < motion.frames; i++)
-        frames.push_back(Raster(cam).render(pose(i)));
-    writeAnimation((output / (key + ".webp")).string(), motion.centiseconds, frames);
+    writeAnimation((output / (key + ".webp")).string(), motion.centiseconds, motion.frames,
+                   [&](int i) { return Raster(cam).render(pose(i)); });
     std::cout << key << ' ' << motion.frames << " frames, " << int(cam.span()) << " cm, reach error "
               << round(100 * worst) * .01 << ", step " << round(100 * step) * .01 << "\n";
 }
