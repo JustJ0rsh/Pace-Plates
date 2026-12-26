@@ -67,6 +67,32 @@ enum CoachRepositoryError: LocalizedError {
     }
 }
 
+/// Phase modes of the plans checked most recently. Every visible Coach row checks its plan after every save,
+/// and decoding a long plan is nearly all of that work. The key is a digest of the stored plan itself, so an
+/// edited, restored or replaced plan is decoded again even if its revision ID and fingerprint stay the same.
+@MainActor
+enum CoachPlanPhaseModes {
+    static let limit = 16
+    private static var recent: [(digest: SHA256.Digest, modes: [String: CoachAdvanceMode]?)] = []
+    private(set) static var decodeCount = 0
+
+    /// Nil when the plan can't be decoded. The first of several phases with one ID wins.
+    static func modes(in documentData: Data) -> [String: CoachAdvanceMode]? {
+        let digest = SHA256.hash(data: documentData)
+        if let index = recent.firstIndex(where: { $0.digest == digest }) {
+            let known = recent.remove(at: index)
+            recent.append(known)
+            return known.modes
+        }
+        decodeCount += 1
+        let phases = try? JSONDecoder().decode(CoachPlanDocument.self, from: documentData).phases
+        let modes = phases.map { Dictionary($0.map { ($0.id, $0.advanceMode) }, uniquingKeysWith: { first, _ in first }) }
+        if recent.count == limit { recent.removeFirst() }
+        recent.append((digest, modes))
+        return modes
+    }
+}
+
 @MainActor
 final class CoachRepository {
     let context: ModelContext
@@ -97,13 +123,12 @@ final class CoachRepository {
         // Legacy plans have no Coach revision/phase and retain their original path.
         guard row.revisionID != nil || row.phaseID != nil || row.plan?.currentRevisionID != nil else { return nil }
         let matches = revisions.filter { $0.id == row.revisionID && $0.planID == row.plan?.id }
-        guard matches.count == 1,
-              let document = try? JSONDecoder().decode(CoachPlanDocument.self, from: matches[0].documentData) else {
+        guard matches.count == 1, let modes = CoachPlanPhaseModes.modes(in: matches[0].documentData) else {
             return .planDetails
         }
         if let phaseID = row.phaseID {
-            guard let phase = document.phases.first(where: { $0.id == phaseID }) else { return .planDetails }
-            if phase.advanceMode == .reviewRequired,
+            guard let mode = modes[phaseID] else { return .planDetails }
+            if mode == .reviewRequired,
                !reviews.contains(where: { $0.planID == row.plan?.id && $0.phaseID == phaseID && $0.revisionID == row.revisionID }) {
                 return .phaseReview
             }
