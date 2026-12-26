@@ -290,7 +290,8 @@ void ensure(bool ok) {
     if (!ok) throw std::runtime_error("Exercise render failed");
 }
 
-void writeAnimation(const string& path, int centiseconds, const vector<vector<uint8_t>>& frames) {
+template <class RenderFrame>
+void writeAnimation(const string& path, int centiseconds, int frameCount, RenderFrame renderFrame) {
     constexpr int size = Raster::size;
     WebPAnimEncoderOptions opts;
     ensure(WebPAnimEncoderOptionsInit(&opts));
@@ -303,7 +304,8 @@ void writeAnimation(const string& path, int centiseconds, const vector<vector<ui
     config.lossless = 1;
     config.method = 4;
     int timestamp = 0;
-    for (auto& data : frames) {
+    for (int i = 0; i < frameCount; i++) {
+        auto data = renderFrame(i);
         WebPPicture frame;
         ensure(WebPPictureInit(&frame));
         frame.width = frame.height = size;
