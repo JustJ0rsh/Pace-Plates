@@ -49,6 +49,13 @@ struct CoachExecutionSnapshot: Codable, Sendable {
     var updatedAt: Date = Date()
 }
 
+extension CoachExecutionSnapshot {
+    init(storedData: Data?) throws {
+        guard let storedData else { self.init(); return }
+        self = try JSONDecoder().decode(Self.self, from: storedData)
+    }
+}
+
 struct CoachRestTimerState: Codable, Equatable, Sendable {
     var setResultID: String
     var deadline: Date?

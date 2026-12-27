@@ -33,6 +33,7 @@ sources = models + [ROOT / p for p in [
     'WorkingOut/Services/RunRecoveryStore.swift',
     'WorkingOut/Models/ScheduledRunTarget.swift',
     'WorkingOut/Features/Coach/Execution/CoachExecutionState.swift',
+    'WorkingOut/Features/Coach/Execution/CoachPreviousResults.swift',
     'WorkingOut/Features/Coach/Domain/CoachProgramDocument.swift',
     'WorkingOut/Features/Coach/Domain/CoachPlanValidator.swift',
     'WorkingOut/Features/Coach/Domain/CoachSchedule.swift',

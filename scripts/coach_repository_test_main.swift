@@ -253,6 +253,7 @@ import SQLite3
         finished.revisionID = UUID(); finished.executionID = UUID()
         try require(try recoveryIssue(finished) == nil, "completed history remains viewable without requiring a new execution")
         try checkRowPlanReuse(in: container, require)
+        try await checkPreviousResults(in: directory, schema: schema, require)
         print("Coach repository: \(checks) checks passed")
     }
 
@@ -322,6 +323,66 @@ import SQLite3
         _ = CoachPlanPhaseModes.modes(in: scheduled)
         try require(CoachPlanPhaseModes.decodeCount == decoded + 1, "only a bounded number of plans is remembered")
         screen.rollback()
+    }
+
+    @MainActor private static func checkPreviousResults(in directory: URL, schema: Schema, _ require: (Bool, String) throws -> Void) async throws {
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.configurationName,
+            schema: schema, url: directory.appendingPathComponent("previous.store"), cloudKitDatabase: .none)])
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let now = Date(timeIntervalSince1970: 1_700_000_000), corrupt = Data("{".utf8)
+        func exercise(_ id: String, _ key: String) -> CoachStrengthExercise {
+            CoachStrengthExercise(id: id, exercise: .init(key: key, name: key, equipment: ["rack", "barbell"]), prescriptionBasis: .total, loadBasis: .totalExternal)
+        }
+        func set(_ key: String, _ reps: Int, _ state: CoachSetResult.State = .completed, equipment: String = "barbell,rack") -> CoachSetResult {
+            CoachSetResult(id: "\(key)/\(reps)", exerciseID: "planned", setID: "\(reps)", performedExerciseID: key, performedExerciseName: key, equipment: equipment,
+                           reps: reps, loadBasis: "totalExternal", repCounting: "total", state: state)
+        }
+        @discardableResult func session(daysAgo: Int, _ results: [CoachSetResult], status: String = "completed") throws -> CoachSessionExecution {
+            var snapshot = CoachExecutionSnapshot()
+            snapshot.setResults = results
+            let execution = CoachSessionExecution()
+            execution.startedAt = now.addingTimeInterval(Double(-daysAgo) * 86_400)
+            execution.statusRaw = status
+            execution.snapshotData = try JSONEncoder().encode(snapshot)
+            context.insert(execution)
+            return execution
+        }
+        func shown(_ exercises: [CoachStrengthExercise]) async throws -> [[Int?]] {
+            var answers: [[Int?]] = []
+            try await CoachPreviousResults(exercises: exercises, before: now).load(in: context) { answers.append($0.map(\.reps)) }
+            return answers
+        }
+        let squat = exercise("a", "squat"), row = exercise("b", "row"), new = exercise("c", "new")
+
+        try session(daysAgo: 0, [set("squat", 90)])
+        try session(daysAgo: 1, [set("squat", 91)], status: "partial")
+        try session(daysAgo: 2, [set("squat", 92, .skipped), set("squat", 93, equipment: "dumbbell"), set("front-squat", 94)])
+        try session(daysAgo: 3, [set("squat", 5), set("squat", 6), set("squat", 95, .unlogged)])
+        let superseded = try session(daysAgo: 4, [set("squat", 96)])
+        for day in 5..<20 { try session(daysAgo: day, []) }
+        let old = try session(daysAgo: 20, [set("row", 8)])
+        try context.save()
+        try require(try await shown([squat, new]) == [[5, 6]], "previous sets come from the newest earlier completed session with comparable work")
+        try require(try await shown([squat, exercise("d", "squat")]) == [[5, 6, 5, 6]], "an exercise prescribed twice gets its previous sets each time")
+        try require(try await shown([squat, row]) == [[5, 6], [5, 6, 8]], "work older than the first read is added once all history is read")
+
+        old.snapshotData = nil
+        try require(try await shown([row]) == [[]], "unsaved session changes are read from the screen's own context")
+        old.snapshotData = corrupt
+        try context.save()
+        try require(try CoachPreviousResults(exercises: [new], before: now).recent(in: context).isEmpty, "the first read stays bounded when an exercise was never done")
+        superseded.snapshotData = corrupt
+        try context.save()
+        let history = CoachPreviousResults(exercises: [squat], before: now)
+        try require(try history.recent(in: context).map(\.reps) == [5, 6], "the first read stops once every exercise has an answer")
+        var first: [Int?] = []
+        do {
+            try await history.load(in: context) { first = $0.map(\.reps) }
+            throw Failure("an unreadable snapshot was not reported")
+        } catch is DecodingError {
+            try require(first == [5, 6], "an unreadable snapshot is still reported when a newer session has the answer")
+        }
     }
 
     @MainActor private static func checkScheduleDisplay(_ require: (Bool, String) throws -> Void) throws {
