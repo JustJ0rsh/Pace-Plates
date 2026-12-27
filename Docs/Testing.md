@@ -8,6 +8,7 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 
 | If you changed | Run |
 | --- | --- |
+| Remove All Duplicates or the rule for equal runs, weights and workouts | `python3 -B scripts/run_duplicate_removal_checks.py` |
 | Workout history, templates, units or exercise estimates | `python3 -B scripts/run_workout_statistics_checks.py` |
 | Saving a workout or recovering a draft | `bash scripts/test-workout-save.sh` |
 | Coach models and persistence rules | `python3 -B scripts/run_coach_repository_checks.py` |
