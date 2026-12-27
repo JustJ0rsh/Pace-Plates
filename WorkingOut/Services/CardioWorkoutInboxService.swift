@@ -12,6 +12,8 @@ enum CardioWorkoutInboxService {
         let inserted: Int
         let errorMessage: String?
         var needsHealthPermission = false
+        /// Health had nothing new, so saved records were not refreshed. Not a full refresh.
+        var stoppedEarly = false
 
         static let noChanges = SyncResult(inserted: 0, errorMessage: nil)
     }
@@ -21,6 +23,7 @@ enum CardioWorkoutInboxService {
         let observedChanges: Int
         let errorMessage: String?
         var needsHealthPermission = false
+        var stoppedEarly = false
     }
 
     struct WorkoutDetails {
@@ -59,6 +62,8 @@ enum CardioWorkoutInboxService {
     private static let initialLookbackDays = 30
     private static let firstScanDateKey = "healthKit.cardioInboxFirstScanCutoff"
     private static var syncInProgress = false
+    /// Set when a full refresh is asked for during a sync that could stop early.
+    private static var fullRefreshRequested = false
 
     private struct SyncDependencies {
         var authorize: (@MainActor () async throws -> Void)?
@@ -89,20 +94,25 @@ enum CardioWorkoutInboxService {
         }
     }
 
+    /// `stopsWithoutChanges` is only for syncs the user did not ask for, while the regular
+    /// refresh is not due. Health's observer fires at every launch, even with no news.
     @discardableResult
     static func sync(
         context: ModelContext,
         pageLimit: Int = 50,
-        requestAuthorization: Bool = false
+        requestAuthorization: Bool = false,
+        stopsWithoutChanges: Bool = false
     ) async -> SyncResult {
         guard HKHealthStore.isHealthDataAvailable(),
               !AppLaunchConfiguration.current.shouldSkipAutomationSideEffects else { return .noChanges }
-        return await sync(context: context, pageLimit: pageLimit, requestAuthorization: requestAuthorization, dependencies: .live)
+        return await sync(context: context, pageLimit: pageLimit, requestAuthorization: requestAuthorization,
+                          stopsWithoutChanges: stopsWithoutChanges, dependencies: .live)
     }
 
     #if DEBUG
     static func syncForStorageRegression(
         context: ModelContext,
+        stopsWithoutChanges: Bool = false,
         authorize: (@MainActor () async throws -> Void)? = nil,
         fetchChanges: @escaping @MainActor () async throws -> HealthKitManager.CardioWorkoutChanges,
         beforeDetails: (@MainActor () async -> Void)? = nil,
@@ -113,7 +123,8 @@ enum CardioWorkoutInboxService {
         persistAnchor: @escaping @MainActor (HKQueryAnchor?) -> Void
     ) async -> SyncResult {
         precondition(AppLaunchConfiguration.current.isUITest)
-        return await sync(context: context, pageLimit: 50, requestAuthorization: authorize != nil, dependencies: .init(
+        return await sync(context: context, pageLimit: 50, requestAuthorization: authorize != nil,
+                          stopsWithoutChanges: stopsWithoutChanges, dependencies: .init(
             authorize: authorize, fetchChanges: { _ in try await fetchChanges() },
             calories: { _ in nil }, heartRate: { _ in emptyHeartRateSummary },
             details: { await beforeDetails?(); return await details?($0) },
@@ -127,12 +138,18 @@ enum CardioWorkoutInboxService {
         context: ModelContext,
         pageLimit: Int,
         requestAuthorization: Bool,
+        stopsWithoutChanges: Bool,
         dependencies: SyncDependencies
     ) async -> SyncResult {
         let expectedPurgeGeneration = WearableWorkoutInboxService.localDataPurgeGeneration
-        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context),
-              !syncInProgress else { return .noChanges }
+        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else { return .noChanges }
+        guard !syncInProgress else {
+            // The running sync covers this request, so it may no longer stop early.
+            if !stopsWithoutChanges { fullRefreshRequested = true }
+            return SyncResult(inserted: 0, errorMessage: nil, stoppedEarly: stopsWithoutChanges)
+        }
         syncInProgress = true
+        fullRefreshRequested = false
         defer { syncInProgress = false }
 
         if requestAuthorization, let authorize = dependencies.authorize {
@@ -153,6 +170,7 @@ enum CardioWorkoutInboxService {
                 context: context,
                 limit: max(pageLimit, 1),
                 forceRefresh: requestAuthorization && pageIndex == 0,
+                stopsWithoutChanges: stopsWithoutChanges && pageIndex == 0,
                 expectedPurgeGeneration: expectedPurgeGeneration,
                 dependencies: dependencies
             )
@@ -161,6 +179,7 @@ enum CardioWorkoutInboxService {
                 return SyncResult(inserted: totalInserted, errorMessage: errorMessage,
                                   needsHealthPermission: page.needsHealthPermission)
             }
+            if page.stoppedEarly { return SyncResult(inserted: 0, errorMessage: nil, stoppedEarly: true) }
             if page.observedChanges < max(pageLimit, 1) { break }
         }
         return SyncResult(inserted: totalInserted, errorMessage: nil)
@@ -170,6 +189,7 @@ enum CardioWorkoutInboxService {
         context: ModelContext,
         limit: Int,
         forceRefresh: Bool,
+        stopsWithoutChanges: Bool,
         expectedPurgeGeneration: Int,
         dependencies: SyncDependencies
     ) async -> PageResult {
@@ -195,6 +215,12 @@ enum CardioWorkoutInboxService {
         guard WearableWorkoutInboxService
             .isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
             return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil)
+        }
+
+        if stopsWithoutChanges, !fullRefreshRequested, changes.added.isEmpty, changes.deleted.isEmpty,
+           !isAwaitingMetrics(in: pageContext, now: dependencies.now()) {
+            dependencies.persistAnchor(changes.newAnchor)
+            return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil, stoppedEarly: true)
         }
 
         let sessions: [RunningSession]
@@ -408,6 +434,20 @@ enum CardioWorkoutInboxService {
         ) ?? Date()
         defaults.set(cutoff.timeIntervalSince1970, forKey: firstScanDateKey)
         return cutoff
+    }
+
+    /// A wearable can add heart rate, calories or distance minutes after its workout, which
+    /// Health does not report as a workout change. Keep checking while a recent one lacks them.
+    private static func isAwaitingMetrics(in context: ModelContext, now: Date) -> Bool {
+        let cutoff = now.addingTimeInterval(-48 * 60 * 60), dismissed = CardioWorkoutInboxItem.Status.dismissed.rawValue
+        let recent = FetchDescriptor<CardioWorkoutInboxItem>(predicate: #Predicate {
+            $0.endDate > cutoff && $0.statusRaw != dismissed && $0.healthDeletionObservedAt == nil
+        })
+        guard let items = try? context.fetch(recent) else { return true }
+        return items.contains {
+            $0.avgHeartRate == nil || $0.maxHeartRate == nil || $0.minHeartRate == nil ||
+                $0.calories == nil || $0.distanceMeters <= 0
+        }
     }
 
     private static func refreshMissingMetrics(

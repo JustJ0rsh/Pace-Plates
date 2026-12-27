@@ -32,6 +32,14 @@ sources += [ROOT / path for path in [
 # This isolated fixture never activates a continued-history store.
 stub = out / 'LocalHistoryContinuationFixture.swift'
 stub.write_text('import Foundation\nenum LocalHistoryContinuation { static var activeDirectory: URL? { nil } }\n')
+# Only Health's observer may stop early. Every refresh the user asks for must stay complete.
+callers = {p: text for p in (ROOT / 'WorkingOut').rglob('*.swift') if 'CardioWorkoutInboxService.sync(' in (text := p.read_text())}
+runs = callers[ROOT / 'WorkingOut/Features/Runs/RunLogView.swift']
+assert [p.name for p, text in callers.items() if 'stopsWithoutChanges' in text] == ['RunLogView.swift'], 'unexpected early-stopping caller'
+assert runs.count('fromObserver: true') == 2 == len(re.findall(
+    r'set\(false, forKey: "runsPendingHealthImport"\)\n\s*importHealthRuns\([^)]*fromObserver: true\)', runs)), 'only observer syncs may stop early'
+assert 'let stopsWithoutChanges = fromObserver && !shouldImportHealthRuns(force: false)' in runs, 'a due refresh must stay complete'
+assert '} else if !result.stoppedEarly {\n                runsLastHealthImportAt =' in runs, 'an early stop must not postpone the next refresh'
 # The elevation helper lives inside a SwiftUI file that cannot compile here, so copy it from source.
 view = (ROOT / 'WorkingOut/Features/Runs/RunLogView.swift').read_text()
 helpers = re.findall(r'^struct ElevationCalculator \{\n.*?^\}\n', view, re.M | re.S)

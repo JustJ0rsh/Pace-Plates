@@ -597,7 +597,7 @@ struct RunLogView: View {
                     restorePersistedForcedEnrichment()
                     if UserDefaults.standard.bool(forKey: "runsPendingHealthImport") {
                         UserDefaults.standard.set(false, forKey: "runsPendingHealthImport")
-                        importHealthRuns(limit: forcedHealthImportLimit, force: true)
+                        importHealthRuns(limit: forcedHealthImportLimit, force: true, fromObserver: true)
                     }
                     // Permissions are requested in the tracking/import flows
                     // that need them, rather than when browsing run history.
@@ -943,8 +943,9 @@ struct RunLogView: View {
     }
 
     // MARK: - HealthKit import
-    private func importHealthRuns(limit: Int? = nil, force: Bool = false) {
+    private func importHealthRuns(limit: Int? = nil, force: Bool = false, fromObserver: Bool = false) {
         guard shouldImportHealthRuns(force: force) else { return }
+        let stopsWithoutChanges = fromObserver && !shouldImportHealthRuns(force: false)
         let expectedPurgeGeneration = WearableWorkoutInboxService.localDataPurgeGeneration
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
             expectedPurgeGeneration, context: modelContext
@@ -955,7 +956,8 @@ struct RunLogView: View {
             let result = await CardioWorkoutInboxService.sync(
                 context: modelContext,
                 pageLimit: effectiveLimit,
-                requestAuthorization: force
+                requestAuthorization: force,
+                stopsWithoutChanges: stopsWithoutChanges
             )
             guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
                 expectedPurgeGeneration, context: modelContext
@@ -965,7 +967,7 @@ struct RunLogView: View {
             if !force && result.needsHealthPermission { return }
             if let errorMessage = result.errorMessage {
                 saveErrorMessage = "Cardio inbox refresh failed: \(errorMessage)"
-            } else {
+            } else if !result.stoppedEarly {
                 runsLastHealthImportAt = Date().timeIntervalSince1970
             }
         }
@@ -1201,7 +1203,7 @@ struct RunLogView: View {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 UserDefaults.standard.set(false, forKey: "runsPendingHealthImport")
-                importHealthRuns(limit: forcedHealthImportLimit, force: true)
+                importHealthRuns(limit: forcedHealthImportLimit, force: true, fromObserver: true)
             }
         }
     }
@@ -1209,9 +1211,9 @@ struct RunLogView: View {
     private func shouldImportHealthRuns(force: Bool) -> Bool {
         if force { return true }
 
-        let now = Date().timeIntervalSince1970
-        let minInterval: TimeInterval = 60 * 60 // 1 hour
-        return now - runsLastHealthImportAt >= minInterval
+        // Also due when the clock was set back, or observer syncs would keep stopping early.
+        return CardioHealthRefreshPolicy.isDue(
+            lastAttempt: Date(timeIntervalSince1970: runsLastHealthImportAt), now: Date(), interval: 60 * 60)
     }
 
     @MainActor
