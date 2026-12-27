@@ -91,7 +91,9 @@ enum WorkoutStatistics {
         guard let rules = SessionRules(session) else { return [] }
         var result: [ConfirmedStrengthSet] = []
         for log in session.exerciseLogs ?? [] {
-            guard case let .strength(reps, weight) = rules.measurement(log),
+            // These sets came from their own workout. Reading the parent back makes each hold the
+            // other, so a background scan would never be freed.
+            guard case let .strength(reps, weight) = rules.memberMeasurement(log),
                   reps > 0, weight.isFinite, weight > 0 else { continue }
             guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
             let normalized = normalizeExerciseName(rawName)
@@ -413,6 +415,10 @@ enum WorkoutStatistics {
 
         nonisolated func measurement(_ log: ExerciseLog) -> Measurement? {
             guard acceptsParentMembership(ownerID: log.workoutSession?.id, sessionID: id) else { return nil }
+            return memberMeasurement(log)
+        }
+
+        nonisolated func memberMeasurement(_ log: ExerciseLog) -> Measurement? {
             if planned {
                 guard log.isCompleted else { return nil }
                 // A zero or invalid actual must never fall back to a planned target.
@@ -436,11 +442,12 @@ enum WorkoutStatistics {
         ownerID == nil || ownerID == sessionID
     }
 
-    static func hasActivity(_ session: WorkoutSession) -> Bool {
+    nonisolated static func hasActivity(_ session: WorkoutSession) -> Bool {
         guard let rules = SessionRules(session) else { return false }
         if session.executionStatusRaw == "legacy_recorded" && !rules.planned { return true }
         if let duration = session.healthDuration, duration.isFinite && duration > 0 { return true }
-        return (session.exerciseLogs ?? []).contains { rules.measurement($0) != nil }
+        // As in `confirmedStrengthSets`, reading the parent back would keep a throwaway context's rows alive.
+        return (session.exerciseLogs ?? []).contains { rules.memberMeasurement($0) != nil }
     }
 
     /// History includes unchecked sets. Prefer the recorded name over a later catalog rename.

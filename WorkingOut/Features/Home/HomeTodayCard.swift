@@ -16,9 +16,11 @@ struct HomeTodayCard: View {
            sort: [SortDescriptor<TrainingPlan>(\.updatedAt, order: .reverse)])
     private var trainingPlans: [TrainingPlan]
 
-    let workoutSessions: [WorkoutSession]
-    let runningSessions: [RunningSession]
-    let weightEntries: [WeightEntry]
+    @Query(HomeHistory.recentWorkouts) private var recentWorkouts: [WorkoutSession]
+    @Query(CardioCalories.latestWeight) private var latestWeight: [WeightEntry]
+    @State private var historyRevision = 0
+    @State private var reconciledRunCount = 0
+
     let preferredWeightUnit: String
     let distanceUnit: String
     let runTracker: RunTracker
@@ -83,8 +85,9 @@ struct HomeTodayCard: View {
             && trainingPlans.contains { $0.currentRevisionID != nil }
         let candidate = recovering || hasCoach ? nil : homePlanSessionCandidate
         let hasPlan = hasCoach || candidate != nil
+        let _ = historyRevision
         let repeatable = recovering || hasPlan ? nil :
-            workoutSessions.first { !($0.exerciseLogs ?? []).isEmpty }
+            HomeHistory.repeatableWorkout(recent: recentWorkouts, context: modelContext)
         let badgeText = recovering ? "In Progress" : hasPlan ? "Plan" : repeatable != nil ? "Repeat" : "Check-in"
 
         VStack(alignment: .leading, spacing: 10) {
@@ -108,9 +111,14 @@ struct HomeTodayCard: View {
         }
         .floatingTile()
         .task(id: activeRunningPlan?.id) {
+            reconciledRunCount = runCount
             reconcileRunningPlanIfNeeded()
         }
-        .onChange(of: runningSessions.count) { _, _ in
+        .onReceive(HomeHistory.changes) {
+            // Redraw only when the workout to repeat comes from older history.
+            if !recentWorkouts.contains(where: HomeHistory.hasSets) { historyRevision += 1 }
+            guard activeRunningPlan != nil, runCount != reconciledRunCount else { return }
+            reconciledRunCount = runCount
             reconcileRunningPlanIfNeeded()
         }
     }
@@ -674,11 +682,17 @@ struct HomeTodayCard: View {
         onOpenWorkout(session)
     }
 
+    private var runCount: Int {
+        (try? modelContext.fetchCount(FetchDescriptor<RunningSession>())) ?? 0
+    }
+
     private func reconcileRunningPlanIfNeeded() {
         guard let plan = activeRunningPlan else { return }
+        // Runs from before the plan never complete its sessions.
+        let runs = (try? modelContext.fetch(HomeHistory.runs(since: plan.startDate))) ?? []
         RunAssistantService.shared.reconcileCompletions(
             activePlan: plan,
-            runs: runningSessions,
+            runs: runs,
             context: modelContext
         )
     }
@@ -757,7 +771,7 @@ struct HomeTodayCard: View {
     }
 
     private var weightCheckInSummary: String {
-        guard let entry = weightEntries.first else {
+        guard let entry = latestWeight.first else {
             return "Add a baseline so your progress has somewhere to begin."
         }
 

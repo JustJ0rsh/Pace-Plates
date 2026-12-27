@@ -453,32 +453,7 @@ enum WorkoutStatisticsRegressionChecks {
                   "complete reps and load retain strength volume when duration is present")
         performed.actualWeight = nil; performed.actualDurationSeconds = nil
 
-        do {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(identifier: "America/New_York")!
-            calendar.firstWeekday = 2
-            let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12))!
-            func run(_ day: Int) -> RunningSession {
-                RunningSession(date: calendar.date(byAdding: .day, value: day, to: now)!, distance: 2, duration: 600)
-            }
-            let runs = [1, -1, -1, -2, -4, -8, -21].map(run)
-            func home(_ workouts: [WorkoutSession] = [], weekly: Bool = false) -> Int {
-                StreakService.homeStreak(runs: runs, workouts: workouts, weekly: weekly, now: now, calendar: calendar)
-            }
-            let practice = WorkoutSession(date: now, title: "Practice")
-            practice.completionProvenance = "planned_workout"
-            let set = ExerciseLog(reps: 3, weight: 0, weightUnit: "kg", exerciseName: "Back Flip Hold")
-            practice.exerciseLogs = [set]
-            try check(home([practice]) == 2, "ignore tomorrow and unchecked plans, count duplicate days once across DST")
-            set.isCompleted = true
-            try check(home([practice]) == 3, "today's completed session extends yesterday's live streak")
-            try check(home(weekly: true) == 4, "Monday-based weekly streak combines activities within each week")
-            let expired = StreakService.homeStreak(runs: [run(-2)], workouts: [], weekly: false, now: now, calendar: calendar)
-            try check(expired == 0, "a past streak expires after missing yesterday and today")
-            let long = StreakService.homeStreak(runs: (0..<91).map { run(-$0) }, workouts: [],
-                                                weekly: false, now: now, calendar: calendar)
-            try check(long == 91, "live streaks extend beyond the old first window")
-        }
+        try checkHomeHistory(directory: directory, schema: schema, check: check)
 
         // A separate store prevents other fixture activity from masking streak failures.
         let streakConfig = ModelConfiguration("TimedStreakFixture", schema: schema,
@@ -1071,6 +1046,157 @@ enum WorkoutStatisticsRegressionChecks {
         private var stored: ParitySnapshot?
         func store(_ snapshot: ParitySnapshot) { lock.lock(); stored = snapshot; lock.unlock() }
         var value: ParitySnapshot? { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    /// Home keeps only recent rows in its live queries. Its answers must match a
+    /// walk over the whole history, and a short streak must not load that history.
+    @MainActor private static func checkHomeHistory(directory: URL, schema: Schema,
+                                                    check: (Bool, String) throws -> Void) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        calendar.firstWeekday = 2
+        let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12))!
+        func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: now)! }
+        func store(_ name: String) throws -> ModelContext {
+            let configuration = ModelConfiguration(name, schema: schema,
+                url: directory.appendingPathComponent("\(name).store"), cloudKitDatabase: .none)
+            let context = ModelContext(try ModelContainer(for: schema, configurations: [configuration]))
+            context.autosaveEnabled = false
+            return context
+        }
+        func home(_ context: ModelContext, weekly: Bool = false) throws -> Int {
+            try StreakService.homeStreak(using: context, weekly: weekly, now: now, calendar: calendar)
+        }
+
+        let live = try store("home-streak")
+        try check(try home(live) == 0 && home(live, weekly: true) == 0, "an empty history has no streak")
+        try check(HomeHistory.repeatableWorkout(recent: [], context: live) == nil, "an empty history has nothing to repeat")
+        for offset in [1, -1, -1, -2, -4, -8, -21] {
+            live.insert(RunningSession(date: day(offset), distance: 2, duration: 600))
+        }
+        let practice = WorkoutSession(date: now, title: "Practice")
+        practice.completionProvenance = "planned_workout"
+        let set = ExerciseLog(reps: 3, weight: 0, weightUnit: "kg", exerciseName: "Back Flip Hold")
+        live.insert(practice); live.insert(set)
+        set.workoutSession = practice
+        try live.save()
+        try check(try home(live) == 2, "ignore tomorrow and unchecked plans, count duplicate days once across DST")
+        set.isCompleted = true
+        try check(try home(live) == 3, "today's completed session extends yesterday's live streak")
+        try check(try home(live, weekly: true) == 4, "Monday-based weekly streak combines activities within each week")
+
+        let expired = try store("home-expired")
+        expired.insert(RunningSession(date: day(-2), distance: 2, duration: 600))
+        try expired.save()
+        try check(try home(expired) == 0, "a past streak expires after missing yesterday and today")
+
+        let long = try store("home-long")
+        let route = Data(repeating: 7, count: 40_000)
+        for offset in 0..<91 { long.insert(RunningSession(date: day(-offset), distance: 2, duration: 600, locations: route)) }
+        for offset in 0..<200 { long.insert(WorkoutSession(date: day(-93 - offset), executionStatus: .legacyRecorded)) }
+        try long.save()
+        let reader = ModelContext(long.container)
+        try check(try home(reader) == 91, "live streaks extend beyond the first window")
+        try check(try home(reader, weekly: true) == 43, "a weekly streak continues from runs into older workouts")
+        // Home recounts after every save, so a recount must not keep its workouts in memory.
+        weak var counted: ExerciseLog?
+        try autoreleasepool {
+            let recount = ModelContext(live.container)
+            let sets = try recount.fetch(FetchDescriptor<WorkoutSession>()).flatMap { $0.exerciseLogs ?? [] }
+            _ = try home(recount) // Today has only a workout, so its sets are read.
+            counted = sets.first
+            try check(counted != nil, "the recount fixture has a live set")
+        }
+        try check(counted == nil, "a streak recount frees its workouts and sets")
+        var loaded = 0
+        _ = try StreakService.homeStreak(using: reader, weekly: false, now: now, calendar: calendar) { loaded += $0 }
+        try check(loaded < 20, "a streak must stop loading workouts at its first gap, but loaded \(loaded) of 200")
+        loaded = 0
+        let rested = day(120)
+        try check(try StreakService.homeStreak(using: reader, weekly: false, now: rested, calendar: calendar) { loaded += $0 } == 0
+                  && loaded == 0, "an expired streak must not read older history")
+        try check(try long.fetch(HomeHistory.latestRun).count == 1
+                  && long.fetch(HomeHistory.latestWorkout).count == 1
+                  && long.fetch(HomeHistory.recentWorkouts).count == HomeHistory.recentWorkoutCount
+                  && HomeHistory.latestWeights.fetchLimit == 2, "Home's live queries stay bounded")
+
+        // Dates cluster on few days and boundaries so ties, gaps and long streaks all occur.
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func random(_ bound: Int) -> Int {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+            return Int(seed % UInt64(bound))
+        }
+        for round in 0..<12 {
+            let context = try store("home-random-\(round)")
+            let span = [1, 3, 12, 60, 400][random(5)]
+            func date() -> Date {
+                if random(40) == 0 { return [Date.distantPast, .distantFuture][random(2)] }
+                let start = calendar.startOfDay(for: day(3 - random(span + 3)))
+                return start.addingTimeInterval([0, -0.001, 3600, 43_200][random(4)])
+            }
+            for index in 0..<random(160) {
+                context.insert(RunningSession(date: date(), distance: Double(index), duration: 60, locations: route))
+            }
+            for index in 0..<random(160) {
+                let session = WorkoutSession(date: date(), title: "\(index)",
+                    executionStatus: [.legacyRecorded, .completed, .canceled][random(3)])
+                if random(3) == 0 { session.completionProvenance = "planned_workout" }
+                context.insert(session)
+                guard random(2) == 0 else { continue }
+                let log = ExerciseLog(reps: random(3), weight: 20, exerciseName: "Squat", isCompleted: random(2) == 0)
+                context.insert(log)
+                log.workoutSession = session
+            }
+            for index in 0..<random(60) { context.insert(WeightEntry(date: date(), weight: Double(index))) }
+            try context.save()
+            for _ in 0..<4 {
+                let full = ModelContext(context.container), page = ModelContext(context.container)
+                let runs = try full.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)]))
+                let workouts = try full.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)]))
+                let weights = try full.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)]))
+                for weekly in [false, true] {
+                    let expected = liveStreak(runs: runs, workouts: workouts, weekly: weekly, now: now, calendar: calendar)
+                    try check(try home(page, weekly: weekly) == expected, "random history \(round) keeps its streak")
+                }
+                let start = calendar.startOfDay(for: day(-6))
+                let recent = try page.fetch(HomeHistory.recentWorkouts)
+                try check(recent.map(\.id) == workouts.prefix(HomeHistory.recentWorkoutCount).map(\.id)
+                          && page.fetch(HomeHistory.latestWorkout).first?.id == workouts.first?.id
+                          && page.fetch(HomeHistory.latestRun).first?.id == runs.first?.id
+                          && page.fetch(HomeHistory.latestWeights).map(\.id) == weights.prefix(2).map(\.id)
+                          && page.fetch(HomeHistory.workouts(since: start)).map(\.id) == workouts.prefix { $0.date >= start }.map(\.id)
+                          && page.fetch(HomeHistory.runs(since: start)).map(\.id) == runs.prefix { $0.date >= start }.map(\.id)
+                          && page.fetch(HomeHistory.weights(since: start)).map(\.id) == weights.prefix { $0.date >= start }.map(\.id)
+                          && HomeHistory.repeatableWorkout(recent: recent, context: page)?.id
+                              == workouts.first { !($0.exerciseLogs ?? []).isEmpty }?.id,
+                          "random history \(round) keeps Home's rows and their order")
+                for run in runs where random(5) == 0 { full.delete(run) }
+                for workout in workouts where random(5) == 0 {
+                    if random(2) == 0 { workout.date = date() } else { workout.exerciseLogs?.forEach(full.delete) }
+                }
+                try full.save()
+            }
+            try check(try context.fetch(FetchDescriptor<RunningSession>()).allSatisfy { $0.locations == route },
+                      "counting a streak leaves every route in place")
+        }
+    }
+
+    /// The streak rule stated over complete newest-first arrays.
+    @MainActor private static func liveStreak(runs: [RunningSession], workouts: [WorkoutSession], weekly: Bool,
+                                              now: Date, calendar: Calendar) -> Int {
+        let component: Calendar.Component = weekly ? .weekOfYear : .day
+        var active = Set(runs.compactMap { calendar.dateInterval(of: component, for: $0.date)?.start })
+        for workout in workouts where WorkoutStatistics.hasActivity(workout) {
+            if let start = calendar.dateInterval(of: component, for: workout.date)?.start { active.insert(start) }
+        }
+        guard var period = calendar.dateInterval(of: component, for: now)?.start else { return 0 }
+        var count = active.contains(period) ? 1 : 0
+        while let previous = calendar.dateInterval(of: component, for: period.addingTimeInterval(-1))?.start,
+              active.contains(previous) {
+            count += 1
+            period = previous
+        }
+        return count
     }
 
     nonisolated private static func paritySnapshot(sessions: [WorkoutSession]) -> ParitySnapshot {
