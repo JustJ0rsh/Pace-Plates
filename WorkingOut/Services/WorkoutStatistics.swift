@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import os
 
 /// The saved fields that decide whether and how a set counts, from a model or a fetched row.
 protocol LoggedSet {
@@ -266,18 +267,39 @@ enum WorkoutStatistics {
                     if recent.isEmpty { break }
                 }
 
+                let saves = try latestSaves(in: context)
                 if let dates = try newestDates(ofExercise: target, limit: limit, in: context, where: { result($0) != nil }) {
-                    guard !dates.isEmpty else { return [] }
                     // Fetching by date keeps the full walk's order for workouts that share one.
                     var dated = newestFirst
                     dated.predicate = #Predicate { dates.contains($0.date) }
-                    return collect(try context.fetch(dated))
+                    let results = dates.isEmpty ? [] : collect(try context.fetch(dated))
+                    // These reads are separate. An iCloud import between them could hide a set from all of them.
+                    if !saves.isEmpty, try latestSaves(in: context) == saves { return results }
                 }
             } catch {
-                // Fall through to the full walk.
+                logLookupFailure(error)
             }
         }
         return collect((try? context.fetch(newestFirst)) ?? [])
+    }
+
+    /// The last save in each store, whichever context or import made it.
+    static func latestSaves(in context: ModelContext) throws -> Set<DefaultHistoryToken> {
+        var query = HistoryDescriptor<DefaultHistoryTransaction>(sortBy: [SortDescriptor(\.transactionIdentifier, order: .reverse)])
+        query.fetchLimit = 1
+        return Set(try context.fetchHistory(query).map(\.token))
+    }
+
+    private(set) static var loggedLookupFailures: [String] = []
+
+    /// The full walk still answers, so one line per launch is enough. It never includes exercise names.
+    private static func logLookupFailure(_ error: Error) {
+        guard loggedLookupFailures.isEmpty else { return }
+        let error = error as NSError
+        let line = "Exercise lookup used the full history domain=\(error.domain) code=\(error.code)"
+        loggedLookupFailures.append(line)
+        Logger(subsystem: Bundle.main.bundleIdentifier ?? "app.paceandplates", category: "exercise-lookup")
+            .error("\(line, privacy: .public)")
     }
 
     /// Dates of the newest `limit` workouts that hold the exercise and pass `matches`, or nil when
@@ -327,7 +349,7 @@ enum WorkoutStatistics {
     }
 
     /// Distinct names on sets without a definition, as template and Coach workouts save them.
-    /// Each pass skips the names already seen, so the number of passes stays small. Nil past 500 names.
+    /// Each pass skips the names already seen, so the number of passes stays small. Nil from 2,100 names.
     private static func unlinkedExerciseNames(in context: ModelContext) throws -> [String]? {
         // SQLite compares bytes, while Swift treats composed and decomposed accents as equal.
         var seen: [[UInt8]: String] = [:]
