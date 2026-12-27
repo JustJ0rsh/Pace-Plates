@@ -20,6 +20,21 @@ struct RunRecoverySnapshot: Codable, Sendable {
     var intervalState: CoachRunIntervalState? = nil
     var recordedAt: Date? = nil
     var completedPauses: [DateInterval]? = nil
+    // Counts up within one run, so a clock change or an edit while paused keeps its order.
+    var revision: Int? = nil
+
+    func isNewer(than other: Self) -> Bool {
+        if sessionID == other.sessionID, let revision, let otherRevision = other.revision { return revision > otherRevision }
+        return (recordedAt ?? startDate) > (other.recordedAt ?? other.startDate)
+    }
+
+    /// The file is normally the newest. The database copy wins when there is no
+    /// usable file, or when it is ahead because later file writes failed.
+    static func latest(file: Self?, database: Self?, activeSessionID: String?) -> Self? {
+        guard let file else { return database }
+        guard let database, database.sessionID.uuidString == activeSessionID else { return file }
+        return file.sessionID != database.sessionID || database.isNewer(than: file) ? database : file
+    }
 
     var isValid: Bool {
         (intervalState?.isValid ?? true)
@@ -39,6 +54,23 @@ struct RunRecoverySnapshot: Codable, Sendable {
     }
 }
 
+/// Every database save reloads the visited tabs, so a run saves there only when
+/// something changed. The recovery file covers the time in between.
+struct RunDatabaseCopySchedule {
+    static let longestGap: TimeInterval = 300
+    private var savedAt: Date?
+    private var savedIntervals = 0
+
+    func isDue(force: Bool, intervals: Int, now: Date) -> Bool {
+        force || intervals != savedIntervals || savedAt.map { abs(now.timeIntervalSince($0)) >= Self.longestGap } != false
+    }
+
+    mutating func saved(intervals: Int, now: Date) {
+        savedAt = now
+        savedIntervals = intervals
+    }
+}
+
 /// Serial disk operations preserve save/discard ordering without doing JSON or
 /// file I/O on the UI thread. This local recovery file is excluded from backup.
 final class RunRecoveryStore: @unchecked Sendable {
@@ -52,7 +84,7 @@ final class RunRecoveryStore: @unchecked Sendable {
             .appendingPathComponent("ActiveRun/recovery.json")
     }
 
-    func save(_ snapshot: RunRecoverySnapshot) {
+    func save(_ snapshot: RunRecoverySnapshot, onFailure: (@Sendable () -> Void)? = nil) {
         queue.async { [self] in
             do {
                 guard snapshot.isValid else { return }
@@ -66,6 +98,7 @@ final class RunRecoveryStore: @unchecked Sendable {
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
             } catch {
                 logger.error("Could not checkpoint active run: \(error.localizedDescription, privacy: .public)")
+                onFailure?()
             }
         }
     }

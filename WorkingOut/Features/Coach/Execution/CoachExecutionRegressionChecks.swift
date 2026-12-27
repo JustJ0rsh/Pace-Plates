@@ -156,6 +156,12 @@ enum CoachExecutionRegressionChecks {
         try CoachExecutionCoordinator.mirrorRunCheckpoint(checkpoint, context: runContext)
         let checkpointCopy = try CoachExecutionCoordinator.backedUpRunCheckpoint(context: runContext)
         try require(checkpointCopy?.sessionID == runID && checkpointCopy?.intervalState == intervals, "active backup checkpoint retains exact run identity and current interval")
+        var newer = checkpoint, older = checkpoint
+        newer.revision = 2; older.revision = 1; older.recordedAt = checkpoint.recordedAt?.addingTimeInterval(60)
+        try CoachExecutionCoordinator.mirrorRunCheckpoint(newer, context: runContext)
+        try CoachExecutionCoordinator.mirrorRunCheckpoint(older, context: runContext)
+        try require(try CoachExecutionCoordinator.backedUpRunCheckpoint(context: runContext)?.revision == 2,
+            "a late older checkpoint cannot replace a newer one, even after a clock change")
         let activeExport = try await DataBackupService.exportAll(context: runContext)
         defer { try? FileManager.default.removeItem(at: activeExport) }
         let restoredRunStore = try container("restored-run.store")

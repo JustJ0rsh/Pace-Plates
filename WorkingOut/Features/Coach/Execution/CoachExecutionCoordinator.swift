@@ -153,7 +153,7 @@ enum CoachExecutionCoordinator {
         var snapshot = try Self.snapshot(execution)
         if let existingData = snapshot.runRecoveryData,
            let existing = try? JSONDecoder().decode(RunRecoverySnapshot.self, from: existingData),
-           (existing.recordedAt ?? existing.startDate) > (checkpoint.recordedAt ?? checkpoint.startDate) { return }
+           existing.isNewer(than: checkpoint) { return }
         snapshot.runRecoveryData = try JSONEncoder().encode(checkpoint)
         snapshot.intervalState = checkpoint.intervalState
         execution.snapshotData = try JSONEncoder().encode(snapshot)
