@@ -311,6 +311,14 @@ enum WearableWorkoutInboxService {
             deletionOwnersBySyncIdentifier[syncIdentifier] = owners
         }
 
+        // Reading a saved row is slow, so the first search copies every row. Copies
+        // keep the order of allItems and are replaced whenever their row changes.
+        var matchingRows: [ImportedWorkout]?
+        func firstMatch(for candidate: ImportedWorkout) -> HealthWorkoutInboxItem? {
+            let rows = matchingRows ?? allItems.map { matchingValues(of: $0) }
+            matchingRows = rows
+            return rows.firstIndex { sameLogicalWorkout($0, candidate) }.map { allItems[$0] }
+        }
         var inserted = 0
         for candidate in importedWorkouts
             where !deletedSet.contains(candidate.healthWorkoutUUID) {
@@ -350,7 +358,7 @@ enum WearableWorkoutInboxService {
 
             let matchingItem = itemsByUUID[candidate.healthWorkoutUUID] ??
                 deletionOwner ??
-                allItems.first(where: { sameLogicalWorkout($0, candidate) })
+                firstMatch(for: candidate)
 
             if matchingItem == nil,
                linkedSessionUUIDs.contains(candidate.healthWorkoutUUID) {
@@ -399,6 +407,9 @@ enum WearableWorkoutInboxService {
                     preferCandidateDetails: preferCandidateDetails
                 )
                 matchingItem.healthDeletionObservedAt = nil
+                if let index = allItems.firstIndex(where: { $0 === matchingItem }) {
+                    matchingRows?[index] = matchingValues(of: matchingItem)
+                }
                 updateLinkedSession(for: matchingItem, sessions: sessions)
                 for uuid in knownHealthWorkoutUUIDs(for: matchingItem) {
                     itemsByUUID[uuid] = matchingItem
@@ -422,6 +433,7 @@ enum WearableWorkoutInboxService {
             )
             context.insert(item)
             allItems.append(item)
+            matchingRows?.append(candidate)
             itemsByUUID[candidate.healthWorkoutUUID] = item
             inserted += 1
         }
@@ -684,6 +696,23 @@ enum WearableWorkoutInboxService {
             healthExternalUUID: normalizedMetadataString(
                 metadata?[HKMetadataKeyExternalUUID]
             )
+        )
+    }
+
+    private static func matchingValues(of item: HealthWorkoutInboxItem) -> ImportedWorkout {
+        ImportedWorkout(
+            healthWorkoutUUID: item.healthWorkoutUUID,
+            startDate: item.startDate,
+            endDate: item.endDate,
+            activityType: item.activityType,
+            duration: item.duration,
+            calories: item.calories,
+            avgHeartRate: item.avgHeartRate,
+            sourceName: item.sourceName,
+            sourceBundleIdentifier: item.sourceBundleIdentifier,
+            healthSyncIdentifier: item.healthSyncIdentifier,
+            healthSyncVersion: item.healthSyncVersion,
+            healthExternalUUID: item.healthExternalUUID
         )
     }
 
@@ -1066,7 +1095,7 @@ enum WearableWorkoutInboxService {
     }
 
     private static func sameLogicalWorkout(
-        _ item: HealthWorkoutInboxItem,
+        _ item: ImportedWorkout,
         _ candidate: ImportedWorkout
     ) -> Bool {
         if sameStableIdentity(

@@ -28,6 +28,7 @@ struct WearableInboxChecks {
         checkGroupingMatchesPairwiseReplay()
         checkEveryRuleIsGrouped()
         checkGroupedMergesMatchPairwise()
+        try checkImportsMatchOneAtATime()
         try await checkRepair()
         print("Wearable inbox: \(count) checks passed")
     }
@@ -258,6 +259,74 @@ struct WearableInboxChecks {
             rows.append(item)
         }
         return rows.shuffled(using: &random)
+    }
+
+    /// An import matches new workouts against copies of the saved rows. Importing one
+    /// workout at a time always starts from fresh copies, so both must save the same rows.
+    @MainActor static func checkImportsMatchOneAtATime() throws {
+        var merged = 0, inserted = 0
+        for seed in 1...300 {
+            var saved: [[String]] = []
+            for size in [Int.max, 1] {
+                let configuration = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+                let container = try ModelContainer(for: Schema(PersistenceController.legacyModelTypes), configurations: configuration)
+                let context = container.mainContext
+                let rows = relatedRows(UInt64(seed)), existing = rows.prefix(rows.count / 3)
+                let workout = WorkoutSession()
+                workout.id = UUID(uuidString: "00000000-0000-0000-0001-000000000001")!
+                context.insert(workout)
+                for item in existing {
+                    context.insert(item)
+                    try context.save()
+                }
+                var waiting = rows.dropFirst(existing.count).enumerated().map { index, item in
+                    Service.ImportedWorkout(healthWorkoutUUID: "new-\(index)", startDate: item.startDate, endDate: item.endDate,
+                        activityType: item.activityType, duration: item.duration, calories: item.calories, avgHeartRate: item.avgHeartRate,
+                        sourceName: item.sourceName, sourceBundleIdentifier: item.sourceBundleIdentifier,
+                        healthSyncIdentifier: item.healthSyncIdentifier, healthSyncVersion: item.healthSyncVersion,
+                        healthExternalUUID: item.healthExternalUUID)
+                }
+                let imported = waiting.count
+                while !waiting.isEmpty {
+                    check(Service.reconcileForUITesting(importedWorkouts: Array(waiting.prefix(size)), deleted: [],
+                                                        observedAt: Date(timeIntervalSinceReferenceDate: 0), context: context), "import saves")
+                    waiting = Array(waiting.dropFirst(size))
+                }
+                let after = try ModelContext(container).fetch(FetchDescriptor<Item>())
+                for item in after where item.healthWorkoutUUID.hasPrefix("new-") || item.createdAt.timeIntervalSinceReferenceDate > 1000 {
+                    item.createdAt = .distantPast
+                    if !existing.contains(where: { $0.id == item.id }) { item.id = workout.id }
+                }
+                saved.append(after.map(description).sorted() + ["\(workout.healthWorkoutUUID ?? "") \(workout.healthAvgHeartRate ?? 0)"])
+                if size == 1 {
+                    inserted += after.count - existing.count
+                    merged += imported - (after.count - existing.count)
+                }
+            }
+            guard saved[0] == saved[1] else {
+                return check(false, "seed \(seed): one batch saved\n\(saved[0].joined(separator: "\n"))\none at a time saved\n\(saved[1].joined(separator: "\n"))")
+            }
+        }
+        check(merged >= 100 && inserted >= 100, "random imports merge \(merged) and insert \(inserted)")
+
+        // Different sync identifiers keep these rows apart, and the new workout fits both.
+        for names in [["one", "two"], ["two", "one"]] {
+            let container = try ModelContainer(for: Schema(PersistenceController.legacyModelTypes),
+                                               configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+            for name in names {
+                let item = row(name, 0, source: "Oura")
+                item.healthSyncIdentifier = name
+                container.mainContext.insert(item)
+                try container.mainContext.save()
+            }
+            let start = Date(timeIntervalSinceReferenceDate: 60)
+            let workout = Service.ImportedWorkout(healthWorkoutUUID: "new", startDate: start, endDate: start.addingTimeInterval(1800),
+                activityType: "traditionalStrengthTraining", duration: 1800, calories: nil, avgHeartRate: nil, sourceName: "Oura",
+                sourceBundleIdentifier: nil, healthSyncIdentifier: nil, healthSyncVersion: nil, healthExternalUUID: nil)
+            Service.reconcileForUITesting(importedWorkouts: [workout], deleted: [], observedAt: start, context: container.mainContext)
+            let changed = try container.mainContext.fetch(FetchDescriptor<Item>()).filter { $0.alternateHealthWorkoutUUIDsRaw == "new" }
+            check(changed.map(\.healthWorkoutUUID) == [names[0]], "the first matching row takes a new workout")
+        }
     }
 
     @MainActor static func checkRepair() async throws {
