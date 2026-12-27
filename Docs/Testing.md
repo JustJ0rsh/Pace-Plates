@@ -6,14 +6,14 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 
 ## Start with the affected code
 
+If you changed how the upgrade from 2.5 checks its copies, also run `python3 -B scripts/run_upgrade_digest_checks.py`. It confirms that recovery journals already saved on phones still match.
+
 | If you changed | Run |
 | --- | --- |
 | Workout history, templates, units or exercise estimates | `python3 -B scripts/run_workout_statistics_checks.py` |
 | The last-set hint or an exercise's Recent History | `python3 -B scripts/run_exercise_lookup_checks.py` runs on this Mac and in temporary iOS 26.0, 26.5 and 27.0 simulators |
 | Saving a workout or recovering a draft | `bash scripts/test-workout-save.sh` |
 | Coach models and persistence rules | `python3 -B scripts/run_coach_repository_checks.py` |
-
-If you changed how the upgrade from 2.5 checks its copies, also run `python3 -B scripts/run_upgrade_digest_checks.py`. It confirms that recovery journals already saved on phones still match.
 | Run detail route preparation or its elevation and heart-rate charts | `bash scripts/test-elevation-profile.sh` |
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
