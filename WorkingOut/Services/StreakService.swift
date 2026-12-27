@@ -10,6 +10,9 @@ enum StreakService {
     nonisolated static let weeklyThresholds: [Int] = [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 54]
 
     static func refreshAndReport(using context: ModelContext) {
+        // Streaks are read only to report them. Opting in later loses nothing,
+        // because the next finish counts them again from saved history.
+        guard GameCenterService.shared.isCommunityAccessEnabled else { return }
         let counts = streaks(using: context)
         reportAchievements(dailyStreak: counts.daily, weeklyStreak: counts.weekly)
     }
