@@ -46,9 +46,22 @@ helpers = re.findall(r'^struct ElevationCalculator \{\n.*?^\}\n', view, re.M | r
 assert len(helpers) == 1, 'RunLogView.swift: expected one ElevationCalculator'
 elevation = out / 'ElevationCalculatorFixture.swift'
 elevation.write_text('import Foundation\n' + helpers[0])
-compile_sources = [*sources, stub, elevation, write_shim(ROOT, out)]
+# Health is unavailable here, so this copy of the service asks a stand-in that counts every query.
+service = ROOT / 'WorkingOut/Services/CardioWorkoutInboxService.swift'
+text = service.read_text()
+for old, new in [
+        ('HealthKitManager.shared', 'HealthStandIn.shared'),
+        ('    private static func loadDetails(\n        for item:', '    static func loadDetails(\n        for item:'),
+        # The rule before unused reads were skipped, so both can run on the same rows.
+        ('needed(by session: RunningSession?) -> Self {\n', 'needed(by session: RunningSession?) -> Self {\n'
+         '            if HealthStandIn.readsEverything { return .metricsAndRoute }\n')]:
+    assert old in text, f'CardioWorkoutInboxService.swift: expected {old!r}'
+    text = text.replace(old, new)
+stand_in = out / 'CardioWorkoutInboxServiceFixture.swift'
+stand_in.write_text(text)
+compile_sources = [*(p for p in sources if p != service), stand_in, stub, elevation, write_shim(ROOT, out)]
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
-command = ['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(out / 'module-cache'),
+command = ['xcrun', 'swiftc', '-wmo', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(out / 'module-cache'),
            *map(str, compile_sources), '-o', str(out / 'cardio-sync-checks')]
 with (out / 'compile.log').open('w') as log:
     subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)

@@ -33,15 +33,28 @@ enum CardioWorkoutInboxService {
         let distanceMeters: Double
         let calories: Double?
         let heartRate: HealthKitManager.WorkoutHeartRateSummary
-        let avgCadence: Double?
-        let maxCadence: Double?
-        let avgStrideLength: Double?
-        let verticalOscillation: Double?
-        let groundContactTime: Double?
-        let avgPower: Double?
-        let maxPower: Double?
-        let routeData: Data?
-        let elevation: (ascent: Double, descent: Double, min: Double, max: Double)?
+        var avgCadence: Double?
+        var maxCadence: Double?
+        var avgStrideLength: Double?
+        var verticalOscillation: Double?
+        var groundContactTime: Double?
+        var avgPower: Double?
+        var maxPower: Double?
+        var routeData: Data?
+        var elevation: (ascent: Double, descent: Double, min: Double, max: Double)?
+    }
+
+    /// What to read besides distance, calories and heart rate. An inbox item stores nothing more.
+    enum ExtraReads {
+        case none, metrics, metricsAndRoute
+
+        /// A run keeps the route and climb it already has, so its route is read only to fill a gap.
+        static func needed(by session: RunningSession?) -> Self {
+            guard let session else { return .none }
+            let missesRoute = session.totalAscent == nil || session.totalDescent == nil ||
+                session.minElevation == nil || session.maxElevation == nil || session.locations.isEmpty
+            return missesRoute ? .metricsAndRoute : .metrics
+        }
     }
 
     private struct WorkoutRepresentation {
@@ -70,7 +83,7 @@ enum CardioWorkoutInboxService {
         var fetchChanges: @MainActor (Int) async throws -> HealthKitManager.CardioWorkoutChanges
         var calories: @MainActor (HKWorkout) async -> Double?
         var heartRate: @MainActor (HKWorkout) async -> HealthKitManager.WorkoutHeartRateSummary
-        var details: @MainActor (CardioWorkoutInboxItem) async -> WorkoutDetails?
+        var details: @MainActor (CardioWorkoutInboxItem, ExtraReads) async -> WorkoutDetails?
         var workouts: @MainActor (Set<UUID>) async -> [HKWorkout]?
         var purgeCutoff: @MainActor () -> Date?
         var persistAnchor: @MainActor (HKQueryAnchor?) -> Void
@@ -85,7 +98,7 @@ enum CardioWorkoutInboxService {
                 },
                 calories: { try? await HealthKitManager.shared.activeEnergyKilocalories(for: $0) },
                 heartRate: { (try? await HealthKitManager.shared.heartRateSummary(for: $0)) ?? emptyHeartRateSummary },
-                details: { await loadDetails(for: $0) },
+                details: { await loadDetails(for: $0, reading: $1) },
                 workouts: { try? await HealthKitManager.shared.workoutsForUUIDs($0) },
                 purgeCutoff: { WearableWorkoutInboxService.localDataPurgeCutoffDate },
                 persistAnchor: { HealthKitManager.shared.persistCardioWorkoutAnchor($0) },
@@ -116,7 +129,7 @@ enum CardioWorkoutInboxService {
         authorize: (@MainActor () async throws -> Void)? = nil,
         fetchChanges: @escaping @MainActor () async throws -> HealthKitManager.CardioWorkoutChanges,
         beforeDetails: (@MainActor () async -> Void)? = nil,
-        details: (@MainActor (CardioWorkoutInboxItem) async -> WorkoutDetails?)? = nil,
+        details: (@MainActor (CardioWorkoutInboxItem, ExtraReads) async -> WorkoutDetails?)? = nil,
         workouts: @escaping @MainActor (Set<UUID>) async -> [HKWorkout]? = { _ in [] },
         attempts: CardioHealthAttemptStore? = nil,
         now: @escaping @MainActor () -> Date = { Date() },
@@ -127,7 +140,7 @@ enum CardioWorkoutInboxService {
                           stopsWithoutChanges: stopsWithoutChanges, dependencies: .init(
             authorize: authorize, fetchChanges: { _ in try await fetchChanges() },
             calories: { _ in nil }, heartRate: { _ in emptyHeartRateSummary },
-            details: { await beforeDetails?(); return await details?($0) },
+            details: { await beforeDetails?(); return await details?($0, $1) },
             workouts: workouts, purgeCutoff: { nil }, persistAnchor: persistAnchor,
             attempts: attempts ?? CardioHealthAttemptStore(url: nil), now: now
         ))
@@ -326,7 +339,7 @@ enum CardioWorkoutInboxService {
                     sameLogicalWorkout($0, candidate)
             }) {
                 merge(candidate, into: existing)
-                let details = await dependencies.details(existing)
+                let details = await dependencies.details(existing, .needed(by: linkedSession(for: existing, in: sessions)))
                 guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
                     return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil)
                 }
@@ -485,7 +498,7 @@ enum CardioWorkoutInboxService {
                 .isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
                 return
             }
-            let details = await dependencies.details(item)
+            let details = await dependencies.details(item, .needed(by: linkedSession(for: item, in: sessions)))
             guard WearableWorkoutInboxService
                 .isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
                 return
@@ -760,11 +773,21 @@ enum CardioWorkoutInboxService {
         _ = PersistenceSave.commit(context, action: "dismiss cardio Health activity")
     }
 
+    /// The run a refresh saves this item's details to.
+    private static func linkedSession(
+        for item: CardioWorkoutInboxItem,
+        in sessions: [RunningSession]
+    ) -> RunningSession? {
+        guard item.status == .linked, let id = item.linkedRunningSessionID else { return nil }
+        return sessions.first { $0.id == id }
+    }
+
     /// Evaluates every Health representation before selecting the one with the
     /// richest real heart-rate series. Extended metrics are then loaded only
     /// from that selected representation.
     private static func loadDetails(
-        for item: CardioWorkoutInboxItem
+        for item: CardioWorkoutInboxItem,
+        reading extra: ExtraReads = .metricsAndRoute
     ) async -> WorkoutDetails? {
         var representations: [WorkoutRepresentation] = []
         for uuid in knownHealthUUIDs(for: item).sorted() {
@@ -783,7 +806,8 @@ enum CardioWorkoutInboxService {
             .max() ?? 0
         return await loadDetails(
             for: selected,
-            distanceMeters: distanceMeters
+            distanceMeters: distanceMeters,
+            reading: extra
         )
     }
 
@@ -792,11 +816,10 @@ enum CardioWorkoutInboxService {
     ) async -> WorkoutRepresentation? {
         guard let workout = try? await HealthKitManager.shared
             .workoutForUUID(uuid) else { return nil }
-        let calories = positive(
-            try? await HealthKitManager.shared.activeEnergyKilocalories(for: workout)
-        )
-        let heartRate = (try? await HealthKitManager.shared
-            .heartRateSummary(for: workout)) ?? emptyHeartRateSummary
+        async let energy = try? HealthKitManager.shared.activeEnergyKilocalories(for: workout)
+        async let pulse = try? HealthKitManager.shared.heartRateSummary(for: workout)
+        let calories = positive(await energy)
+        let heartRate = await pulse ?? emptyHeartRateSummary
         return WorkoutRepresentation(
             healthWorkoutUUID: uuid,
             workout: workout,
@@ -887,19 +910,32 @@ enum CardioWorkoutInboxService {
 
     private static func loadDetails(
         for representation: WorkoutRepresentation,
-        distanceMeters: Double
+        distanceMeters: Double,
+        reading extra: ExtraReads
     ) async -> WorkoutDetails {
+        guard extra != .none else {
+            return WorkoutDetails(
+                healthWorkoutUUID: representation.healthWorkoutUUID,
+                sourceName: representation.sourceName,
+                sourceBundleIdentifier: representation.sourceBundleIdentifier,
+                distanceMeters: distanceMeters,
+                calories: representation.calories,
+                heartRate: representation.heartRate
+            )
+        }
         let workout = representation.workout
-        let cadence = try? await HealthKitManager.shared.cadenceStats(for: workout)
-        let avgStrideLength = try? await HealthKitManager.shared.averageStrideLength(for: workout)
-        let verticalOscillation = try? await HealthKitManager.shared.averageVerticalOscillation(for: workout)
-        let groundContactTime = try? await HealthKitManager.shared.averageGroundContactTime(for: workout)
-        let avgPower = try? await HealthKitManager.shared.averagePower(for: workout)
-        let maxPower = try? await HealthKitManager.shared.maxPower(for: workout)
+        // Independent reads of one workout, so wait for the slowest instead of the sum.
+        async let steps = try? HealthKitManager.shared.cadenceStats(for: workout)
+        async let avgStrideLength = try? HealthKitManager.shared.averageStrideLength(for: workout)
+        async let verticalOscillation = try? HealthKitManager.shared.averageVerticalOscillation(for: workout)
+        async let groundContactTime = try? HealthKitManager.shared.averageGroundContactTime(for: workout)
+        async let avgPower = try? HealthKitManager.shared.averagePower(for: workout)
+        async let maxPower = try? HealthKitManager.shared.maxPower(for: workout)
 
         var routeData: Data?
         var elevation: (ascent: Double, descent: Double, min: Double, max: Double)?
-        if let locations = try? await HealthKitManager.shared.routeLocations(for: workout),
+        if extra == .metricsAndRoute,
+           let locations = try? await HealthKitManager.shared.routeLocations(for: workout),
            !locations.isEmpty {
             let reduced = downsample(locations)
             let coordinates = reduced.map {
@@ -914,7 +950,8 @@ enum CardioWorkoutInboxService {
             elevation = ElevationCalculator.calculateElevationMetrics(from: coordinates)
         }
 
-        return WorkoutDetails(
+        let cadence = await steps
+        return await WorkoutDetails(
             healthWorkoutUUID: representation.healthWorkoutUUID,
             sourceName: representation.sourceName,
             sourceBundleIdentifier: representation.sourceBundleIdentifier,
