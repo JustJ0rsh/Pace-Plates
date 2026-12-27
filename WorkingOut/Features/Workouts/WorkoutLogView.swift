@@ -48,6 +48,7 @@ struct WorkoutLogView: View {
     @State private var historySearchText: String = ""
     @State private var historyRange: HistoryRange = .all
     @State private var historyCategory: String? = nil
+    @State private var historyRevision = 0
     @State private var lastWearableSyncAt: Date? = nil
     
     // Dynamic chart domain
@@ -198,6 +199,9 @@ struct WorkoutLogView: View {
         .onReceive(NotificationCenter.default.publisher(for: .healthKitWorkoutsDidChange)) { _ in
             Task { await WearableWorkoutInboxService.sync(context: modelContext) }
         }
+        .onAppear(perform: refreshActiveHistorySearch)
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in refreshActiveHistorySearch() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in refreshActiveHistorySearch() }
         .appBackground(AppTheme.gradientWorkouts)
             .foregroundColor(AppTheme.textColor)
             .navigationTitle("Workouts")
@@ -430,22 +434,16 @@ struct WorkoutLogView: View {
             return workoutSessions
         }
 
-        return workoutSessions.filter { session in
-            guard historyRange.contains(session.date) else { return false }
-            guard !query.isEmpty else { return true }
+        let sessions = historyRange == .all ? workoutSessions : workoutSessions.filter { historyRange.contains($0.date) }
+        guard !query.isEmpty else { return sessions }
+        _ = historyRevision
+        return WorkoutHistorySearch.results(in: sessions, matching: query, context: modelContext)
+    }
 
-            if session.title.localizedCaseInsensitiveContains(query) ||
-                (session.notes?.localizedCaseInsensitiveContains(query) ?? false)
-            {
-                return true
-            }
-
-            return (session.exerciseLogs ?? []).contains { log in
-                (log.exerciseName?.localizedCaseInsensitiveContains(query) ?? false) ||
-                    (log.exerciseDefinition?.name.localizedCaseInsensitiveContains(query) ?? false) ||
-                    (log.notes?.localizedCaseInsensitiveContains(query) ?? false)
-            }
-        }
+    /// Search asks the store about sets instead of observing each one, so it reruns when history changes.
+    private func refreshActiveHistorySearch() {
+        guard !historySearchText.isEmpty else { return }
+        historyRevision += 1
     }
 
     private func clearWorkoutHistoryFilters() {
