@@ -1608,7 +1608,7 @@ struct ExerciseCatalogSheet: View {
                     .font(.headline)
                     .padding(.top, 16)
 
-                let recent = lastThreeWorkouts(forExerciseName: name)
+                let recent = WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext)
                 if recent.isEmpty {
                     ContentUnavailableView(
                         "No History",
@@ -2121,22 +2121,5 @@ struct ExerciseCatalogSheet: View {
         pickedItems.removeAll { $0.normalizedName == normalized }
         preferences.setSaved(false, for: normalized)
         preferences.setEquipmentOverride(nil, for: normalized)
-    }
-
-    // MARK: - Confirmed History
-
-    private func lastThreeWorkouts(forExerciseName name: String) -> [(date: Date, sets: [WorkoutStatistics.ConfirmedHistorySet])] {
-        let normalizedTarget = ExerciseCatalogMetadata.normalize(name)
-        let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        let sessions = (try? modelContext.fetch(descriptor)) ?? []
-        var result: [(Date, [WorkoutStatistics.ConfirmedHistorySet])] = []
-        for s in sessions {
-            let sets = WorkoutStatistics.confirmedHistorySets(in: s, normalizedExerciseName: normalizedTarget)
-            if !sets.isEmpty {
-                result.append((s.date, sets))
-            }
-            if result.count >= 3 { break }
-        }
-        return result
     }
 }
