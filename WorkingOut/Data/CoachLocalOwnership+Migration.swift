@@ -560,7 +560,19 @@ extension CoachLocalOwnership {
         return (names, hash(Data((names.joined(separator: "|") + ":" + rows.sorted().joined()).utf8)))
     }
 
-    private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    /// Runs once per stored row, so it avoids `String(format:)`. Saved recovery
+    /// journals hold this exact lowercase text; changing it strands them.
+    private static func hash(_ data: Data) -> String {
+        var text: [UInt8] = []
+        text.reserveCapacity(64)
+        for byte in SHA256.hash(data: data) {
+            text.append(hexDigits[Int(byte >> 4)])
+            text.append(hexDigits[Int(byte & 15)])
+        }
+        return String(decoding: text, as: UTF8.self)
+    }
 
     private static func assetDigest(_ store: URL) throws -> String {
         assetFingerprintDigest(try assetFingerprints(store))
