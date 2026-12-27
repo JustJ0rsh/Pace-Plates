@@ -701,7 +701,7 @@ enum DataBackupService {
         let existingConversationIDs = Set(try context.fetch(FetchDescriptor<AIConversation>()).map(\.id))
         let existingTemplateIDs = Set(try context.fetch(FetchDescriptor<WorkoutTemplate>()).map(\.id))
         let existingTemplateExerciseIDs = Set(try context.fetch(FetchDescriptor<TemplateExercise>()).map(\.id))
-        var existingInboxItems = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
+        let existingInboxItems = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
         func knownHealthWorkoutUUIDs(
             primary: String,
             alternatesRaw: String?
@@ -1132,7 +1132,6 @@ enum DataBackupService {
         }
 
         let inboxDTOs = file.healthWorkoutInboxItems ?? []
-        var remainingInboxIndices = Array(inboxDTOs.indices)
 
         func inboxStatusPriority(_ statusRaw: String) -> Int {
             switch statusRaw {
@@ -1431,8 +1430,44 @@ enum DataBackupService {
             canonical.healthDeletionObservedAt = nil
         }
 
-        while let seedIndex = remainingInboxIndices.first {
-            remainingInboxIndices.removeFirst()
+        func inboxKeys(id: UUID, primary: String, alternatesRaw: String?) -> Set<InboxMatchKey> {
+            Set(knownHealthWorkoutUUIDs(primary: primary, alternatesRaw: alternatesRaw).map(InboxMatchKey.healthUUID))
+                .union([.id(id)])
+        }
+        let inboxDTOKeys = inboxDTOs.map {
+            inboxKeys(id: $0.id, primary: $0.healthWorkoutUUID, alternatesRaw: $0.alternateHealthWorkoutUUIDsRaw)
+        }
+        var inboxDTOIndicesByKey: [InboxMatchKey: [Int]] = [:]
+        for (index, keys) in inboxDTOKeys.enumerated() {
+            for key in keys { inboxDTOIndicesByKey[key, default: []].append(index) }
+        }
+        var inboxRows = InboxRowLookup(existingInboxItems) {
+            inboxKeys(id: $0.id, primary: $0.healthWorkoutUUID, alternatesRaw: $0.alternateHealthWorkoutUUIDsRaw)
+        }
+        var groupedInboxIndices: Set<Int> = []
+
+        for seedIndex in inboxDTOs.indices where !groupedInboxIndices.contains(seedIndex) {
+            // Everything reachable from the seed through shared keys. The
+            // expansion below still decides what joins, in its usual order.
+            var reachableIndices: Set<Int> = [seedIndex]
+            var reachedKeys = inboxDTOKeys[seedIndex]
+            var pendingKeys = Array(reachedKeys)
+            while let key = pendingKeys.popLast() {
+                var linkedKeys: Set<InboxMatchKey> = []
+                for index in inboxDTOIndicesByKey[key] ?? []
+                where !groupedInboxIndices.contains(index) && reachableIndices.insert(index).inserted {
+                    linkedKeys.formUnion(inboxDTOKeys[index])
+                }
+                for item in inboxRows.rows(sharing: [key]) {
+                    linkedKeys.formUnion(inboxRows.keys(item))
+                }
+                for linkedKey in linkedKeys where reachedKeys.insert(linkedKey).inserted {
+                    pendingKeys.append(linkedKey)
+                }
+            }
+            let reachableItems = inboxRows.rows(sharing: reachedKeys)
+            var remainingInboxIndices = reachableIndices.subtracting([seedIndex]).sorted()
+
             var componentIndices = [seedIndex]
             var combinedIDs = Set([inboxDTOs[seedIndex].id])
             var combinedUUIDs = knownHealthWorkoutUUIDs(
@@ -1470,7 +1505,7 @@ enum DataBackupService {
                     didExpandComponent = true
                 }
 
-                for item in existingInboxItems {
+                for item in reachableItems {
                     let objectID = ObjectIdentifier(item)
                     guard !matchingExistingObjectIDs.contains(objectID) else {
                         continue
@@ -1493,6 +1528,8 @@ enum DataBackupService {
                 }
             }
 
+            groupedInboxIndices.formUnion(componentIndices)
+
             if !matchingExistingItems.isEmpty {
                 let orderedExistingItems = matchingExistingItems.sorted {
                     prefersInboxItem($0, over: $1)
@@ -1506,7 +1543,7 @@ enum DataBackupService {
                 for duplicate in orderedExistingItems.dropFirst() {
                     mergeInboxFields(from: duplicate, into: canonical)
                     context.delete(duplicate)
-                    existingInboxItems.removeAll { $0 === duplicate }
+                    inboxRows.remove(duplicate)
                 }
                 for dto in componentIndices
                     .map({ inboxDTOs[$0] })
@@ -1522,6 +1559,7 @@ enum DataBackupService {
                     .subtracting([primary])
                     .sorted()
                     .joined(separator: "\n")
+                inboxRows.index(canonical)
                 continue
             }
 
@@ -1564,10 +1602,10 @@ enum DataBackupService {
                 mergeInboxFields(from: donor, into: item)
             }
             context.insert(item)
-            existingInboxItems.append(item)
+            inboxRows.index(item)
         }
 
-        var existingCardioInboxItems = try context.fetch(
+        let existingCardioInboxItems = try context.fetch(
             FetchDescriptor<CardioWorkoutInboxItem>()
         )
 
@@ -2064,8 +2102,55 @@ enum DataBackupService {
         for item in existingCardioInboxItems where !preservePhysicalRows {
             normalizeCardioLinks(item)
         }
+
+        // One key for each way cardioItemsMatch and cardioItemMatchesDTO can
+        // return true, normalized as those rules normalize it.
+        func cardioKeys(
+            id: UUID,
+            healthUUIDs: Set<String>,
+            versionLedgerRaw: String?,
+            sourceName: String?,
+            sourceBundle: String?,
+            syncIdentifier: String?,
+            externalUUID: String?
+        ) -> Set<InboxMatchKey> {
+            var keys = Set(healthUUIDs.map(InboxMatchKey.healthUUID))
+            keys.insert(.id(id))
+            keys.formUnion(cardioSyncVersionLedger(versionLedgerRaw).keys.map(InboxMatchKey.versionLedger))
+            if let source = inboxSourceIdentity(name: sourceName, bundle: sourceBundle) {
+                if let sync = normalizedInboxString(syncIdentifier)?.lowercased() {
+                    keys.insert(.syncIdentifier(source: source, value: sync))
+                }
+                if let external = normalizedInboxString(externalUUID)?.lowercased() {
+                    keys.insert(.externalUUID(source: source, value: external))
+                }
+            }
+            return keys
+        }
+        var cardioRows = InboxRowLookup(existingCardioInboxItems) {
+            cardioKeys(
+                id: $0.id,
+                healthUUIDs: CardioWorkoutInboxService.knownHealthUUIDs(for: $0),
+                versionLedgerRaw: $0.healthSyncVersionsByStableIdentityRaw,
+                sourceName: $0.sourceName,
+                sourceBundle: $0.sourceBundleIdentifier,
+                syncIdentifier: $0.healthSyncIdentifier,
+                externalUUID: $0.healthExternalUUID
+            )
+        }
         for dto in file.cardioWorkoutInboxItems ?? [] {
-            let directMatches = existingCardioInboxItems.filter {
+            let directMatches = cardioRows.rows(sharing: cardioKeys(
+                id: dto.id,
+                healthUUIDs: cardioUUIDs(
+                    primary: dto.healthWorkoutUUID,
+                    alternatesRaw: dto.alternateHealthWorkoutUUIDsRaw
+                ),
+                versionLedgerRaw: dto.healthSyncVersionsByStableIdentityRaw,
+                sourceName: dto.sourceName,
+                sourceBundle: dto.sourceBundleIdentifier,
+                syncIdentifier: dto.healthSyncIdentifier,
+                externalUUID: dto.healthExternalUUID
+            )).filter {
                 cardioItemMatchesDTO($0, dto)
             }
             let canonical: CardioWorkoutInboxItem
@@ -2085,7 +2170,7 @@ enum DataBackupService {
                 for duplicate in directMatches where duplicate !== canonical {
                     mergeCardioFields(from: duplicate, into: canonical)
                     context.delete(duplicate)
-                    existingCardioInboxItems.removeAll { $0 === duplicate }
+                    cardioRows.remove(duplicate)
                 }
                 mergeCardioFields(from: dto, into: canonical)
             } else {
@@ -2131,21 +2216,22 @@ enum DataBackupService {
                 item.linkedRunningSessionID = resolvedLinkedID
                 item.createdAt = dto.createdAt
                 context.insert(item)
-                existingCardioInboxItems.append(item)
                 canonical = item
             }
+            cardioRows.index(canonical)
 
             // Collapse any transitive bridge exposed by the DTO's aliases or
             // stable identity, independent of backup/fetch ordering.
             var mergedAnotherItem = true
             while mergedAnotherItem {
                 mergedAnotherItem = false
-                if let duplicate = existingCardioInboxItems.first(where: {
+                if let duplicate = cardioRows.rows(sharing: cardioRows.keys(canonical)).first(where: {
                     $0 !== canonical && cardioItemsMatch($0, canonical)
                 }) {
                     mergeCardioFields(from: duplicate, into: canonical)
                     context.delete(duplicate)
-                    existingCardioInboxItems.removeAll { $0 === duplicate }
+                    cardioRows.remove(duplicate)
+                    cardioRows.index(canonical)
                     mergedAnotherItem = true
                 }
             }
@@ -2154,6 +2240,54 @@ enum DataBackupService {
         try file.coach?.restore(context: context)
         try requireLocalRestoreDestination(context, generation: generation)
         if save { try context.save() }
+    }
+
+    /// A value two inbox records must share before a restore can treat them as one workout.
+    private enum InboxMatchKey: Hashable {
+        case id(UUID)
+        case healthUUID(String)
+        case versionLedger(String)
+        case syncIdentifier(source: String, value: String)
+        case externalUUID(source: String, value: String)
+    }
+
+    /// Finds the inbox rows worth comparing. It only narrows the rows tried: the
+    /// match rules still decide, so every rule needs a key here, and an outdated
+    /// key costs one extra comparison.
+    private struct InboxRowLookup<Row: AnyObject> {
+        let keys: (Row) -> Set<InboxMatchKey>
+        private var nextPosition = 0
+        private var positions: [ObjectIdentifier: Int] = [:]
+        private var rowsByPosition: [Int: Row] = [:]
+        private var positionsByKey: [InboxMatchKey: Set<Int>] = [:]
+
+        init(_ rows: [Row], keys: @escaping (Row) -> Set<InboxMatchKey>) {
+            self.keys = keys
+            rows.forEach { index($0) }
+        }
+
+        /// Adds a row at the end, or refreshes the keys of one already here. Call after changing a row.
+        mutating func index(_ row: Row) {
+            let position = positions[ObjectIdentifier(row)] ?? nextPosition
+            if position == nextPosition {
+                nextPosition += 1
+                positions[ObjectIdentifier(row)] = position
+                rowsByPosition[position] = row
+            }
+            for key in keys(row) { positionsByKey[key, default: []].insert(position) }
+        }
+
+        mutating func remove(_ row: Row) {
+            guard let position = positions.removeValue(forKey: ObjectIdentifier(row)) else { return }
+            rowsByPosition[position] = nil
+        }
+
+        /// Rows holding any of these keys, in the order they were added.
+        func rows(sharing keys: Set<InboxMatchKey>) -> [Row] {
+            keys.reduce(into: Set<Int>()) { $0.formUnion(positionsByKey[$1] ?? []) }
+                .sorted()
+                .compactMap { rowsByPosition[$0] }
+        }
     }
 
     /// Coach records require a local Coach configuration. Legacy records follow
