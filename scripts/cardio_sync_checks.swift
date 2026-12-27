@@ -35,6 +35,9 @@ struct CardioSyncChecks {
         try await checkDeletionsAndPruning()
         try await checkFailedAndInterruptedSyncs()
         try await checkAttemptFile()
+        try await checkObserverSyncStopsEarly()
+        try await checkObserverSyncStaysComplete()
+        try await checkOverlappingRequests()
         print(failures == 0 ? "Cardio sync: \(count) checks passed" : "Cardio sync: \(failures) of \(count) checks failed")
         exit(failures == 0 ? 0 : 1)
     }
@@ -89,18 +92,21 @@ struct CardioSyncChecks {
     /// Runs one sync and records which records it asked Health about.
     @discardableResult
     static func sync(_ store: Store, _ attempts: CardioHealthAttemptStore, force: Bool = true, now: Date = Date(),
+                     observer: Bool = false, added: [[HKWorkout]] = [],
                      deleted: [UUID] = [], details: Service.WorkoutDetails? = nil,
+                     whileFetching: @escaping @MainActor () async throws -> Void = {},
                      whileReading: @escaping @MainActor () -> Void = {},
-                     workouts: [HKWorkout]? = []) async -> (details: [UUID], workouts: Set<UUID>, error: String?, anchors: Int) {
-        var detailIDs: [UUID] = [], workoutIDs: Set<UUID> = [], anchors = 0
+                     workouts: [HKWorkout]? = []) async
+        -> (details: [UUID], workouts: Set<UUID>, error: String?, anchors: Int, stoppedEarly: Bool, inserted: Int) {
+        var detailIDs: [UUID] = [], workoutIDs: Set<UUID> = [], anchors = 0, pages = added.makeIterator()
         let authorize: (@MainActor () async throws -> Void)? = force ? {} : nil
         let result = await Service.syncForStorageRegression(
-            context: store.context, authorize: authorize,
-            fetchChanges: { .init(added: [], deleted: deleted.map { .init(uuid: $0.uuidString, syncIdentifier: nil, syncVersion: nil) }, newAnchor: nil) },
+            context: store.context, stopsWithoutChanges: observer, authorize: authorize,
+            fetchChanges: { try await whileFetching(); return .init(added: pages.next() ?? [], deleted: deleted.map { .init(uuid: $0.uuidString, syncIdentifier: nil, syncVersion: nil) }, newAnchor: nil) },
             details: { detailIDs.append($0.id); return details },
-            workouts: { workoutIDs = $0; whileReading(); return workouts },
+            workouts: { workoutIDs.formUnion($0); whileReading(); return workouts },
             attempts: attempts, now: { now }, persistAnchor: { _ in anchors += 1 })
-        return (detailIDs, workoutIDs, result.errorMessage, anchors)
+        return (detailIDs, workoutIDs, result.errorMessage, anchors, result.stoppedEarly, result.inserted)
     }
 
     static func history(_ store: Store, _ size: Int) throws -> [(run: RunningSession, item: Item, health: UUID)] {
@@ -357,6 +363,81 @@ struct CardioSyncChecks {
         let memory = CardioHealthAttemptStore(url: blocked.appendingPathComponent("attempts.plist"))
         let first = await sync(store, memory), second = await sync(store, memory, now: Date().addingTimeInterval(60))
         check(first.anchors == 1 && first.workouts.union(second.workouts).count == 60, "batches still rotate when the file cannot be written")
+    }
+
+    // MARK: Observer syncs, which the user did not ask for
+
+    static func checkObserverSyncStopsEarly() async throws {
+        let store = try Store("observer"), url = file("observer"), attempts = CardioHealthAttemptStore(url: url)
+        let rows = try history(store, 20)
+        let before = store.changedRows()
+        let quiet = await sync(store, attempts, observer: true)
+        check(quiet.stoppedEarly && quiet.error == nil && quiet.workouts.isEmpty && quiet.details.isEmpty,
+              "an observer sync with no workout changes asks Health about no saved records")
+        check(quiet.anchors == 1, "stopping early still advances the anchor")
+        check(store.changedRows() == before && attempts.attempts == .init(), "stopping early records no attempts, so nothing becomes less due")
+        for force in [true, false] {
+            let asked = await sync(store, attempts, force: force, now: Date().addingTimeInterval(force ? 0 : 2 * day))
+            check(!asked.stoppedEarly && asked.workouts == Set(rows.map(\.health)), "a refresh the user asked for never stops early (force \(force))")
+        }
+    }
+
+    static func checkObserverSyncStaysComplete() async throws {
+        let store = try Store("observer-full"), attempts = CardioHealthAttemptStore(url: nil)
+        let rows = try history(store, 60)
+        let removed = await sync(store, attempts, observer: true, deleted: [rows[0].health])
+        let id = rows[0].item.id
+        let marked = try ModelContext(store.container).fetch(FetchDescriptor<Item>(predicate: #Predicate { $0.id == id })).first
+        check(!removed.stoppedEarly && !removed.workouts.isEmpty && marked?.healthDeletionObservedAt != nil, "a deleted workout gets a full sync")
+
+        // 50 workouts fill the first page. The empty second page behaves as it did before.
+        let page = (0..<50).map { workout(5000, Date().addingTimeInterval(-Double($0 + 100) * day)) }
+        let paged = await sync(store, attempts, observer: true, added: [page])
+        check(!paged.stoppedEarly && paged.inserted == 50 && paged.anchors == 2, "new workouts are all imported and the backlog is drained")
+
+        let recent = item(UUID(), Date().addingTimeInterval(-3600))
+        store.context.insert(recent)
+        let complete: (Item) -> Void = { $0.avgHeartRate = 140; $0.maxHeartRate = 170; $0.minHeartRate = 90; $0.calories = 300; $0.distanceMeters = 5000 }
+        let gaps: [(String, (Item) -> Void)] = [
+            ("average heart rate", { $0.avgHeartRate = nil }), ("maximum heart rate", { $0.maxHeartRate = nil }),
+            ("minimum heart rate", { $0.minHeartRate = nil }), ("calories", { $0.calories = nil }), ("distance", { $0.distanceMeters = 0 })]
+        for (name, gap) in gaps {
+            complete(recent); gap(recent)
+            try store.context.save()
+            let asked = await sync(store, attempts, observer: true)
+            check(!asked.stoppedEarly && !asked.workouts.isEmpty, "a recent workout without \(name) keeps getting checked")
+        }
+        recent.status = .dismissed
+        try store.context.save()
+        var asked = await sync(store, attempts, observer: true)
+        check(asked.stoppedEarly, "a dismissed workout does not keep the sync running")
+        recent.status = .pending
+        try store.context.save()
+        asked = await sync(store, attempts, now: Date().addingTimeInterval(3 * day), observer: true)
+        check(asked.stoppedEarly, "a workout that never gets metrics stops counting after two days")
+
+        struct Unavailable: Error {}
+        let failed = await sync(store, attempts, observer: true, whileFetching: { throw Unavailable() })
+        check(failed.error != nil && !failed.stoppedEarly && failed.anchors == 0, "a failed Health query is still reported")
+        let purged = await sync(store, attempts, observer: true, whileFetching: { WearableWorkoutInboxService.prepareForLocalDataPurge() })
+        check(purged.anchors == 0 && purged.workouts.isEmpty, "a purge during the query keeps the anchor")
+    }
+
+    static func checkOverlappingRequests() async throws {
+        let store = try Store("overlap"), attempts = CardioHealthAttemptStore(url: nil)
+        _ = try history(store, 20)
+        for force in [true, false] {
+            var second: (stoppedEarly: Bool, anchors: Int)?
+            let first = await sync(store, attempts, observer: true, whileFetching: {
+                let asked = await sync(store, attempts, force: force)
+                second = (asked.stoppedEarly, asked.anchors)
+            })
+            check(second?.stoppedEarly == false && second?.anchors == 0 && !first.stoppedEarly && !first.workouts.isEmpty,
+                  "a refresh asked for during an observer sync makes that sync complete (force \(force))")
+        }
+        var second: Bool?
+        let first = await sync(store, attempts, observer: true, whileFetching: { second = await sync(store, attempts, observer: true).stoppedEarly })
+        check(first.stoppedEarly && second == true, "two observer syncs both report that no full refresh ran")
     }
 }
 
