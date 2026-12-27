@@ -574,6 +574,19 @@ enum CardioWorkoutInboxService {
         return first
     }
 
+    /// Every run `rankedCandidates` can accept. Loading more is costly: a row can carry its whole route.
+    static func candidateDescriptor(for item: CardioWorkoutInboxItem) -> FetchDescriptor<RunningSession> {
+        let start = item.endDate.addingTimeInterval(-candidateWindow), end = item.endDate.addingTimeInterval(candidateWindow)
+        return FetchDescriptor(predicate: #Predicate { $0.date >= start && $0.date <= end },
+                               sortBy: [SortDescriptor(\.date, order: .reverse)])
+    }
+
+    /// The runs suggested for these items.
+    static func suggestionDescriptor(for items: [CardioWorkoutInboxItem]) -> FetchDescriptor<RunningSession> {
+        let ids = items.compactMap(\.suggestedRunningSessionID)
+        return FetchDescriptor(predicate: #Predicate { ids.contains($0.id) }, sortBy: [SortDescriptor(\.date, order: .reverse)])
+    }
+
     static func rankedCandidates(
         for item: CardioWorkoutInboxItem,
         in sessions: [RunningSession]

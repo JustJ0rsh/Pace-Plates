@@ -17,9 +17,6 @@ struct CardioInboxView: View {
     )
     private var pendingItems: [CardioWorkoutInboxItem]
 
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)])
-    private var runningSessions: [RunningSession]
-
     @State private var linkingItem: CardioWorkoutInboxItem?
     @State private var itemPendingDismissal: CardioWorkoutInboxItem?
     @State private var createdSession: RunningSession?
@@ -39,23 +36,25 @@ struct CardioInboxView: View {
                 } else if pendingItems.isEmpty {
                     emptyState
                 } else {
-                    ForEach(pendingItems) { item in
-                        let suggestion = runningSessions.first {
-                            $0.id == item.suggestedRunningSessionID
+                    SuggestedRuns(items: pendingItems) { suggestedRuns in
+                        ForEach(pendingItems) { item in
+                            let suggestion = suggestedRuns.first {
+                                $0.id == item.suggestedRunningSessionID
+                            }
+                            CardioInboxRow(
+                                item: item,
+                                suggestedSession: suggestion,
+                                distanceUnit: distanceUnit,
+                                isWorking: workingItemID == item.id,
+                                onLinkSuggested: {
+                                    guard let suggestion else { return }
+                                    link(item, to: suggestion)
+                                },
+                                onReview: { linkingItem = item },
+                                onCreate: { createActivity(from: item) },
+                                onDismiss: { itemPendingDismissal = item }
+                            )
                         }
-                        CardioInboxRow(
-                            item: item,
-                            suggestedSession: suggestion,
-                            distanceUnit: distanceUnit,
-                            isWorking: workingItemID == item.id,
-                            onLinkSuggested: {
-                                guard let suggestion else { return }
-                                link(item, to: suggestion)
-                            },
-                            onReview: { linkingItem = item },
-                            onCreate: { createActivity(from: item) },
-                            onDismiss: { itemPendingDismissal = item }
-                        )
                     }
                 }
 
@@ -368,21 +367,37 @@ private struct CardioInboxRow: View {
     }
 }
 
+private struct SuggestedRuns<Content: View>: View {
+    @Query private var runs: [RunningSession]
+    private let content: ([RunningSession]) -> Content
+
+    init(items: [CardioWorkoutInboxItem], @ViewBuilder content: @escaping ([RunningSession]) -> Content) {
+        _runs = Query(CardioWorkoutInboxService.suggestionDescriptor(for: items))
+        self.content = content
+    }
+
+    var body: some View { content(runs) }
+}
+
 private struct CardioLinkPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     let item: CardioWorkoutInboxItem
 
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)])
-    private var allSessions: [RunningSession]
+    @Query private var nearbySessions: [RunningSession]
 
     @State private var linkingSessionID: UUID?
     @State private var errorMessage: String?
 
+    init(item: CardioWorkoutInboxItem) {
+        self.item = item
+        _nearbySessions = Query(CardioWorkoutInboxService.candidateDescriptor(for: item))
+    }
+
     private var candidates: [RunningSession] {
         CardioWorkoutInboxService.rankedCandidates(
             for: item,
-            in: allSessions
+            in: nearbySessions
         )
     }
 

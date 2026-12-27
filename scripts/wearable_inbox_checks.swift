@@ -27,6 +27,7 @@ struct WearableInboxChecks {
         checkMergesInheritTheirGroup()
         checkGroupingMatchesPairwiseReplay()
         try await checkRepair()
+        try CardioInboxRunChecks.run(check: check)
         print("Wearable inbox: \(count) checks passed")
     }
 
