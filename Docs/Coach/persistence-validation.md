@@ -25,7 +25,7 @@ This is a non-destructive local-copy implementation. It does not prove physical-
 
 ## Photo files
 
-Selected images are processed individually. Sources are bounded at 25 MiB and 64 megapixels before full decoding. The retained JPEG has a 2,048-pixel maximum edge; its thumbnail has a 512-pixel maximum edge. Pixel re-encoding normalizes orientation and excludes source location metadata. Imports copy into app-owned local storage and never change the original Photos asset.
+Selected images are processed individually. Sources are bounded at 25 MiB and 64 megapixels before full decoding. The retained JPEG has a 2,048-pixel maximum edge; its thumbnail has a 512-pixel maximum edge. Pixel re-encoding normalizes orientation and excludes source location metadata. Backups omit the thumbnail; a restored photo shows a 512-pixel copy decoded in memory, and no new file is written. Imports copy into app-owned local storage and never change the original Photos asset.
 
 Import/delete journals record the exact app-owned asset identity. Launch recovery checks those journals and preserves assets referenced by committed metadata. It only removes old UUID-named unreferenced artifacts from the dedicated staging directory; it does not sweep ordinary photos.
 
