@@ -1262,6 +1262,7 @@ struct SettingsView: View {
         weights.forEach { modelContext.delete($0) }
         try modelContext.save()
         WearableWorkoutInboxService.completeLocalDataPurge()
+        CardioHealthAttemptStore.shared.clear()
         if CoachPersistence.isLocal(modelContext) {
             try CoachDeletionService.removeAssetsAfterPurge()
             CoachRestNotifications.cancelAll()
