@@ -326,8 +326,11 @@ import SQLite3
     }
 
     @MainActor private static func checkPreviousResults(in directory: URL, schema: Schema, _ require: (Bool, String) throws -> Void) async throws {
-        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.configurationName,
-            schema: schema, url: directory.appendingPathComponent("previous.store"), cloudKitDatabase: .none)])
+        func open() throws -> ModelContainer {
+            try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.configurationName,
+                schema: schema, url: directory.appendingPathComponent("previous.store"), cloudKitDatabase: .none)])
+        }
+        let container = try open()
         let context = container.mainContext
         context.autosaveEnabled = false
         let now = Date(timeIntervalSince1970: 1_700_000_000), corrupt = Data("{".utf8)
@@ -366,6 +369,45 @@ import SQLite3
         try require(try await shown([squat, new]) == [[5, 6]], "previous sets come from the newest earlier completed session with comparable work")
         try require(try await shown([squat, exercise("d", "squat")]) == [[5, 6, 5, 6]], "an exercise prescribed twice gets its previous sets each time")
         try require(try await shown([squat, row]) == [[5, 6], [5, 6, 8]], "work older than the first read is added once all history is read")
+
+        // A second container on the same store stands in for an import while the screen is open.
+        let imported = ModelContext(try open())
+        imported.autosaveEnabled = false
+        func change(daysAgo: Int, _ edit: (CoachSessionExecution) throws -> Void) throws {
+            let date = now.addingTimeInterval(Double(-daysAgo) * 86_400)
+            try imported.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate { $0.startedAt == date })).forEach(edit)
+            try imported.save()
+        }
+        func replace(_ results: [CoachSetResult]) -> (CoachSessionExecution) throws -> Void {
+            { var snapshot = CoachExecutionSnapshot(); snapshot.setResults = results; $0.snapshotData = try JSONEncoder().encode(snapshot) }
+        }
+        try change(daysAgo: 20, replace([set("row", 9)]))
+        try require(try await shown([row]).last == [9], "an old session edited by an import is read again")
+        try change(daysAgo: 18, replace([set("row", 10)]))
+        try require(try await shown([row]).last == [10], "a newer session filled in by an import takes over")
+        try change(daysAgo: 18) { imported.delete($0) }
+        try require(try await shown([row]).last == [9], "a session deleted by an import is no longer shown")
+        try change(daysAgo: 20, replace([set("row", 8)]))
+
+        // Four sessions share each date, across several batches.
+        let tied = (0..<60).map { exercise("t\($0)", "tied-\($0 % 15)") }
+        for index in 0..<60 { try session(daysAgo: 30 + index / 4, [set("tied-\(index % 15)", index)]) }
+        try context.save()
+        let everything = CoachPreviousResults(exercises: tied, before: now)
+        try require(try await everything.all(in: container) == everything.all(in: context), "reading in batches keeps the order of one read, ties included")
+
+        // Leaving the screen cancels the read. Its late answer must not reach a screen that loads again.
+        // The main actor stays busy until the read has finished, then cancels before the answer arrives.
+        var late: [[Int?]] = []
+        var left: Task<Void, Error>?
+        left = Task { @MainActor in
+            try await CoachPreviousResults(exercises: [squat, row], before: now).load(in: context) { answer in
+                late.append(answer.map(\.reps))
+                if late.count == 1 { Task { @MainActor in Thread.sleep(forTimeInterval: 0.5); left?.cancel() } }
+            }
+        }
+        let outcome = await left!.result
+        try require(late == [[5, 6]] && (try? outcome.get()) == nil, "a cancelled read shows nothing more")
 
         old.snapshotData = nil
         try require(try await shown([row]) == [[]], "unsaved session changes are read from the screen's own context")

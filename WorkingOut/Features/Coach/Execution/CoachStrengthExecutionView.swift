@@ -10,6 +10,7 @@ struct CoachStrengthExecutionView: View {
     @State private var snapshot = CoachExecutionSnapshot()
     @State private var editing: SetEditorRequest?
     @State private var error: String?
+    @State private var historyError: String?
     @Environment(\.dismiss) private var dismiss
     @State private var closeSave = WorkoutSaveBoundary()
     @State private var didLoad = false
@@ -106,7 +107,7 @@ struct CoachStrengthExecutionView: View {
             }
         }
         .task { await load() }
-        .sheet(item: $editing) { request in
+        .sheet(item: $editing, onDismiss: showHistoryError) { request in
             NavigationStack {
                 CoachSetEditor(request: request) { result in
                     if let index = snapshot.setResults.firstIndex(where: { $0.id == result.id }) { snapshot.setResults[index] = result }
@@ -140,8 +141,15 @@ struct CoachStrengthExecutionView: View {
         } catch {
             guard !Task.isCancelled else { return }
             previous = shown
-            self.error = error.localizedDescription
+            historyError = error.localizedDescription
+            if editing == nil { showHistoryError() }
         }
+    }
+    /// History can finish loading while a set is being edited. Its alert waits for the editor to close.
+    private func showHistoryError() {
+        guard let historyError else { return }
+        error = historyError
+        self.historyError = nil
     }
     private func save() {
         do { try CoachExecutionCoordinator.save(snapshot, execution: execution, context: context) }
