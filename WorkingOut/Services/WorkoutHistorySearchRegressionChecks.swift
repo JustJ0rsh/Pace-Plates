@@ -94,7 +94,8 @@ enum WorkoutHistorySearchRegressionChecks {
             configurations: ModelConfiguration(url: directory.appendingPathComponent("fixture.store"), cloudKitDatabase: .none))
         let importer = ModelContext(importContainer)
         importer.autosaveEnabled = false
-        let imported = try importer.fetch(FetchDescriptor<ExerciseLog>(sortBy: [SortDescriptor(\.id)]))
+        // The workout added above is not among the searched sessions, so its set must stay unchanged.
+        let imported = try importer.fetch(FetchDescriptor<ExerciseLog>(sortBy: [SortDescriptor(\.id)])).filter { $0.id != addedLog.id }
         func checkImport(_ query: String, _ change: String, _ apply: () throws -> Void) throws {
             try apply()
             try importer.save()
