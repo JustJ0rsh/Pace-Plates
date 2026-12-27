@@ -57,7 +57,72 @@ struct RouteSpeedScale: Sendable, Equatable {
     }
 }
 
-/// Everything the run detail map needs, computed from a session's stored route
+/// Limits how many marks a line chart draws. Swift Charts lays out every mark on
+/// the main thread, and a phone chart is only a few hundred points wide.
+enum ChartThinning {
+    static let buckets = 150
+    static let maximumPoints = buckets * 4 + 2
+
+    /// Keeps the first, lowest, highest and last point of each bucket, in the
+    /// original order. Buckets are equal slices of time, so both sides of a pause
+    /// survive; if timestamps go backwards they are equal slices of the array.
+    static func thin<Point>(_ points: [Point], time: (Point) -> Date, value: (Point) -> Double) -> [Point] {
+        guard points.count > maximumPoints else { return points }
+        let times = points.map { time($0).timeIntervalSinceReferenceDate }
+        let values = points.map(value)
+        let span = times[times.count - 1] - times[0]
+        let usesTime = span > 0 && span.isFinite && zip(times, times.dropFirst()).allSatisfy { $0 <= $1 }
+        func bucket(_ index: Int) -> Int {
+            let position = usesTime ? (times[index] - times[0]) / span : Double(index) / Double(points.count)
+            return min(Int(position * Double(buckets)), buckets - 1)
+        }
+        // These set the time axis, and can be interior points when timestamps go backwards.
+        let earliest = times.indices.min { times[$0] < times[$1] }!
+        let latest = times.indices.max { times[$0] < times[$1] }!
+
+        var kept: [Point] = []
+        kept.reserveCapacity(maximumPoints)
+        var start = 0
+        while start < points.count {
+            let current = bucket(start)
+            var end = start, lowest = start, highest = start
+            while end + 1 < points.count, bucket(end + 1) == current {
+                end += 1
+                if values[end] < values[lowest] { lowest = end }
+                if values[end] > values[highest] { highest = end }
+            }
+            var indices: Set = [start, lowest, highest, end]
+            if (start...end).contains(earliest) { indices.insert(earliest) }
+            if (start...end).contains(latest) { indices.insert(latest) }
+            kept.append(contentsOf: indices.sorted().map { points[$0] })
+            start = end + 1
+        }
+        return kept
+    }
+}
+
+/// What the elevation chart draws. The shaded range covers every stored
+/// altitude, including points without a timestamp that the line cannot place.
+struct ElevationProfile: Sendable {
+    let points: [RunCoordinate]
+    let start: Date
+    let minimum: Double
+    let maximum: Double
+
+    init?(_ coordinates: [RunCoordinate]) {
+        let plotted = coordinates.filter { $0.altitude != nil && $0.timestamp != nil }
+        let altitudes = coordinates.compactMap(\.altitude)
+        guard !plotted.isEmpty,
+              let start = coordinates.first(where: { $0.timestamp != nil })?.timestamp,
+              let minimum = altitudes.min(), let maximum = altitudes.max() else { return nil }
+        points = ChartThinning.thin(plotted, time: { $0.timestamp! }, value: { $0.altitude! })
+        self.start = start
+        self.minimum = minimum
+        self.maximum = maximum
+    }
+}
+
+/// Everything the run detail screen needs, computed from a session's stored route
 /// JSON. Decoding and simplifying a long route (thousands of points) is the
 /// single largest chunk of synchronous work on the run detail screen, so this
 /// is a pure value-in / value-out pipeline that can run on a background task.
@@ -65,8 +130,9 @@ struct RouteRenderPreparation: Sendable {
     let decoded: [RunCoordinate]
     let simplified: [CLLocationCoordinate2D]
     let segments: [RouteRenderSegment]
+    let elevation: ElevationProfile?
 
-    static let empty = RouteRenderPreparation(decoded: [], simplified: [], segments: [])
+    static let empty = RouteRenderPreparation(decoded: [], simplified: [], segments: [], elevation: nil)
 
     static func make(
         from locations: Data,
@@ -81,7 +147,8 @@ struct RouteRenderPreparation: Sendable {
         let retained = simplifyForMap(decoded, parameters: parameters)
         let simplified = retained.map(\.cl)
         let segments = buildSegments(from: retained, parameters: parameters)
-        return RouteRenderPreparation(decoded: decoded, simplified: simplified, segments: segments)
+        return RouteRenderPreparation(decoded: decoded, simplified: simplified, segments: segments,
+                                      elevation: ElevationProfile(decoded))
     }
 
     // MARK: - Simplification
