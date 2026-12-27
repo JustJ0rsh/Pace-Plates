@@ -9,6 +9,8 @@ import re
 import subprocess
 import tempfile
 
+from persistence_controller_shim import write_shim
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path)
@@ -23,7 +25,8 @@ sources += [ROOT / path for path in [
     'WorkingOut/Services/UnitConverter.swift', 'WorkingOut/Services/WorkoutStatistics.swift',
     'WorkingOut/Services/ExerciseCatalogStrength.swift', 'WorkingOut/Data/ExerciseCatalogResolver.swift',
     'WorkingOut/Services/WorkoutStatisticsRegressionChecks.swift',
-    'WorkingOut/Services/StreakService.swift', 'WorkingOut/Data/ExerciseCatalogMetadata.swift',
+    'WorkingOut/Services/StreakService.swift', 'WorkingOut/Services/HomeHistory.swift',
+    'WorkingOut/Data/ExerciseCatalogMetadata.swift',
     'WorkingOut/Data/ExerciseIllustrationKey.swift', 'WorkingOut/Data/BuiltInTemplates.swift',
     'WorkingOut/Data/ExerciseLibrary.swift', 'scripts/ExerciseArt/Validate.swift',
     'WorkingOut/Services/WorkoutSetInput.swift', 'WorkingOut/Services/WorkoutTemplateService.swift',
@@ -33,7 +36,7 @@ sources += [ROOT / path for path in [
 # This isolated statistics fixture never activates a continued-history store.
 stub = out / 'LocalHistoryContinuationFixture.swift'
 stub.write_text('import Foundation\nenum LocalHistoryContinuation { static var activeDirectory: URL? { nil } }\n')
-compile_sources = [*sources, stub]
+compile_sources = [*sources, stub, write_shim(ROOT, out)]
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
 command = ['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(out / 'module-cache'),
            *map(str, compile_sources), '-o', str(out / 'workout-statistics-checks')]

@@ -23,6 +23,7 @@ enum CoachPhotoStore {
     }
     static let maxSourceBytes = 25 * 1_024 * 1_024
     static let maxSourcePixels = 64_000_000
+    static let thumbnailPixels = 512
     static var directory: URL { CoachPersistence.directory.appendingPathComponent("Photos", isDirectory: true) }
     static var stagingDirectory: URL { CoachPersistence.directory.appendingPathComponent("PhotoStaging", isDirectory: true) }
 
@@ -47,21 +48,13 @@ enum CoachPhotoStore {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0, width <= maxSourcePixels / height else { throw CoachRepositoryError.invalidValue("image up to 64 megapixels") }
-        func image(maximum: Int) throws -> CGImage {
-            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                          kCGImageSourceCreateThumbnailWithTransform: true,
-                                          kCGImageSourceThumbnailMaxPixelSize: maximum,
-                                          kCGImageSourceShouldCacheImmediately: false]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw CoachRepositoryError.invalidValue("readable image") }
-            return image
-        }
-        let retained = try image(maximum: 2048)
+        let retained = try image(from: source, maximum: 2048)
         let key = "\(id.uuidString).jpg"
         let staged = stagingDirectory.appendingPathComponent(key)
         let thumb = stagingDirectory.appendingPathComponent("\(id.uuidString).thumbnail.jpg")
         do {
             try writeJPEG(retained, to: staged)
-            try writeJPEG(image(maximum: 512), to: thumb)
+            try writeJPEG(image(from: source, maximum: thumbnailPixels), to: thumb)
             let bytes = try Data(contentsOf: staged)
             return CoachPreparedPhoto(id: id, assetKey: key, stagedURL: staged, thumbnailURL: thumb, width: retained.width,
                                       height: retained.height, digest: digest(bytes), byteCount: bytes.count)
@@ -70,12 +63,36 @@ enum CoachPhotoStore {
         }
     }
 
-    private static func writeJPEG(_ image: CGImage, to url: URL) throws {
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { throw CoachRepositoryError.invalidValue("photo destination") }
+    private static func image(from source: CGImageSource, maximum: Int) throws -> CGImage {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                      kCGImageSourceCreateThumbnailWithTransform: true,
+                                      kCGImageSourceThumbnailMaxPixelSize: maximum,
+                                      kCGImageSourceShouldCacheImmediately: false]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw CoachRepositoryError.invalidValue("readable image") }
+        return image
+    }
+
+    /// Backups omit thumbnail files, so a restored photo has only its original.
+    /// The small copy stays in memory: no new file has to be protected or deleted.
+    static func thumbnailData(from original: Data) -> Data? {
+        let output = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(original as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let small = try? image(from: source, maximum: thumbnailPixels),
+              let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil),
+              encodeJPEG(small, to: destination) else { return nil }
+        return output as Data
+    }
+
+    private static func encodeJPEG(_ image: CGImage, to destination: CGImageDestination) -> Bool {
         // Encoding the transformed pixel image with only compression settings
         // discards the source's location, camera, and other metadata.
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw CoachRepositoryError.invalidValue("photo file") }
+        return CGImageDestinationFinalize(destination)
+    }
+
+    private static func writeJPEG(_ image: CGImage, to url: URL) throws {
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { throw CoachRepositoryError.invalidValue("photo destination") }
+        guard encodeJPEG(image, to: destination) else { throw CoachRepositoryError.invalidValue("photo file") }
         try CoachPersistence.protect(url)
     }
 

@@ -48,9 +48,11 @@ struct CoachProgramDetailView: View {
     @State private var confirmingDelete = false
     @State private var deleting = false
     @Query private var calendarMappings: [CoachCalendarMapping]
-    private var rows: [PlannedSession] { allSessions.filter { $0.plan?.id == plan.id }.sorted { ($0.scheduledDate, $0.intraDayOrder) < ($1.scheduledDate, $1.intraDayOrder) } }
-    private var weeks: [Int] { Array(Set(rows.map(\.weekIndex)).union(0..<max(0, plan.durationWeeks))).sorted() }
+    private var rows: [PlannedSession] { CoachRepository.sessions(of: plan, in: allSessions) }
+    private func weeks(in rows: [PlannedSession]) -> [Int] { Array(Set(rows.map(\.weekIndex)).union(0..<max(0, plan.durationWeeks))).sorted() }
     var body: some View {
+        // The closed Delete dialog is built on every pass too, so sort the schedule once and share it.
+        let rows = self.rows
         List {
             Section {
                 Text(plan.title).font(.title2.bold())
@@ -80,7 +82,7 @@ struct CoachProgramDetailView: View {
                 }
             }
             Section("Schedule") {
-                Picker("Week", selection: $selectedWeek) { ForEach(weeks, id: \.self) { Text("Week \($0 + 1)").tag($0) } }
+                Picker("Week", selection: $selectedWeek) { ForEach(weeks(in: rows), id: \.self) { Text("Week \($0 + 1)").tag($0) } }
                     .accessibilityIdentifier("coach.program.week")
                 Text("Tap a workout or run to start it, log your results, or mark it as done.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -139,7 +141,7 @@ struct CoachProgramDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: plan.currentRevisionID) { loadProgram() }
         .confirmationDialog("Delete this program?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            if calendarMappings.contains(where: { mapping in rows.contains { $0.id == mapping.plannedSessionID } }) {
+            if CoachRepository.hasCalendarEvents(for: rows, in: calendarMappings) {
                 Button("Remove App Calendar Events and Delete", role: .destructive) { deleteProgram(keepCalendarEvents: false) }
                 Button("Keep Calendar Events and Delete", role: .destructive) { deleteProgram(keepCalendarEvents: true) }
             } else {
@@ -184,10 +186,11 @@ struct CoachProgramDetailView: View {
     private var currentWeek: Int {
         let zone = CoachRepository.timeZone(plan)
         let today = CoachDate.civil(Date(), timeZone: zone)
+        let rows = self.rows
         let visible = rows.filter { $0.completionProvenance != "removed_by_reviewed_revision" }
         return visible.first(where: { $0.status == "in_progress" })?.weekIndex
             ?? visible.first(where: { ($0.currentCivilDate ?? CoachDate.civil($0.scheduledDate, timeZone: zone)) >= today })?.weekIndex
-            ?? weeks.last ?? 0
+            ?? weeks(in: rows).last ?? 0
     }
 
     private func revised(_ value: CoachPlanDocument) -> CoachPlanDocument { var copy = value; copy.revision += 1; return copy }
@@ -232,7 +235,7 @@ struct CoachScheduleEditorView: View {
     @State private var confirmingRepeat = false
     @State private var error: String?
     @State private var success: String?
-    private var rows: [PlannedSession] { allSessions.filter { $0.plan?.id == plan.id }.sorted { ($0.scheduledDate, $0.intraDayOrder) < ($1.scheduledDate, $1.intraDayOrder) } }
+    private var rows: [PlannedSession] { CoachRepository.sessions(of: plan, in: allSessions) }
     var body: some View {
         let rows = self.rows
         let sourceWeeks = CoachRepository.sourceWeeks(in: rows)
