@@ -883,6 +883,28 @@ enum WorkoutStatisticsRegressionChecks {
                       "background Est. 1RM equals MainActor Est. 1RM in \(unit)")
         }
 
+        // The picker reads stored columns instead of models. Both must find the same distinct sets.
+        func storedStrengthMatches() throws -> Bool {
+            guard let stored = try ExerciseCatalogStrength.storedSets(in: container) else { return false }
+            let models = try ExerciseCatalogStrength.modelSets(in: container)
+            func distinct(_ sets: [WorkoutStatistics.ConfirmedStrengthSet]) -> Set<[String]> {
+                Set(sets.map { [$0.normalizedExerciseName, "\($0.reps)", "\($0.weight.bitPattern)", $0.weightUnit, "\($0.loadBasis ?? "nil")"] })
+            }
+            return !models.isEmpty && distinct(stored) == distinct(models)
+        }
+        try check(try storedStrengthMatches(), "stored columns give the picker the same sets as the models")
+        let identicalSets = session("Identical Sets")
+        for _ in 0..<50 { _ = log(identicalSets, reps: 5, weight: 61) }
+        try context.save()
+        let identicalRows = try ExerciseCatalogStrength.storedSets(in: container)?.filter { $0.reps == 5 && $0.weight == 61 }
+        try check(identicalRows?.count == 1, "fifty identical sets are read once")
+        identicalSets.exerciseLogs?.first?.weight = 62
+        try check(try ExerciseCatalogStrength.storedSets(in: container)?.contains { $0.weight == 62 } == false,
+                  "the picker ignores an edit that is not saved")
+        try context.save()
+        try check(try ExerciseCatalogStrength.storedSets(in: container)?.contains { $0.weight == 62 } == true
+                    && storedStrengthMatches(), "the picker sees an edit as soon as it is saved")
+
         // ExerciseLogRemoval: a failed delete never leaves a pending delete or half-applied edit
         // queued on the shared context, and never discards unrelated pending edits.
         let removalSession = session("Removal Fixture")

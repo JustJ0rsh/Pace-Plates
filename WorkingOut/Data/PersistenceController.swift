@@ -101,7 +101,7 @@ class PersistenceController {
     }
     @ObservationIgnored private var cloudEventObserver: CloudHistoryEventObserver?
 
-    static var legacyModelTypes: [any PersistentModel.Type] {
+    nonisolated static var legacyModelTypes: [any PersistentModel.Type] {
         [ExerciseDefinition.self, WorkoutSession.self, ExerciseLog.self,
          RunningSession.self, RunningPlan.self, RunningPlanSession.self,
          TrainingPlan.self, PlannedSession.self, WeightEntry.self,
