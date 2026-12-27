@@ -1,4 +1,5 @@
 import CoreData
+import CoreLocation
 import Foundation
 import HealthKit
 import SQLite3
@@ -38,6 +39,9 @@ struct CardioSyncChecks {
         try await checkObserverSyncStopsEarly()
         try await checkObserverSyncStaysComplete()
         try await checkOverlappingRequests()
+        try await checkHealthReadsPerItem()
+        try await checkSkippedReadsSaveTheSameRows(seed: CommandLine.arguments.count > 2 ? UInt64(CommandLine.arguments[2])! : 10)
+        try await checkChangesDuringHealthReads()
         print(failures == 0 ? "Cardio sync: \(count) checks passed" : "Cardio sync: \(failures) of \(count) checks failed")
         exit(failures == 0 ? 0 : 1)
     }
@@ -103,7 +107,7 @@ struct CardioSyncChecks {
         let result = await Service.syncForStorageRegression(
             context: store.context, stopsWithoutChanges: observer, authorize: authorize,
             fetchChanges: { try await whileFetching(); return .init(added: pages.next() ?? [], deleted: deleted.map { .init(uuid: $0.uuidString, syncIdentifier: nil, syncVersion: nil) }, newAnchor: nil) },
-            details: { detailIDs.append($0.id); return details },
+            details: { item, _ in detailIDs.append(item.id); return details },
             workouts: { workoutIDs.formUnion($0); whileReading(); return workouts },
             attempts: attempts, now: { now }, persistAnchor: { _ in anchors += 1 })
         return (detailIDs, workoutIDs, result.errorMessage, anchors, result.stoppedEarly, result.inserted)
@@ -438,6 +442,368 @@ struct CardioSyncChecks {
         var second: Bool?
         let first = await sync(store, attempts, observer: true, whileFetching: { second = await sync(store, attempts, observer: true).stoppedEarly })
         check(first.stoppedEarly && second == true, "two observer syncs both report that no full refresh ran")
+    }
+}
+
+// MARK: Health reads
+
+/// Replaces `HealthKitManager.shared` in the service under test. Answers slowly enough for
+/// overlapping reads to meet, and records every query.
+@MainActor final class HealthStandIn {
+    typealias Summary = HealthKitManager.WorkoutHeartRateSummary
+    struct Unavailable: Error {}
+    struct Record {
+        let workout: HKWorkout
+        var calories = 310.0, heartRate = Summary(average: 145, maximum: 175, minimum: 95, sampleCount: 9, coveredDuration: 900)
+        var metric: Double? = 100
+        var route = (0..<30).map { CLLocation(coordinate: .init(latitude: 37 + Double($0) / 1000, longitude: -122), altitude: Double($0 % 7),
+                                              horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date(timeIntervalSince1970: Double($0))) }
+        var failing: Set<String> = []
+    }
+    static let shared = HealthStandIn()
+    /// Turns on the rule from before unused reads were skipped.
+    nonisolated(unsafe) static var readsEverything = false
+    var records: [String: Record] = [:], isLocked = false
+    var asked: [(kind: String, workout: String)] = [], running: [String] = [], peak = 0, peakWorkouts = 0
+    var onQuery: @MainActor (String) async -> Void = { _ in }
+
+    func reset() {
+        Self.readsEverything = false; records = [:]; isLocked = false; onQuery = { _ in }; clearLog()
+    }
+    func clearLog() { asked = []; peak = 0; peakWorkouts = 0 }
+    func add(_ workout: HKWorkout, _ change: (inout Record) -> Void = { _ in }) {
+        var record = Record(workout: workout)
+        change(&record)
+        records[workout.uuid.uuidString] = record
+    }
+
+    private func read<Value>(_ kind: String, _ workout: String, _ value: (Record?) -> Value) async throws -> Value {
+        asked.append((kind, workout)); running.append(workout)
+        peak = max(peak, running.count); peakWorkouts = max(peakWorkouts, Set(running).count)
+        defer { running.remove(at: running.firstIndex(of: workout)!) }
+        await onQuery(kind)
+        for _ in 0..<5 { await Task.yield() }
+        let record = records[workout]
+        guard !isLocked, record?.failing.contains(kind) != true else { throw Unavailable() }
+        return value(record)
+    }
+    private func metric(_ kind: String, _ workout: HKWorkout, _ offset: Double) async throws -> Double? {
+        try await read(kind, workout.uuid.uuidString) { $0?.metric.map { $0 + offset } }
+    }
+
+    func workoutForUUID(_ uuid: String) async throws -> HKWorkout? { try await read("workout", uuid) { $0?.workout } }
+    func activeEnergyKilocalories(for workout: HKWorkout) async throws -> Double { try await read("energy", workout.uuid.uuidString) { $0?.calories ?? 0 } }
+    func heartRateSummary(for workout: HKWorkout) async throws -> Summary {
+        try await read("heartRate", workout.uuid.uuidString) { $0?.heartRate ?? Summary(average: nil, maximum: nil, minimum: nil) }
+    }
+    func cadenceStats(for workout: HKWorkout) async throws -> (average: Double?, maximum: Double?) {
+        let value = try await metric("cadence", workout, 0)
+        return (value, value.map { $0 + 9 })
+    }
+    func averageStrideLength(for workout: HKWorkout) async throws -> Double? { try await metric("stride", workout, 1) }
+    func averageVerticalOscillation(for workout: HKWorkout) async throws -> Double? { try await metric("oscillation", workout, 2) }
+    func averageGroundContactTime(for workout: HKWorkout) async throws -> Double? { try await metric("contact", workout, 3) }
+    func averagePower(for workout: HKWorkout) async throws -> Double? { try await metric("power", workout, 4) }
+    func maxPower(for workout: HKWorkout) async throws -> Double? { try await metric("maxPower", workout, 5) }
+    func routeLocations(for workout: HKWorkout) async throws -> [CLLocation] { try await read("route", workout.uuid.uuidString) { $0?.route ?? [] } }
+    // Used only by the live sync, which these checks never start.
+    func requestAuthorization() async throws { fatalError() }
+    func fetchCardioWorkoutChanges(resetAnchor: Bool, limit: Int, since: Date?) async throws -> HealthKitManager.CardioWorkoutChanges { fatalError() }
+    func workoutsForUUIDs(_ uuids: Set<UUID>) async throws -> [HKWorkout] { fatalError() }
+    func persistCardioWorkoutAnchor(_ anchor: HKQueryAnchor?) { fatalError() }
+}
+
+extension CardioSyncChecks {
+    static var health: HealthStandIn { .shared }
+    static let summaryReads = ["energy", "heartRate", "workout"]
+    static let metricReads = ["cadence", "contact", "maxPower", "oscillation", "power", "stride"]
+
+    /// A sync whose details come from the real loader and the stand-in.
+    @discardableResult
+    static func healthSync(_ store: Store, _ attempts: CardioHealthAttemptStore, force: Bool = true, now: Date = Date(),
+                           added: [HKWorkout] = []) async -> (result: Service.SyncResult, anchors: Int) {
+        var anchors = 0
+        let result = await Service.syncForStorageRegression(
+            context: store.context, authorize: force ? {} : nil,
+            fetchChanges: { .init(added: added, deleted: [], newAnchor: nil) },
+            details: { await Service.loadDetails(for: $0, reading: $1) },
+            workouts: { ids in health.isLocked ? nil : health.records.values.map(\.workout).filter { ids.contains($0.uuid) } },
+            attempts: attempts, now: { now }, persistAnchor: { _ in anchors += 1 })
+        return (result, anchors)
+    }
+
+    /// Every saved field a sync can change. Runs are named by date, because a created run gets a random ID.
+    static func rows(_ store: Store) throws -> [String] {
+        let reader = ModelContext(store.container)
+        let runs = try reader.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date)]))
+        func name(_ id: UUID?) -> String { id.map { id in runs.first { $0.id == id }.map { "\($0.date.timeIntervalSince1970)" } ?? "gone" } ?? "none" }
+        return try runs.map { run in
+            let points = (try? JSONDecoder().decode([RunCoordinate].self, from: run.locations))?
+                .map { "\($0.latitude) \($0.longitude) \($0.altitude ?? -1) \($0.timestamp?.timeIntervalSince1970 ?? -1)" }
+            let numbers = [run.calories, run.avgHeartRate, run.maxHeartRate, run.minHeartRate, run.avgCadence, run.maxCadence, run.avgStrideLength,
+                           run.verticalOscillation, run.groundContactTime, run.avgPower, run.maxPower, run.totalAscent, run.totalDescent, run.minElevation, run.maxElevation]
+            return "run \(run.date.timeIntervalSince1970) \(run.distance) \(numbers) \(points ?? ["\(run.locations.count) bytes"]) " +
+                "\(run.healthWorkoutUUID ?? "") \(run.metricSourceHealthWorkoutUUID ?? "") \(run.linkedHealthWorkoutUUIDsRaw) \(run.healthMetricSourceName ?? "")"
+        } + reader.fetch(FetchDescriptor<Item>(sortBy: [SortDescriptor(\.endDate), SortDescriptor(\.healthWorkoutUUID)])).map { item in
+            "item \(item.endDate.timeIntervalSince1970) \(item.distanceMeters) \([item.calories, item.avgHeartRate, item.maxHeartRate, item.minHeartRate]) \(item.statusRaw) " +
+                "\(item.healthWorkoutUUID) \(item.alternateHealthWorkoutUUIDsRaw) \(item.metricSourceHealthWorkoutUUID ?? "") \(item.metricSourceName ?? "") " +
+                "\(name(item.linkedRunningSessionID)) \(name(item.suggestedRunningSessionID)) \(item.healthDeletionObservedAt != nil)"
+        }
+    }
+
+    static func fill(_ run: RunningSession) {
+        run.totalAscent = 1; run.totalDescent = 2; run.minElevation = 3; run.maxElevation = 4
+    }
+
+    static func checkHealthReadsPerItem() async throws {
+        /// Runs one refresh of one item and compares the queries it made.
+        func expect(_ label: String, _ reads: [String], most: Int, _ prepare: (Store, HKWorkout, Item) throws -> Void) async throws {
+            health.reset()
+            let store = try Store("reads-" + label.replacingOccurrences(of: " ", with: "-")), date = Date().addingTimeInterval(-9 * day)
+            let recorded = workout(5000, date), row = item(recorded.uuid, date)
+            health.add(recorded)
+            store.context.insert(row)
+            try prepare(store, recorded, row)
+            try store.context.save()
+            await healthSync(store, CardioHealthAttemptStore(url: nil))
+            check(health.asked.map(\.kind).sorted() == reads.sorted(), "\(label) asks for \(reads.sorted()), not \(health.asked.map(\.kind).sorted())")
+            check(health.peak <= most && health.peakWorkouts <= 1, "\(label) has at most \(most) queries of one workout in flight, not \(health.peak) of \(health.peakWorkouts)")
+        }
+        func link(_ store: Store, _ row: Item, _ change: (RunningSession) -> Void = { _ in }) {
+            let session = run(nil, row.endDate)
+            fill(session); change(session)
+            row.status = .linked; row.linkedRunningSessionID = session.id
+            store.context.insert(session)
+        }
+        try await expect("a waiting item", summaryReads, most: 2) { _, _, _ in }
+        try await expect("a waiting item whose Health workout a run already has", summaryReads, most: 2) { store, recorded, row in
+            store.context.insert(run(recorded.uuid, row.endDate))
+        }
+        try await expect("an item whose run was deleted", summaryReads, most: 2) { _, _, row in row.status = .linked; row.linkedRunningSessionID = UUID() }
+        try await expect("a dismissed item", [], most: 0) { _, _, row in row.status = .dismissed }
+        try await expect("a complete run", summaryReads + metricReads, most: 6) { store, _, row in link(store, row) }
+        let gaps: [(String, (RunningSession) -> Void)] = [
+            ("route", { $0.locations = Data() }), ("ascent", { $0.totalAscent = nil }), ("descent", { $0.totalDescent = nil }),
+            ("lowest point", { $0.minElevation = nil }), ("highest point", { $0.maxElevation = nil })]
+        for (name, gap) in gaps {
+            try await expect("a run without its \(name)", summaryReads + metricReads + ["route"], most: 7) { store, _, row in link(store, row, gap) }
+        }
+        // The extra metrics come only from the workout with the best heart rate.
+        try await expect("a run recorded by two devices", summaryReads + summaryReads + metricReads, most: 6) { store, _, row in
+            let ring = workout(5100, row.endDate)
+            health.add(ring) { $0.heartRate = .init(average: 150, maximum: 180, minimum: 80, sampleCount: 900, coveredDuration: 1800); $0.metric = 200 }
+            row.alternateHealthWorkoutUUIDsRaw = ring.uuid.uuidString
+            link(store, row)
+        }
+        let chosen = try ModelContext(try Store("reads-a-run-recorded-by-two-devices").container).fetch(FetchDescriptor<RunningSession>()).first
+        check(chosen?.avgHeartRate == 150 && chosen?.avgCadence == 200 && abs((chosen?.distance ?? 0) - 5) < 0.0001, "the best heart rate decides where metrics come from")
+
+        // A duplicate that arrives for a saved item uses the same rule before and during the refresh.
+        health.reset()
+        let store = try Store("reads-duplicate"), date = Date().addingTimeInterval(-9 * day)
+        let first = workout(5000, date), second = workout(5005, date)
+        health.add(first); health.add(second)
+        store.context.insert(item(first.uuid, date))
+        try store.context.save()
+        let merged = await healthSync(store, CardioHealthAttemptStore(url: nil), added: [second])
+        let kept = try ModelContext(store.container).fetch(FetchDescriptor<Item>())
+        check(kept.count == 1 && [kept[0].calories, kept[0].avgHeartRate, kept[0].maxHeartRate, kept[0].minHeartRate] == [310, 145, 175, 95] && kept[0].distanceMeters == 5005,
+              "a waiting item saves calories, heart rate and distance")
+        check(merged.result.inserted == 0 && health.asked.map(\.kind).sorted() == Array(repeating: summaryReads, count: 4).flatMap { $0 }.sorted(),
+              "a duplicate of a waiting item skips metrics and routes")
+
+        // Actions the user takes in the inbox.
+        for (label, hasRun, isComplete) in [("creating a run", false, false), ("linking an empty run", true, false), ("linking a complete run", true, true)] {
+            health.reset()
+            let store = try Store("reads-" + label.replacingOccurrences(of: " ", with: "-"))
+            let recorded = workout(5000, date), row = item(recorded.uuid, date), session = run(nil, date)
+            health.add(recorded)
+            store.context.insert(row)
+            if isComplete { fill(session) } else { session.locations = Data() }
+            if hasRun { store.context.insert(session) }
+            try store.context.save()
+            let saved = hasRun ? (await Service.link(row, to: session, context: store.context) ? session : nil)
+                : await Service.createSession(from: row, context: store.context)
+            check(health.asked.map(\.kind).sorted() == (summaryReads + metricReads + ["route"]).sorted(), "\(label) reads everything")
+            check(saved?.avgCadence == 100 && saved?.maxCadence == 109 && saved?.avgStrideLength == 101 && saved?.verticalOscillation == 102 &&
+                  saved?.groundContactTime == 103 && saved?.avgPower == 104 && saved?.maxPower == 105, "\(label) saves each metric in its own field")
+            check([saved?.calories, saved?.avgHeartRate, saved?.maxHeartRate, saved?.minHeartRate] == [310, 145, 175, 95], "\(label) saves calories and heart rate")
+            let points = saved.flatMap { try? JSONDecoder().decode([RunCoordinate].self, from: $0.locations) }?.count
+            check(isComplete ? points == nil && saved?.totalAscent == 1 : points == 30 && saved?.maxElevation == 6, "\(label) fills only a missing route and climb")
+        }
+    }
+
+    /// Plays the same random days twice, once with every read of the old rule, and compares all rows.
+    static func checkSkippedReadsSaveTheSameRows(seed: UInt64) async throws {
+        var skipped = 0, total = 0, seen: Set<String> = []
+        for round in 0..<30 {
+            var outcomes: [[String]] = [[], []]
+            // Both passes share the workouts, because their random UUIDs decide ties.
+            var recorded: [HKWorkout] = []
+            for (pass, everything) in [true, false].enumerated() {
+                health.reset()
+                HealthStandIn.readsEverything = everything
+                var random = SeededGenerator(state: seed &* 1000 &+ UInt64(round))
+                func chance(_ percent: Int) -> Bool { Int.random(in: 0..<100, using: &random) < percent }
+                func id() -> UUID { UUID(uuid: (0..<4).reduce(into: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) as uuid_t) { bytes, index in
+                    withUnsafeMutableBytes(of: &bytes) { $0.storeBytes(of: UInt32.random(in: 0...UInt32.max, using: &random), toByteOffset: index * 4, as: UInt32.self) }
+                }) }
+                let store = try Store("same-\(round)-\(pass)"), attempts = CardioHealthAttemptStore(url: nil)
+                let base = Date(timeIntervalSince1970: 1_790_000_000)
+                var now = base, workouts: [HKWorkout] = []
+                func record(_ date: Date) -> HKWorkout {
+                    let meters = chance(15) ? 0 : 5000 + Double(Int.random(in: 0...200, using: &random))
+                    if workouts.count == recorded.count { recorded.append(workout(meters, date)) }
+                    workouts.append(recorded[workouts.count])
+                    return workouts.last!
+                }
+                /// Health's answers change between refreshes: values arrive late, or a read fails.
+                func shuffleHealth() {
+                    for made in workouts where !chance(5) {
+                        health.add(made) {
+                            $0.calories = chance(25) ? 0 : Double(Int.random(in: 100...900, using: &random))
+                            let rate = Double(Int.random(in: 100...160, using: &random)), shape = Int.random(in: 0..<4, using: &random)
+                            $0.heartRate = .init(average: shape == 0 ? nil : rate, maximum: shape == 0 ? nil : rate + 20, minimum: shape < 2 ? nil : rate - 20,
+                                                 sampleCount: shape == 0 ? 0 : Int.random(in: 1...3, using: &random), coveredDuration: 60)
+                            $0.metric = chance(20) ? nil : rate * 2
+                            if chance(25) { $0.route = [] }
+                            for kind in (summaryReads + metricReads + ["route"]).sorted() where chance(6) { $0.failing.insert(kind) }
+                        }
+                    }
+                    health.isLocked = chance(8)
+                }
+                for index in 0..<Int.random(in: 1...16, using: &random) {
+                    let date = base.addingTimeInterval(-Double(index) * day * 0.7 - 7200), first = record(date)
+                    let row = Item(id: id(), healthWorkoutUUID: first.uuid.uuidString, startDate: date.addingTimeInterval(-1800), endDate: date, activityType: "running",
+                                   distanceMeters: chance(20) ? 0 : 5000, duration: 1800, calories: chance(50) ? 250 : nil, avgHeartRate: chance(50) ? 130 : nil,
+                                   sourceName: "Watch", metricSourceHealthWorkoutUUID: chance(50) ? first.uuid.uuidString : nil)
+                    if chance(30) { row.alternateHealthWorkoutUUIDsRaw = record(date).uuid.uuidString }
+                    if chance(10) { row.status = .dismissed }
+                    if chance(5) { row.healthDeletionObservedAt = Date() }
+                    store.context.insert(row)
+                    // Saved one by one, so both stores return their rows in the same order.
+                    try store.context.save()
+                    guard chance(70) else { continue }
+                    let session = RunningSession(id: id(), date: date.addingTimeInterval(1), distance: 5, duration: 1800, locations: chance(50) ? Data(repeating: 7, count: 90) : nil,
+                                                 healthWorkoutUUID: chance(50) ? first.uuid.uuidString : nil)
+                    if chance(60) { fill(session) }
+                    if chance(20) { session.totalDescent = nil }
+                    if chance(60) { row.status = .linked; row.linkedRunningSessionID = chance(90) ? session.id : id() }
+                    store.context.insert(session)
+                    try store.context.save()
+                }
+                try store.context.save()
+                for _ in 0..<5 {
+                    now += [60, 1200, 90_000].randomElement(using: &random)!
+                    shuffleHealth()
+                    health.clearLog()
+                    let late = chance(30) ? [record((workouts.randomElement(using: &random)!).endDate)] : []
+                    let force = chance(50), action = Int.random(in: 0..<5, using: &random)
+                    let synced = await healthSync(store, attempts, force: force, now: now, added: late)
+                    let items = try store.context.fetch(FetchDescriptor<Item>(sortBy: [SortDescriptor(\.endDate), SortDescriptor(\.id)]))
+                    let waiting = items.filter { $0.status == .pending && $0.healthDeletionObservedAt == nil }
+                    if let row = waiting.randomElement(using: &random) {
+                        let runs = try store.context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date)]))
+                        if action == 0 { _ = await Service.createSession(from: row, context: store.context) }
+                        if action == 1, let session = runs.randomElement(using: &random) { _ = await Service.link(row, to: session, context: store.context) }
+                        if action == 2 { Service.dismiss(row, context: store.context) }
+                    }
+                    if everything { total += health.asked.count } else { skipped -= health.asked.count }
+                    let text = "\(try rows(store).joined(separator: "\n"))\n\(attempts.attempts.itemDetails.count) \(attempts.attempts.itemDistances.count) \(attempts.attempts.runDistances.count) " +
+                        "\(synced.result.inserted) \(synced.anchors) \(synced.result.errorMessage ?? "")\n" +
+                        items.map { "\(attempts.attempts.itemDetails[$0.id]?.timeIntervalSince1970 ?? 0)" }.joined(separator: " ")
+                    outcomes[pass].append(text)
+                    seen.formUnion(items.map { $0.statusRaw })
+                }
+            }
+            for step in outcomes[0].indices {
+                check(outcomes[0][step] == outcomes[1][step], "skipping unused reads saves the same rows and attempts (seed \(seed), \(round).\(step))")
+            }
+        }
+        skipped += total
+        check(total > 3000 && skipped > total / 5 && seen.count == 3, "random days exercise skipping (\(skipped) of \(total) queries skipped)")
+        health.reset()
+    }
+
+    /// The user acts, or a second refresh starts, while Health is answering. The refresh reads its rows
+    /// first and saves them last, so it can still write over a choice made in between. Skipping reads
+    /// shortens that time and must not change the outcome.
+    static func checkChangesDuringHealthReads() async throws {
+        enum Change: String, CaseIterable { case none, dismiss, link, create, deleteItem, deleteRun, purge, secondRefresh, cancel, lock }
+        for change in Change.allCases {
+            for moment in ["workout", "heartRate", "maxPower", "route"] {
+                var outcomes: [[String]] = []
+                for everything in [true, false] {
+                    health.reset()
+                    HealthStandIn.readsEverything = everything
+                    let label = "\(change) during \(moment)" + (everything ? " (old rule)" : "")
+                    let store = try Store("during-\(change)-\(moment)-\(everything)"), attempts = CardioHealthAttemptStore(url: nil)
+                    let base = Date(timeIntervalSince1970: 1_790_000_000)
+                    var names: [String: String] = [:], items: [Item] = [], runs: [RunningSession] = []
+                    // Two waiting items, then two linked runs. The second run lacks its route.
+                    for index in 0..<4 {
+                        let date = base.addingTimeInterval(-Double(index) * day), recorded = workout(5000 + Double(index), date)
+                        health.add(recorded) { $0.calories = 400 + Double(index) }
+                        names[recorded.uuid.uuidString] = "health-\(index)"
+                        let session = run(nil, date)
+                        if index != 3 { fill(session) } else { session.locations = Data() }
+                        items.append(item(recorded.uuid, date, linkedTo: index < 2 ? nil : session)); runs.append(session)
+                        store.context.insert(items[index])
+                        if index != 0 { store.context.insert(session) }
+                    }
+                    try store.context.save()
+                    let before = try rows(store)
+                    let target = change == .deleteRun ? 3 : change == .link ? 1 : 0
+                    var didChange = false, second: (result: Service.SyncResult, anchors: Int)?, refresh: Task<(result: Service.SyncResult, anchors: Int), Never>?
+                    health.onQuery = { kind in
+                        // The old rule asks for metrics and a route earlier, so wait for a linked run in both.
+                        guard !didChange, kind == moment, ["workout", "heartRate"].contains(kind) || health.asked.last?.workout == items[kind == "route" ? 3 : 2].healthWorkoutUUID else { return }
+                        didChange = true
+                        switch change {
+                        case .none: break
+                        case .dismiss: Service.dismiss(items[target], context: store.context)
+                        case .link: _ = await Service.link(items[target], to: runs[target], context: store.context)
+                        case .create: _ = await Service.createSession(from: items[target], context: store.context)
+                        case .deleteItem: store.context.delete(items[target]); try! store.context.save()
+                        case .deleteRun: store.context.delete(runs[target]); try! store.context.save()
+                        case .purge: WearableWorkoutInboxService.prepareForLocalDataPurge()
+                        case .secondRefresh: second = await healthSync(store, attempts, now: base)
+                        case .cancel: refresh?.cancel()
+                        case .lock: health.isLocked = true
+                        }
+                    }
+                    refresh = Task { await healthSync(store, attempts, now: base) }
+                    let synced = await refresh!.value
+                    let after = try rows(store)
+                    check(didChange, "\(label) happens")
+                    if change == .none { check(health.peakWorkouts == 1 && health.peak <= 7, "a refresh asks about one workout at a time, at most seven queries at once") }
+                    var text = after.joined(separator: "\n") + "\n\(synced.anchors) \(synced.result.errorMessage ?? "") \(items.map { attempts.attempts.itemDetails[$0.id] == base })"
+                    for (uuid, name) in names { text = text.replacingOccurrences(of: uuid, with: name) }
+                    outcomes.append([text])
+                    let reader = ModelContext(store.container), id = items[target].id
+                    let saved = try reader.fetch(FetchDescriptor<Item>(predicate: #Predicate { $0.id == id })).first
+                    let savedRuns = try reader.fetch(FetchDescriptor<RunningSession>())
+                    switch change {
+                    case .none, .cancel, .lock:
+                        check(synced.anchors == 1 && attempts.attempts.itemDetails.count == 4, "\(label) records one attempt per item")
+                        let values = try reader.fetch(FetchDescriptor<Item>()).map { [$0.calories, $0.avgHeartRate, $0.maxHeartRate, $0.minHeartRate] }
+                        check(values.count == 4 && !values.joined().contains(nil), "\(label) erases no saved value")
+                    case .dismiss: check(savedRuns.count == 3, "\(label) creates no run")
+                    case .link: check(savedRuns.first { $0.id == runs[target].id }?.avgCadence == 100, "\(label) keeps the run's metrics")
+                    case .create:
+                        let made = savedRuns.filter { $0.healthWorkoutUUID == items[target].healthWorkoutUUID }
+                        check(savedRuns.count == 4 && made.count == 1 && made[0].avgPower == 104 && !made[0].locations.isEmpty, "\(label) keeps the new run complete")
+                    case .deleteItem: check(saved == nil, "\(label) does not bring the item back")
+                    case .deleteRun: check(!savedRuns.contains { $0.id == runs[target].id }, "\(label) does not bring the run back")
+                    case .purge: check(after == before && synced.anchors == 0 && attempts.attempts == .init(), "\(label) saves nothing, no attempts and no anchor")
+                    case .secondRefresh: check(second?.anchors == 0 && second?.result.stoppedEarly == false && synced.anchors == 1, "\(label) joins the running refresh")
+                    }
+                }
+                // Which answers arrive before a lock depends on the order of the queries.
+                if change != .lock { check(outcomes[0] == outcomes[1], "\(change) during \(moment) ends with the rows and attempts of the old rule") }
+            }
+        }
+        health.reset()
     }
 }
 
