@@ -376,29 +376,10 @@ struct HomeTodayCard: View {
     private func coachCandidate(for plan: TrainingPlan) -> HomePlanSessionCandidate? {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let pending = (plan.sessions ?? [])
-            .filter { $0.status == "pending" && $0.activityType != "rest" }
-
-        let todaySession = pending
-            .filter { calendar.isDate($0.scheduledDate, inSameDayAs: today) }
-            .sorted { $0.dayIndex < $1.dayIndex }
-            .first
-        let upcoming = pending
-            .filter { $0.scheduledDate > today }
-            .sorted { $0.scheduledDate < $1.scheduledDate }
-            .first
-        let overdue = pending
-            .filter { $0.scheduledDate < today }
-            .sorted { $0.scheduledDate > $1.scheduledDate }
-            .first
-
-        let selection: (PlannedSession, HomePlanSessionTiming)? = {
-            if let todaySession { return (todaySession, .today) }
-            if let upcoming { return (upcoming, .upcoming) }
-            if let overdue { return (overdue, .overdue) }
-            return nil
-        }()
-        guard let (session, timing) = selection else { return nil }
+        guard let session = HomePlanSchedule.session(in: plan, today: today, calendar: calendar, context: modelContext)
+        else { return nil }
+        let timing: HomePlanSessionTiming = calendar.isDate(session.scheduledDate, inSameDayAs: today)
+            ? .today : (session.scheduledDate > today ? .upcoming : .overdue)
 
         let moveOptions = (1...3).compactMap { offset -> HomePlanMoveOption? in
             guard let date = calendar.date(byAdding: .day, value: offset, to: today),
@@ -793,5 +774,32 @@ struct HomeTodayCard: View {
         let exerciseText = exerciseCount == 1 ? "1 exercise" : "\(exerciseCount) exercises"
         let setText = logs.count == 1 ? "1 set" : "\(logs.count) sets"
         return "\(exerciseText) • \(setText)"
+    }
+}
+
+/// Picks the planned session the card offers: today's, else the next one, else
+/// the most recent overdue one.
+///
+/// Each step asks the store for one row. The card redraws after every save, and
+/// reading `plan.sessions` there loads every session with a query of its own.
+enum HomePlanSchedule {
+    @MainActor
+    static func session(in plan: TrainingPlan, today: Date, calendar: Calendar, context: ModelContext) -> PlannedSession? {
+        let planID = plan.persistentModelID
+        let tomorrow = calendar.dateInterval(of: .day, for: today)?.end ?? today.addingTimeInterval(86_400)
+
+        func first(from start: Date, to end: Date, by order: [SortDescriptor<PlannedSession>]) -> PlannedSession? {
+            var descriptor = FetchDescriptor<PlannedSession>(predicate: #Predicate {
+                $0.plan?.persistentModelID == planID && $0.status == "pending" && $0.activityType != "rest"
+                    && $0.scheduledDate >= start && $0.scheduledDate < end
+            }, sortBy: order)
+            // The store applies the limit before unsaved edits, so an edited row could hide the next one.
+            if !context.hasChanges { descriptor.fetchLimit = 1 }
+            return try? context.fetch(descriptor).first
+        }
+
+        return first(from: today, to: tomorrow, by: [SortDescriptor(\.dayIndex), SortDescriptor(\.scheduledDate)])
+            ?? first(from: tomorrow, to: .distantFuture, by: [SortDescriptor(\.scheduledDate), SortDescriptor(\.dayIndex)])
+            ?? first(from: .distantPast, to: today, by: [SortDescriptor(\.scheduledDate, order: .reverse), SortDescriptor(\.dayIndex)])
     }
 }
