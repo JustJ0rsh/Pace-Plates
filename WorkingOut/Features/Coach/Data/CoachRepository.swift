@@ -162,6 +162,21 @@ final class CoachRepository {
             .map(\.row)
     }
 
+    /// The plan's sessions in schedule order. Ties keep the order of `sessions`.
+    static func sessions(of plan: TrainingPlan, in sessions: [PlannedSession]) -> [PlannedSession] {
+        let planID = plan.id
+        return sessions.filter { $0.plan?.id == planID }
+            .map { (key: ($0.scheduledDate, $0.intraDayOrder), row: $0) }
+            .sorted { $0.key < $1.key }
+            .map(\.row)
+    }
+
+    static func hasCalendarEvents(for rows: [PlannedSession], in mappings: [CoachCalendarMapping]) -> Bool {
+        guard !mappings.isEmpty else { return false }
+        let ids = Set(rows.map(\.id))
+        return mappings.contains { ids.contains($0.plannedSessionID) }
+    }
+
     static func sourceWeeks(in orderedRows: [PlannedSession]) -> [(id: String, number: Int)] {
         var numbers: [String: Int] = [:]
         for row in orderedRows {

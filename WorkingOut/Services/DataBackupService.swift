@@ -2203,6 +2203,61 @@ enum DataBackupService {
             && weightEntryContent(for: lhs) == weightEntryContent(for: rhs)
     }
 
+    /// Deletes every definite duplicate, keeping the first of each by date. The caller saves.
+    static func deleteDefiniteDuplicates(context: ModelContext) throws -> (runs: Int, weights: Int, workouts: Int) {
+        let runs = definiteDuplicates(
+            in: try context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .forward)])),
+            sharing: DuplicateCandidateKey.init,
+            areDuplicates: areRunningSessionsDefiniteDuplicates
+        )
+        runs.forEach { context.delete($0) }
+
+        let weights = definiteDuplicates(
+            in: try context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .forward)])),
+            sharing: DuplicateCandidateKey.init,
+            areDuplicates: areWeightEntriesDefiniteDuplicates
+        )
+        weights.forEach { context.delete($0) }
+
+        let workouts = definiteDuplicates(
+            in: try context.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .forward)])),
+            sharing: DuplicateCandidateKey.init,
+            areDuplicates: areWorkoutSessionsDefiniteDuplicates
+        )
+        workouts.forEach { context.delete($0) }
+        return (runs.count, weights.count, workouts.count)
+    }
+
+    /// Rows that repeat an earlier kept row. `key` only narrows which kept rows are compared,
+    /// so it must hold nothing but fields that `areDuplicates` already requires to be equal.
+    static func definiteDuplicates<Row, Key: Hashable>(
+        in rows: [Row],
+        sharing key: (Row) -> Key,
+        areDuplicates: (Row, Row) -> Bool
+    ) -> [Row] {
+        var kept: [Key: [Row]] = [:]
+        var duplicates: [Row] = []
+        for row in rows {
+            let key = key(row)
+            if kept[key]?.contains(where: { areDuplicates($0, row) }) == true {
+                duplicates.append(row)
+            } else {
+                kept[key, default: []].append(row)
+            }
+        }
+        return duplicates
+    }
+
+    struct DuplicateCandidateKey: Hashable {
+        let date: Date
+        let value: Double?
+        let label: String?
+
+        init(_ run: RunningSession) { (date, value, label) = (run.date, run.duration, run.healthWorkoutUUID) }
+        init(_ weight: WeightEntry) { (date, value, label) = (weight.date, weight.weight, weight.sourceHealthSampleID) }
+        init(_ workout: WorkoutSession) { (date, value, label) = (workout.date, workout.healthDuration, workout.title) }
+    }
+
     /// Settings must not discard distinct actuals or physical exercise parents
     /// merely because a recovered row shares an app UUID or legacy projection.
     private struct DeduplicationSetContent: Hashable {
