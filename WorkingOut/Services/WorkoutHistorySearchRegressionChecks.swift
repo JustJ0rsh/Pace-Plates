@@ -4,7 +4,9 @@ import SwiftData
 
 /// Compares history search with the plain rule it replaces, and counts the sets it loads.
 enum WorkoutHistorySearchRegressionChecks {
-    @MainActor static func run() throws -> Int {
+    enum Failure: Error { case failed(String) }
+
+    @MainActor static func run(randomSearches: Int = 300) throws -> Int {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WorkoutHistorySearch-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -12,7 +14,7 @@ enum WorkoutHistorySearchRegressionChecks {
             configurations: ModelConfiguration(url: directory.appendingPathComponent("fixture.store"), cloudKitDatabase: .none))
         var count = 0
         func check(_ value: Bool, _ message: String) throws {
-            guard value else { throw WorkoutStatisticsRegressionChecks.Failure.failed(message) }
+            guard value else { throw Failure.failed(message) }
             count += 1
         }
 
@@ -72,7 +74,80 @@ enum WorkoutHistorySearchRegressionChecks {
         try context.save()
         try check(WorkoutHistorySearch.results(in: sessions, matching: "unsaved phrase", context: context).map(\.id) == [edited.id],
                   "history search missed a saved set edit")
+
+        // A workout and exercise created in the context that then searches for them.
+        let added = WorkoutSession(date: .distantFuture, title: "Session")
+        let addedExercise = ExerciseDefinition(name: "Zercher Squat", muscleGroup: "QA")
+        let addedLog = ExerciseLog(exerciseName: nil)
+        context.insert(added)
+        context.insert(addedExercise)
+        context.insert(addedLog)
+        addedLog.exerciseDefinition = addedExercise
+        addedLog.workoutSession = added
+        try context.save()
+        try check(WorkoutHistorySearch.results(in: [added] + sessions, matching: "zercher", context: context).map(\.id) == [added.id],
+                  "history search missed a workout created on this screen")
+
+        // An import changes records this context already holds, from its own connection to the store.
+        for log in sessions.flatMap({ $0.exerciseLogs ?? [] }) { _ = (log.notes, log.exerciseName, log.exerciseDefinition?.name) }
+        let importContainer = try ModelContainer(for: WorkoutSession.self, ExerciseLog.self, ExerciseDefinition.self,
+            configurations: ModelConfiguration(url: directory.appendingPathComponent("fixture.store"), cloudKitDatabase: .none))
+        let importer = ModelContext(importContainer)
+        importer.autosaveEnabled = false
+        let imported = try importer.fetch(FetchDescriptor<ExerciseLog>(sortBy: [SortDescriptor(\.id)]))
+        func checkImport(_ query: String, _ change: String, _ apply: () throws -> Void) throws {
+            try apply()
+            try importer.save()
+            let current = try open().1
+            let found = Set(WorkoutHistorySearch.results(in: sessions, matching: query, context: context).map(\.id))
+            let wanted = Set(current.filter { expected([$0], query).isEmpty == false }.map(\.id))
+            try check(found == wanted, "history search was out of date after an import \(change)")
+        }
+        try checkImport("imported note", "added a note") { imported[0].notes = "imported note" }
+        try checkImport("imported note", "removed a note") { imported[0].notes = nil }
+        try checkImport("imported name", "renamed a set") { imported[1].exerciseName = "imported name" }
+        try checkImport("imported exercise", "renamed an exercise") {
+            try importer.fetch(FetchDescriptor<ExerciseDefinition>(predicate: #Predicate { $0.name == "Row" })).first?.name = "Imported Exercise"
+        }
+        try checkImport("tempo", "deleted sets") { imported.filter { $0.notes == "slow tempo" }.prefix(20).forEach(importer.delete) }
+
+        // Searches over random text, then an empty library and a large one.
+        var random = SplitMix(state: 7)
+        let pieces = (recorded + notes + library.map(\.name)).compactMap { $0 }.map(Array.init) + ["\u{0}", " \n", "é", "?*"].map(Array.init)
+        let (randomContext, randomSessions) = try open()
+        for _ in 0..<randomSearches {
+            let piece = pieces.randomElement(using: &random)!
+            let start = Int.random(in: 0..<piece.count, using: &random)
+            let text = String(piece[start..<min(piece.count, start + Int.random(in: 1...4, using: &random))])
+            let query = (Bool.random(using: &random) ? text.uppercased() : text).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { continue }
+            let found = WorkoutHistorySearch.results(in: randomSessions, matching: query, context: randomContext).map(\.persistentModelID)
+            try check(found == expected(randomSessions, query), "random history search differed for \(query)")
+        }
+        for size in [0, 2_000] {
+            for exercise in try writer.fetch(FetchDescriptor<ExerciseDefinition>()) { writer.delete(exercise) }
+            for index in 0..<size { writer.insert(ExerciseDefinition(name: "Lift \(index)", muscleGroup: "QA")) }
+            try writer.save()
+            for query in ["bench", "lift", "é", "tempo"] {
+                let (context, sessions) = try open()
+                let found = WorkoutHistorySearch.results(in: sessions, matching: query, context: context).map(\.persistentModelID)
+                try check(found == expected(sessions, query), "history search differed for \(query) with \(size) exercises")
+            }
+        }
+
+        // A refused query still gives the right answer by reading every set, so only this notices it.
+        try check(!WorkoutHistorySearch.storeRefusedSearch, "this OS version refused a history search query")
         return count
+    }
+
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var value = (state ^ (state >> 30)) &* 0xBF58476D1CE4E5B9
+            value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+            return value ^ (value >> 31)
+        }
     }
 }
 #endif
