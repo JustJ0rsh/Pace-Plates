@@ -39,6 +39,14 @@ sources = models + [ROOT / p for p in [
     'WorkingOut/Features/Coach/Data/CoachRepository.swift',
     'WorkingOut/Features/Coach/Data/CoachRepository+Schedule.swift',
     'scripts/coach_repository_test_main.swift']]
+# SwiftUI builds the closed Delete dialog on every redraw. Sorting the schedule
+# again there, once per exported event, froze the plan page for seconds.
+page = (ROOT / 'WorkingOut/Features/Coach/CoachProgramViews.swift').read_text()
+page = page.split('struct CoachProgramDetailView', 1)[1].split('struct CoachScheduleEditorView', 1)[0]
+body = page.split('var body: some View {', 1)[1].split('private func loadProgram()', 1)[0]
+assert body.count('let rows = self.rows\n') == body.count('self.rows') == 1, 'the plan page must sort its schedule once per redraw'
+assert body.count('CoachRepository.hasCalendarEvents(for: rows, in: calendarMappings)') == body.count('calendarMappings') == 1, \
+    'the Delete dialog must reuse the sorted schedule'
 compiled = []
 for source in sources:
     if source.name in {'CoachRepository.swift', 'CoachRepository+Schedule.swift'}:
