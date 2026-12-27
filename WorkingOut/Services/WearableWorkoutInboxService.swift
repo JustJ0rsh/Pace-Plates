@@ -132,6 +132,9 @@ enum WearableWorkoutInboxService {
     }
 
     #if DEBUG
+    /// Lets checks count row comparisons instead of timing them.
+    private(set) static var consolidationComparisons = 0
+
     static func syncForStorageRegression(
         context: ModelContext,
         fetchChanges: @escaping @MainActor () async throws -> HealthKitManager.CardioWorkoutChanges,
@@ -512,60 +515,92 @@ enum WearableWorkoutInboxService {
     @discardableResult
     private static func repairLocalDuplicateInboxItems(context: ModelContext) -> Int {
         let items: [HealthWorkoutInboxItem]
+        let candidates: [ConsolidationCandidate]
         let sessions: [WorkoutSession]
         do {
             items = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
-            guard needsConsolidationReview(items) else { return 0 }
+            candidates = consolidationCandidates(items)
+            guard !candidates.isEmpty else { return 0 }
             sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
         } catch {
             return 0
         }
 
-        let kept = consolidate(items) { duplicate, canonical in
+        let removedCount = consolidate(candidates) { duplicate, canonical in
             updateLinkedSession(for: canonical, sessions: sessions)
             context.delete(duplicate)
         }
-        let removedCount = items.count - kept.count
         guard removedCount > 0 else { return 0 }
         return PersistenceSave.commit(context, action: "repair wearable inbox duplicates")
             ? removedCount
             : 0
     }
 
-    /// A first merge needs a shared identity, overlapping times or nearby starts.
-    /// Without one, no later merge can inherit an alias or change a source.
-    private static func needsConsolidationReview(_ items: [HealthWorkoutInboxItem]) -> Bool {
-        guard items.count > 1 else { return false }
-        var seen = Set<String>()
-        var intervals: [(start: Date, end: Date)] = []
-        intervals.reserveCapacity(items.count)
-        for item in items {
-            let start = item.startDate, end = item.endDate
-            guard start.timeIntervalSinceReferenceDate.isFinite, end.timeIntervalSinceReferenceDate.isFinite,
-                  start <= end, item.duration.isFinite, item.duration >= 0 else { return true }
-            intervals.append((start, end))
+    private typealias ConsolidationCandidate = (item: HealthWorkoutInboxItem, group: Int)
+
+    /// Returns only rows that could merge, labeled by group. Every merge needs a
+    /// shared identifier, overlapping times or nearby starts. A merged row only
+    /// gains identifiers, sources and times from its own group, so rows in
+    /// different groups never match, even after earlier merges.
+    private static func consolidationCandidates(_ items: [HealthWorkoutInboxItem]) -> [ConsolidationCandidate] {
+        guard items.count > 1 else { return [] }
+        var parents = Array(items.indices)
+        func root(_ index: Int) -> Int {
+            var index = index
+            while parents[index] != index {
+                parents[index] = parents[parents[index]]
+                index = parents[index]
+            }
+            return index
+        }
+
+        var owners: [String: Int] = [:]
+        var spans: [(start: TimeInterval, end: TimeInterval, index: Int)] = []
+        spans.reserveCapacity(items.count)
+        for (index, item) in items.enumerated() {
+            let start = item.startDate.timeIntervalSinceReferenceDate
+            let end = item.endDate.timeIntervalSinceReferenceDate
             var keys = knownHealthWorkoutUUIDs(for: item)
+            // Non-finite dates have no usable order, and a line break inside a UUID
+            // changes its aliases when they are saved. Compare every row instead.
+            guard start.isFinite, end.isFinite,
+                  !keys.contains(where: { $0.utf8.contains { $0 == 10 || $0 == 13 } }) else {
+                return items.map { ($0, 0) }
+            }
+            spans.append((start, max(start, end), index))
             if let sync = normalizedString(item.healthSyncIdentifier) { keys.insert(sync) }
             if let external = normalizedString(item.healthExternalUUID) { keys.insert(external) }
-            guard seen.isDisjoint(with: keys) else { return true }
-            seen.formUnion(keys)
+            for key in keys {
+                if let owner = owners[key] {
+                    parents[root(index)] = root(owner)
+                } else {
+                    owners[key] = index
+                }
+            }
         }
-        // A gap larger than both start tolerances between every adjacent pair
-        // also excludes overlap and nearby starts for every nonadjacent pair.
-        intervals.sort { $0.start < $1.start }
+
+        // A gap larger than both start tolerances after everything that began
+        // earlier excludes overlap and nearby starts across that gap.
+        spans.sort { $0.start < $1.start }
         let tolerance = max(fingerprintDateTolerance, crossSourceDateTolerance)
-        return zip(intervals, intervals.dropFirst()).contains { earlier, later in
-            later.start.timeIntervalSince(earlier.end) <= tolerance
+        var latestEnd = spans[0].end
+        for (earlier, later) in zip(spans, spans.dropFirst()) {
+            if later.start - latestEnd <= tolerance {
+                parents[root(later.index)] = root(earlier.index)
+            }
+            latestEnd = max(latestEnd, later.end)
         }
+
+        let groups = items.indices.map(root)
+        let sizes = Dictionary(groups.map { ($0, 1) }, uniquingKeysWith: +)
+        return zip(items, groups).filter { sizes[$0.1, default: 0] > 1 }.map { ($0, $1) }
     }
 
     /// Preview late arrivals without saving, deleting restored records, or polling Health.
     static func pendingBadgeCount(for items: [HealthWorkoutInboxItem]) -> Int {
-        guard needsConsolidationReview(items) else { return items.count }
-
         // Merging can add aliases or change the canonical source used by later
         // matches. Replay the same rules on detached copies of pending rows.
-        let copies = items.map { item in
+        let copies: [ConsolidationCandidate] = consolidationCandidates(items).map { item, group in
             let copy = HealthWorkoutInboxItem(
                 id: item.id, healthWorkoutUUID: item.healthWorkoutUUID,
                 startDate: item.startDate, endDate: item.endDate,
@@ -578,36 +613,40 @@ enum WearableWorkoutInboxService {
             )
             copy.createdAt = item.createdAt
             copy.linkedWorkoutSessionID = item.linkedWorkoutSessionID
-            return copy
+            return (copy, group)
         }
-        return consolidate(copies) { _, _ in }.count
+        return items.count - consolidate(copies) { _, _ in }
     }
 
+    /// Returns the number of rows merged into another row.
     private static func consolidate(
-        _ items: [HealthWorkoutInboxItem],
+        _ candidates: [ConsolidationCandidate],
         didMerge: (HealthWorkoutInboxItem, HealthWorkoutInboxItem) -> Void
-    ) -> [HealthWorkoutInboxItem] {
-        let sortedItems = items.sorted {
-            let leftScore = canonicalScore($0)
-            let rightScore = canonicalScore($1)
+    ) -> Int {
+        // Keep one order across groups because merges can update shared sessions.
+        let sortedCandidates = candidates.sorted {
+            let leftScore = canonicalScore($0.item)
+            let rightScore = canonicalScore($1.item)
             if leftScore != rightScore { return leftScore > rightScore }
-            return $0.createdAt < $1.createdAt
+            return $0.item.createdAt < $1.item.createdAt
         }
 
-        var canonicalItems: [HealthWorkoutInboxItem] = []
+        var canonicalItems: [Int: [HealthWorkoutInboxItem]] = [:]
+        var mergedCount = 0
 
-        for item in sortedItems {
-            guard let canonical = canonicalItems.first(where: {
+        for (item, group) in sortedCandidates {
+            guard let canonical = canonicalItems[group]?.first(where: {
                 canConsolidate($0, with: item)
             }) else {
-                canonicalItems.append(item)
+                canonicalItems[group, default: []].append(item)
                 continue
             }
 
             merge(item, into: canonical)
             didMerge(item, canonical)
+            mergedCount += 1
         }
-        return canonicalItems
+        return mergedCount
     }
 
     private static func importedWorkout(
@@ -995,6 +1034,9 @@ enum WearableWorkoutInboxService {
         _ first: HealthWorkoutInboxItem,
         with second: HealthWorkoutInboxItem
     ) -> Bool {
+        #if DEBUG
+        consolidationComparisons += 1
+        #endif
         if first.status == .linked,
            second.status == .linked,
            let firstSessionID = first.linkedWorkoutSessionID,
