@@ -1,6 +1,34 @@
 import Foundation
 import SwiftData
 
+/// The saved fields that decide whether and how a set counts, from a model or a fetched row.
+protocol LoggedSet {
+    var exerciseName: String? { get }
+    var isCardio: Bool { get }
+    var isCompleted: Bool { get }
+    var reps: Int { get }
+    var weight: Double { get }
+    var weightUnit: String { get }
+    var loadBasis: String? { get }
+    var durationSeconds: Int? { get }
+    var distance: Double? { get }
+    var distanceUnit: String? { get }
+    var actualReps: Int? { get }
+    var actualWeight: Double? { get }
+    var actualDurationSeconds: Double? { get }
+}
+
+protocol LoggedSession {
+    var executionStatusRaw: String { get }
+    var sourceTemplateID: UUID? { get }
+    var coachExecutionID: UUID? { get }
+    var plannedSessionID: UUID? { get }
+    var completionProvenance: String? { get }
+}
+
+extension ExerciseLog: LoggedSet {}
+extension WorkoutSession: LoggedSession {}
+
 /// Read-only workout statistics. Manual entries are logged values; planned
 /// targets contribute only after their set is checked. No history is rewritten.
 @MainActor
@@ -14,7 +42,6 @@ enum WorkoutStatistics {
     /// Value snapshot of a confirmed strength set for read-only strength estimates (e.g. Est. 1RM).
     struct ConfirmedStrengthSet: Sendable {
         let normalizedExerciseName: String
-        let exerciseDefinitionID: UUID?
         let reps: Int
         let weight: Double
         let weightUnit: String
@@ -91,21 +118,25 @@ enum WorkoutStatistics {
         guard let rules = SessionRules(session) else { return [] }
         var result: [ConfirmedStrengthSet] = []
         for log in session.exerciseLogs ?? [] {
-            guard case let .strength(reps, weight) = rules.measurement(log),
-                  reps > 0, weight.isFinite, weight > 0 else { continue }
-            guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
-            let normalized = normalizeExerciseName(rawName)
-            guard !normalized.isEmpty else { continue }
-            result.append(ConfirmedStrengthSet(
-                normalizedExerciseName: normalized,
-                exerciseDefinitionID: log.exerciseDefinition?.id,
-                reps: reps,
-                weight: weight,
-                weightUnit: log.weightUnit,
-                loadBasis: log.loadBasis
-            ))
+            // These sets came from their own workout. Reading the parent back makes each hold the
+            // other, so a background scan would never be freed.
+            if let set = confirmedStrengthSet(log, planned: rules.planned, definitionName: log.exerciseDefinition?.name) {
+                result.append(set)
+            }
         }
         return result
+    }
+
+    /// For a set already known to belong to a workout that `countsStatus` accepts.
+    nonisolated static func confirmedStrengthSet(_ log: some LoggedSet, planned: Bool,
+                                                 definitionName: @autoclosure () -> String?) -> ConfirmedStrengthSet? {
+        guard case let .strength(reps, weight) = measurement(log, planned: planned),
+              reps > 0, weight.isFinite, weight > 0 else { return nil }
+        guard let rawName = definitionName() ?? log.exerciseName else { return nil }
+        let normalized = normalizeExerciseName(rawName)
+        guard !normalized.isEmpty else { return nil }
+        return ConfirmedStrengthSet(normalizedExerciseName: normalized, reps: reps, weight: weight,
+                                    weightUnit: log.weightUnit, loadBasis: log.loadBasis)
     }
 
     /// Confirmed history rows for an exercise within a session using the exact same
@@ -173,6 +204,146 @@ enum WorkoutStatistics {
             }
         }
         return nil
+    }
+
+    /// The answer `latestStrengthSet(forExerciseName:excludingLogID:in:)` gives for every saved
+    /// workout, without loading the sets of workouts that never held the exercise.
+    static func latestStrengthSet(
+        forExerciseName rawName: String,
+        excludingLogID: UUID? = nil,
+        in context: ModelContext
+    ) -> LatestStrengthSet? {
+        newestResults(forExerciseName: rawName, limit: 1, in: context) {
+            latestStrengthSet(forExerciseName: rawName, excludingLogID: excludingLogID, in: [$0])
+        }.first
+    }
+
+    /// Confirmed rows from the newest workouts that have any for an exercise.
+    static func recentHistory(
+        forExerciseName rawName: String,
+        limit: Int = 3,
+        in context: ModelContext
+    ) -> [(date: Date, sets: [ConfirmedHistorySet])] {
+        let target = normalizeExerciseName(rawName)
+        return newestResults(forExerciseName: rawName, limit: limit, in: context) { session in
+            let sets = confirmedHistorySets(in: session, normalizedExerciseName: target)
+            return sets.isEmpty ? nil : (session.date, sets)
+        }
+    }
+
+    /// The first `limit` results in newest-first workout order. `result` must return nil for a
+    /// workout without the exercise.
+    private static func newestResults<Result>(
+        forExerciseName rawName: String,
+        limit: Int,
+        in context: ModelContext,
+        _ result: (WorkoutSession) -> Result?
+    ) -> [Result] {
+        let target = normalizeExerciseName(rawName)
+        guard !target.isEmpty else { return [] }
+        func collect(_ sessions: [WorkoutSession]) -> [Result] {
+            var results: [Result] = []
+            for session in sessions {
+                guard let value = result(session) else { continue }
+                results.append(value)
+                if results.count == limit { break }
+            }
+            return results
+        }
+
+        let newestFirst = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        // Limits and relationship predicates read the store, so unsaved edits need the full walk.
+        if !context.hasChanges {
+            do {
+                // Most exercises were done in the last few workouts. Look further back only for one
+                // that is in regular use.
+                var newest = newestFirst
+                for depth in [6, 18] {
+                    newest.fetchLimit = depth
+                    let sessions = try context.fetch(newest)
+                    let recent = collect(sessions)
+                    if recent.count == limit || sessions.count < depth { return recent }
+                    if recent.isEmpty { break }
+                }
+
+                if let dates = try newestDates(ofExercise: target, limit: limit, in: context, where: { result($0) != nil }) {
+                    guard !dates.isEmpty else { return [] }
+                    // Fetching by date keeps the full walk's order for workouts that share one.
+                    var dated = newestFirst
+                    dated.predicate = #Predicate { dates.contains($0.date) }
+                    return collect(try context.fetch(dated))
+                }
+            } catch {
+                // Fall through to the full walk.
+            }
+        }
+        return collect((try? context.fetch(newestFirst)) ?? [])
+    }
+
+    /// Dates of the newest `limit` workouts that hold the exercise and pass `matches`, or nil when
+    /// the library has so many names that walking the history is cheaper.
+    private static func newestDates(
+        ofExercise target: String,
+        limit: Int,
+        in context: ModelContext,
+        where matches: (WorkoutSession) -> Bool
+    ) throws -> [Date]? {
+        let definitions = try context.fetch(FetchDescriptor<ExerciseDefinition>())
+            .filter { normalizeExerciseName($0.name) == target }
+            .map(\.persistentModelID)
+        guard definitions.count <= 8, let unlinked = try unlinkedExerciseNames(in: context) else { return nil }
+        let names: [String?] = unlinked.filter { normalizeExerciseName($0) == target }
+
+        var found: [PersistentIdentifier: Date] = [:]
+        func search(_ predicate: Predicate<ExerciseLog>) throws {
+            var query = FetchDescriptor(predicate: predicate, sortBy: [SortDescriptor(\.workoutSession?.date, order: .reverse)])
+            var pageSize = 60
+            var offset = 0
+            var visited = Set<PersistentIdentifier>()
+            var remaining = limit
+            while true {
+                query.fetchLimit = pageSize
+                query.fetchOffset = offset
+                let logs = try context.fetch(query)
+                for session in logs.compactMap(\.workoutSession) where visited.insert(session.persistentModelID).inserted {
+                    guard matches(session) else { continue }
+                    found[session.persistentModelID] = session.date
+                    remaining -= 1
+                    if remaining == 0 { return }
+                }
+                if logs.count < pageSize { return }
+                offset += pageSize
+                pageSize *= 4
+            }
+        }
+        // One query per duplicate definition: SQLite only uses its index for a plain comparison.
+        for definition in definitions {
+            try search(#Predicate { $0.exerciseDefinition?.persistentModelID == definition })
+        }
+        if !names.isEmpty {
+            try search(#Predicate { $0.exerciseDefinition == nil && names.contains($0.exerciseName) })
+        }
+        return Array(found.values.sorted(by: >).prefix(limit))
+    }
+
+    /// Distinct names on sets without a definition, as template and Coach workouts save them.
+    /// Each pass skips the names already seen, so the number of passes stays small. Nil past 500 names.
+    private static func unlinkedExerciseNames(in context: ModelContext) throws -> [String]? {
+        // SQLite compares bytes, while Swift treats composed and decomposed accents as equal.
+        var seen: [[UInt8]: String] = [:]
+        var limit = 100
+        while true {
+            let known: [String?] = Array(seen.values)
+            var query = FetchDescriptor<ExerciseLog>(predicate: #Predicate {
+                $0.exerciseDefinition == nil && $0.exerciseName != nil && !known.contains($0.exerciseName)
+            })
+            query.fetchLimit = limit
+            let names = try context.fetch(query).compactMap(\.exerciseName)
+            for name in names { seen[Array(name.utf8)] = name }
+            if names.count < limit { return Array(seen.values) }
+            guard seen.count > known.count, seen.count <= 500 else { return nil }
+            limit *= 4
+        }
     }
 
     /// Upper sanity bound for displayed Est. 1RM values to prevent overflow traps.
@@ -255,9 +426,13 @@ enum WorkoutStatistics {
             .mapValues(\.estimatedOneRepMax)
     }
 
-    nonisolated static func isPlanned(_ session: WorkoutSession) -> Bool {
+    nonisolated static func isPlanned(_ session: some LoggedSession) -> Bool {
         session.sourceTemplateID != nil || session.coachExecutionID != nil
             || session.plannedSessionID != nil || session.completionProvenance == "planned_workout"
+    }
+
+    nonisolated static func countsStatus(_ status: String) -> Bool {
+        ["legacy_recorded", "in_progress", "completed", "partial"].contains(status)
     }
 
     /// Read session-wide rules once while walking its logs in the owning context.
@@ -266,23 +441,31 @@ enum WorkoutStatistics {
         let planned: Bool
 
         nonisolated init?(_ session: WorkoutSession) {
-            guard ["legacy_recorded", "in_progress", "completed", "partial"].contains(session.executionStatusRaw) else { return nil }
+            guard countsStatus(session.executionStatusRaw) else { return nil }
             id = session.id
             planned = isPlanned(session)
         }
 
         nonisolated func measurement(_ log: ExerciseLog) -> Measurement? {
             guard acceptsParentMembership(ownerID: log.workoutSession?.id, sessionID: id) else { return nil }
-            if planned {
-                guard log.isCompleted else { return nil }
-                // A zero or invalid actual must never fall back to a planned target.
-                if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
-                    return explicitMeasurement(log)
-                }
-            }
-            // Manual edits and older checked plans without actuals use the saved fields.
-            return savedMeasurement(log)
+            return memberMeasurement(log)
         }
+
+        nonisolated func memberMeasurement(_ log: ExerciseLog) -> Measurement? {
+            WorkoutStatistics.measurement(log, planned: planned)
+        }
+    }
+
+    nonisolated private static func measurement(_ log: some LoggedSet, planned: Bool) -> Measurement? {
+        if planned {
+            guard log.isCompleted else { return nil }
+            // A zero or invalid actual must never fall back to a planned target.
+            if log.actualReps != nil || log.actualWeight != nil || log.actualDurationSeconds != nil {
+                return explicitMeasurement(log)
+            }
+        }
+        // Manual edits and older checked plans without actuals use the saved fields.
+        return savedMeasurement(log)
     }
 
     static func confirmedLogs(in session: WorkoutSession) -> [ExerciseLog] {
@@ -296,11 +479,12 @@ enum WorkoutStatistics {
         ownerID == nil || ownerID == sessionID
     }
 
-    static func hasActivity(_ session: WorkoutSession) -> Bool {
+    nonisolated static func hasActivity(_ session: WorkoutSession) -> Bool {
         guard let rules = SessionRules(session) else { return false }
         if session.executionStatusRaw == "legacy_recorded" && !rules.planned { return true }
         if let duration = session.healthDuration, duration.isFinite && duration > 0 { return true }
-        return (session.exerciseLogs ?? []).contains { rules.measurement($0) != nil }
+        // As in `confirmedStrengthSets`, reading the parent back would keep a throwaway context's rows alive.
+        return (session.exerciseLogs ?? []).contains { rules.memberMeasurement($0) != nil }
     }
 
     /// History includes unchecked sets. Prefer the recorded name over a later catalog rename.
@@ -414,7 +598,7 @@ enum WorkoutStatistics {
         }
     }
 
-    nonisolated private static func explicitMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func explicitMeasurement(_ log: some LoggedSet) -> Measurement? {
         if log.isCardio {
             return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)
         }
@@ -431,7 +615,7 @@ enum WorkoutStatistics {
         return positiveDuration(log.actualDurationSeconds).map(Measurement.duration)
     }
 
-    nonisolated private static func savedMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func savedMeasurement(_ log: some LoggedSet) -> Measurement? {
         if log.isCardio {
             return savedCardioMeasurement(log)
         }
@@ -449,7 +633,7 @@ enum WorkoutStatistics {
         value.isFinite && value >= 0 && isWeightUnit(unit)
     }
 
-    nonisolated private static func savedCardioMeasurement(_ log: ExerciseLog) -> Measurement? {
+    nonisolated private static func savedCardioMeasurement(_ log: some LoggedSet) -> Measurement? {
         if let seconds = log.durationSeconds, seconds > 0 { return .duration(Double(seconds)) }
         guard let distance = log.distance, distance.isFinite, distance > 0,
               let unit = log.distanceUnit, unit == "mi" || unit == "km" else { return nil }

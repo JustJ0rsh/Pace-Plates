@@ -322,7 +322,7 @@ struct EditExerciseLogView: View {
                             .padding(.top)
                         ScrollView {
                             VStack(spacing: 12) {
-                                let recent = lastThreeWorkouts(forExerciseName: name)
+                                let recent = WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext)
 
                                 if recent.isEmpty {
                                     ContentUnavailableView(
@@ -583,30 +583,11 @@ struct EditExerciseLogView: View {
     private func showHistoryForExercise(name: String) { historyExerciseName = name }
 
     private func fetchLatestStrengthSet() -> WorkoutStatistics.LatestStrengthSet? {
-        let rawName = log.exerciseDefinition?.name ?? log.exerciseName ?? ""
-        guard !WorkoutStatistics.normalizeExerciseName(rawName).isEmpty else { return nil }
-        let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        let sessions = (try? modelContext.fetch(descriptor)) ?? []
-        return WorkoutStatistics.latestStrengthSet(
-            forExerciseName: rawName,
+        WorkoutStatistics.latestStrengthSet(
+            forExerciseName: log.exerciseDefinition?.name ?? log.exerciseName ?? "",
             excludingLogID: log.id,
-            in: sessions
+            in: modelContext
         )
-    }
-
-    private func lastThreeWorkouts(forExerciseName name: String) -> [(date: Date, sets: [WorkoutStatistics.ConfirmedHistorySet])] {
-        let normalizedTarget = WorkoutStatistics.normalizeExerciseName(name)
-        let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        let sessions = (try? modelContext.fetch(descriptor)) ?? []
-        var result: [(Date, [WorkoutStatistics.ConfirmedHistorySet])] = []
-        for s in sessions {
-            let sets = WorkoutStatistics.confirmedHistorySets(in: s, normalizedExerciseName: normalizedTarget)
-            if !sets.isEmpty {
-                result.append((s.date, sets))
-            }
-            if result.count >= 3 { break }
-        }
-        return result
     }
 }
 

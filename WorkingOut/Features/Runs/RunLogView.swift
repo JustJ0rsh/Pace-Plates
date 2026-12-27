@@ -2122,6 +2122,7 @@ struct RunSessionDetailView: View {
     
     @State private var decodedCoordinates: [RunCoordinate] = []
     @State private var cachedSegments: [Segment] = []
+    @State private var elevationProfile: ElevationProfile?
     // True from the moment a route needs decoding until the background
     // preparation lands, so the tile shows a spinner instead of flashing the
     // "No Route Recorded" empty state.
@@ -2283,6 +2284,7 @@ struct RunSessionDetailView: View {
                     session: session,
                     calories: calories,
                     fullCoordinates: decodedCoordinates,
+                    elevationProfile: elevationProfile,
                     heartRateSamples: heartRateSamples,
                     isLoadingHeartRate: isLoadingHeartRate
                 )
@@ -2333,7 +2335,7 @@ struct RunSessionDetailView: View {
                         // Get the HKWorkout from the UUID
                         if let workout = try await HealthKitManager.shared.workoutForUUID(uuid) {
                             let samples = try await HealthKitManager.shared.heartRateSamples(for: workout)
-                            heartRateSamples = samples
+                            heartRateSamples = ChartThinning.thin(samples, time: \.timestamp, value: \.bpm)
                         }
                     } catch {
                         print("Failed to fetch heart rate samples: \(error)")
@@ -2379,6 +2381,7 @@ struct RunSessionDetailView: View {
         guard !locations.isEmpty else {
             decodedCoordinates = []
             cachedSegments = []
+            elevationProfile = nil
             isPreparingRoute = false
             return
         }
@@ -2394,6 +2397,7 @@ struct RunSessionDetailView: View {
 
             decodedCoordinates = prepared.decoded
             cachedSegments = prepared.segments.map { Segment(points: $0.points, pace: $0.pace) }
+            elevationProfile = prepared.elevation
             isPreparingRoute = false
 
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
@@ -2456,6 +2460,7 @@ struct RunStatsView: View {
     let session: RunningSession
     let calories: Double
     let fullCoordinates: [RunCoordinate]
+    let elevationProfile: ElevationProfile?
     let heartRateSamples: [(timestamp: Date, bpm: Double)]
     let isLoadingHeartRate: Bool
     
@@ -2917,7 +2922,7 @@ struct RunStatsView: View {
                 }
                 
                 // Elevation Chart
-                if !fullCoordinates.isEmpty, fullCoordinates.contains(where: { $0.altitude != nil && $0.timestamp != nil }) {
+                if let elevationProfile {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 8) {
                             Image(systemName: "mountain.2.fill")
@@ -2927,7 +2932,7 @@ struct RunStatsView: View {
                         }
                         
                         Chart {
-                            ForEach(fullCoordinates.filter { $0.altitude != nil && $0.timestamp != nil }) { coord in
+                            ForEach(elevationProfile.points) { coord in
                                 LineMark(
                                     x: .value("Time", coord.timestamp!),
                                     y: .value("Elevation", coord.altitude!)
@@ -2937,9 +2942,9 @@ struct RunStatsView: View {
                             }
                             
                             AreaMark(
-                                x: .value("Time", fullCoordinates.first(where: { $0.timestamp != nil })?.timestamp ?? Date()),
-                                yStart: .value("Min", fullCoordinates.compactMap { $0.altitude }.min() ?? 0),
-                                yEnd: .value("Max", fullCoordinates.compactMap { $0.altitude }.max() ?? 0)
+                                x: .value("Time", elevationProfile.start),
+                                yStart: .value("Min", elevationProfile.minimum),
+                                yEnd: .value("Max", elevationProfile.maximum)
                             )
                             .foregroundStyle(.green.opacity(0.1))
                         }

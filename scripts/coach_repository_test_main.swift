@@ -86,6 +86,7 @@ import SQLite3
         let dashboard = try repository().today(on: start)
         try require(dashboard.plan?.id == first && dashboard.today.count == 1, "repository dashboard reads the active schedule")
         try checkScheduleDisplay(require)
+        try checkPlanPage(require)
         let second = try await repository().importPlan(document: document("second"), startDate: start, activate: true)
         var before = try digest()
         do {
@@ -251,8 +252,77 @@ import SQLite3
             weekIndex: 0, dayIndex: 0, status: "completed")
         finished.revisionID = UUID(); finished.executionID = UUID()
         try require(try recoveryIssue(finished) == nil, "completed history remains viewable without requiring a new execution")
+        try checkRowPlanReuse(in: container, require)
         try await checkPreviousResults(in: directory, schema: schema, require)
         print("Coach repository: \(checks) checks passed")
+    }
+
+    /// Rows check their plan after every save. An unchanged plan is decoded once; any stored change is seen at once.
+    @MainActor private static func checkRowPlanReuse(in container: ModelContainer, _ require: (Bool, String) throws -> Void) throws {
+        func fresh() -> ModelContext { let c = ModelContext(container); c.autosaveEnabled = false; return c }
+        func data(_ mode: CoachAdvanceMode, phase: String = "phase", title: String = "Rows") throws -> Data {
+            try JSONEncoder().encode(CoachPlanDocument(programId: "rows", title: title, goal: "Check rows",
+                phases: [.init(id: phase, title: "Phase", advanceMode: mode)], sessionTemplates: [], weekPatterns: [], weeks: []))
+        }
+        let screen = fresh(), scheduled = try data(.scheduled)
+        let plan = TrainingPlan(title: "Rows", goal: "", source: "coach_import", startDate: Date())
+        let revision = CoachPlanRevision(); revision.planID = plan.id; revision.documentData = scheduled; revision.fingerprint = "same"
+        let id = revision.id
+        plan.currentRevisionID = id
+        screen.insert(plan); screen.insert(revision)
+        let rows = (0..<9).map { index in
+            let row = PlannedSession(plan: plan, title: "Row \(index)", activityType: "strength", scheduledDate: Date(), weekIndex: 0, dayIndex: index)
+            row.revisionID = id; row.phaseID = "phase"
+            screen.insert(row)
+            return row
+        }
+        try screen.save()
+        func issues() throws -> Set<CoachExecutionRecoveryIssue?> {
+            Set(try rows.map { try CoachRepository.executionRecoveryIssue(for: $0, context: screen) })
+        }
+        /// Changes the stored revision from another context, as an import, restore or sync does.
+        func change(_ edit: (CoachPlanRevision, ModelContext) throws -> Void) throws {
+            let other = fresh()
+            try edit(try other.fetch(FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == id }))[0], other)
+            try other.save()
+        }
+        var decoded = CoachPlanPhaseModes.decodeCount
+        for _ in 0..<5 { try require(try issues() == [nil], "rows of an intact plan are available") }
+        try require(CoachPlanPhaseModes.decodeCount == decoded + 1, "nine rows and five saves decode an unchanged plan once")
+        try change { row, _ in row.fingerprint = "changed" }
+        try require(try issues() == [nil], "a changed fingerprint alone keeps the stored plan's answer")
+        try change { row, _ in row.fingerprint = "same"; row.documentData = try data(.reviewRequired) }
+        try require(try issues() == [.phaseReview], "a plan edited under the same ID and fingerprint is read again")
+        try change { row, _ in row.documentData = scheduled.dropLast() }
+        decoded = CoachPlanPhaseModes.decodeCount
+        try require(try issues() == [.planDetails] && issues() == [.planDetails], "a damaged plan is still reported")
+        try require(CoachPlanPhaseModes.decodeCount == decoded + 1, "a damaged plan is not decoded for every row")
+        try change { row, _ in row.documentData = scheduled }
+        try require(try issues() == [nil], "restoring the original plan restores its answer")
+        try change { row, context in
+            context.delete(row)
+            let replacement = CoachPlanRevision(id: id); replacement.planID = row.planID
+            replacement.documentData = try data(.scheduled, phase: "other"); replacement.fingerprint = "same"
+            context.insert(replacement)
+        }
+        try require(try issues() == [.planDetails], "a replaced plan without this phase is read again")
+        try change { row, _ in row.planID = UUID(); row.documentData = scheduled }
+        try require(try issues() == [.planDetails], "a known plan that belongs to another program is not accepted")
+        try change { row, context in row.planID = plan.id; let copy = CoachPlanRevision(id: id); copy.planID = plan.id; copy.documentData = scheduled; context.insert(copy) }
+        try require(try issues() == [.planDetails], "duplicate revisions stay unavailable")
+        let removal = fresh()
+        for row in try removal.fetch(FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == id })) { removal.delete(row) }
+        try removal.save()
+        try require(try issues() == [.planDetails], "a deleted plan is unavailable even though it was just read")
+        let next = CoachPlanRevision(); next.planID = plan.id; next.documentData = try data(.reviewRequired)
+        screen.insert(next); rows.forEach { $0.revisionID = next.id }
+        try require(try issues() == [.phaseReview], "an unsaved new revision is checked under its own ID")
+        _ = CoachPlanPhaseModes.modes(in: scheduled)
+        for index in 0..<CoachPlanPhaseModes.limit { _ = CoachPlanPhaseModes.modes(in: try data(.scheduled, title: "Other \(index)")) }
+        decoded = CoachPlanPhaseModes.decodeCount
+        _ = CoachPlanPhaseModes.modes(in: scheduled)
+        try require(CoachPlanPhaseModes.decodeCount == decoded + 1, "only a bounded number of plans is remembered")
+        screen.rollback()
     }
 
     @MainActor private static func checkPreviousResults(in directory: URL, schema: Schema, _ require: (Bool, String) throws -> Void) async throws {
@@ -350,6 +420,35 @@ import SQLite3
         let weeks = CoachRepository.sourceWeeks(in: [overdue, rest, done, moved])
         try require(weeks.map(\.id) == ["a", "b"] && weeks.map(\.number) == [2, 3],
                     "repeat-week labels skip missing IDs and retain first schedule order per sorted source ID")
+    }
+
+    @MainActor private static func checkPlanPage(_ require: (Bool, String) throws -> Void) throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let plan = TrainingPlan(title: "Open", goal: "", source: "coach", startDate: now)
+        let other = TrainingPlan(title: "Exported earlier", goal: "", source: "coach", startDate: now)
+        func row(_ plan: TrainingPlan?, _ days: Int, order: Int = 0) -> PlannedSession {
+            let row = PlannedSession(plan: plan, title: "Session", activityType: "run", scheduledDate: now.addingTimeInterval(Double(days * 86_400)),
+                                     weekIndex: 0, dayIndex: 1)
+            row.intraDayOrder = order
+            return row
+        }
+        let late = row(plan, 2), second = row(plan, 1, order: 1), tieB = row(plan, 1), tieA = row(plan, 1), copy = row(plan, 3)
+        copy.id = late.id
+        let foreign = row(other, 0), unlinked = row(nil, 0)
+        for (first, last) in [(tieA, tieB), (tieB, tieA)] {
+            let rows = CoachRepository.sessions(of: plan, in: [late, foreign, second, first, unlinked, last, copy])
+            let expected = [first, last, second, late, copy]
+            try require(rows.count == expected.count && zip(rows, expected).allSatisfy { $0 === $1 },
+                        "plan page keeps date and day order, query order for ties, and duplicate session IDs")
+        }
+        func mapping(_ id: UUID) -> CoachCalendarMapping { let value = CoachCalendarMapping(); value.plannedSessionID = id; return value }
+        let rows = CoachRepository.sessions(of: plan, in: [late, foreign, second, copy])
+        try require(!CoachRepository.hasCalendarEvents(for: rows, in: []) && !CoachRepository.hasCalendarEvents(for: [], in: [mapping(late.id)]),
+                    "no calendar choice without exported events or sessions")
+        try require(!CoachRepository.hasCalendarEvents(for: rows, in: [mapping(foreign.id), mapping(UUID())]),
+                    "another plan's exported events never change this plan's delete choices")
+        try require(CoachRepository.hasCalendarEvents(for: rows, in: [mapping(foreign.id), mapping(copy.id)]),
+                    "one exported session is enough to ask about its calendar events")
     }
 
     struct Failure: Error { let message: String; init(_ message: String) { self.message = message } }
