@@ -1,6 +1,7 @@
 import CoreData
 import Foundation
 import SwiftData
+import os
 
 struct ExerciseCatalogStrength: Sendable {
     let unit: String
@@ -76,11 +77,18 @@ struct ExerciseCatalogStrength: Sendable {
         let histories = container.configurations.filter {
             ($0.schema ?? container.schema).entitiesByName["ExerciseLog"] != nil
         }
-        guard histories.count == 1, let history = histories.first, !history.isStoredInMemoryOnly else { return nil }
+        if histories.allSatisfy(\.isStoredInMemoryOnly) { return nil }
+        guard histories.count == 1, let history = histories.first else {
+            noteSlowScan("stores=\(histories.count)")
+            return nil
+        }
         // SwiftData stamps every store in a container with the whole container's schema.
         let types = PersistenceController.legacyModelTypes
             + (container.schema.entitiesByName["CoachPlanRevision"] == nil ? [] : CoachPersistence.modelTypes)
-        guard let model = NSManagedObjectModel.makeManagedObjectModel(for: types) else { return nil }
+        guard let model = NSManagedObjectModel.makeManagedObjectModel(for: types) else {
+            noteSlowScan("no model")
+            return nil
+        }
         do {
             return try autoreleasepool {
                 let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
@@ -108,8 +116,20 @@ struct ExerciseCatalogStrength: Sendable {
         } catch let error as CancellationError {
             throw error
         } catch {
+            let nsError = error as NSError
+            noteSlowScan("domain=\(nsError.domain) code=\(nsError.code)")
             return nil
         }
+    }
+
+    private static let slowScanNoted = OSAllocatedUnfairLock(initialState: false)
+
+    /// Badges stay correct without the column query, only later. Say so once per launch; a reason
+    /// holds no paths or history.
+    private static func noteSlowScan(_ reason: String) {
+        guard slowScanNoted.withLock({ noted in defer { noted = true }; return !noted }) else { return }
+        Logger(subsystem: Bundle.main.bundleIdentifier ?? "app.paceandplates", category: "picker-strength")
+            .error("Reading strength from full workouts \(reason, privacy: .public)")
     }
 
     /// One fetched row. Missing numbers and flags read as SwiftData reads them: zero and false.
