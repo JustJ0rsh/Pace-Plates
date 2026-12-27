@@ -20,9 +20,6 @@ struct RunAssistantDashboardView: View {
     @Query(sort: [SortDescriptor<RunningPlan>(\.updatedAt, order: .reverse)])
     private var plans: [RunningPlan]
 
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)])
-    private var runs: [RunningSession]
-
     @State private var generationError: String?
     @State private var successMessage: String?
     @State private var showAIGenerationSheet: Bool = false
@@ -32,6 +29,7 @@ struct RunAssistantDashboardView: View {
     @State private var restDayTargets: [Int: Int] = [:]
     @State private var selectedWeekOverride: Int? = nil
     @State private var statusRefreshTick: Int = 0
+    @State private var reconciledRunCount: Int?
 
     private var currentAIProviderStatus: AIProviderStatus {
         _ = statusRefreshTick
@@ -98,8 +96,9 @@ struct RunAssistantDashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             statusRefreshTick += 1
         }
-        .onChange(of: runs.count) { _, _ in
-            reconcileIfPossible()
+        .onReceive(HomeHistory.changes) {
+            // Any run added or removed counts. A live query would hold every route while this is open.
+            if let count = runCount, count != reconciledRunCount { reconcileIfPossible() }
         }
         .onChange(of: activePlan?.id) { _, _ in
             selectedWeekOverride = nil
@@ -663,9 +662,14 @@ struct RunAssistantDashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
+    private var runCount: Int? { try? modelContext.fetchCount(FetchDescriptor<RunningSession>()) }
+
     private func reconcileIfPossible() {
-        guard let activePlan else { return }
-        RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, runs: runs, context: modelContext)
+        let count = runCount
+        guard let activePlan else { reconciledRunCount = count; return }
+        if RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, context: modelContext) {
+            reconciledRunCount = count
+        }
     }
 
     private func displayedWeekIndex(for plan: RunningPlan) -> Int {

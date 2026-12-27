@@ -920,7 +920,9 @@ struct RunLogView: View {
 
     private func reconcileAssistantPlanCompletions() {
         guard let activePlan = RunAssistantService.shared.activePlan(context: modelContext) else { return }
-        RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, runs: runningSessions, context: modelContext)
+        if !RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, context: modelContext) {
+            lastReconciledPlanID = nil
+        }
     }
 
     // MARK: - Steps and Calories helpers
@@ -1254,11 +1256,8 @@ struct RunLogView: View {
         let persisted = persistedForcedEnrichmentUUIDs()
         guard !persisted.isEmpty else { return }
 
-        let linkedUUIDs = Set(
-            runningSessions
-                .compactMap(\.healthWorkoutUUID)
-                .filter { !$0.isEmpty }
-        )
+        // A failed read must not look like "not saved", which would drop pending work.
+        guard let linkedUUIDs = try? RunImportStore.savedHealthUUIDs(among: persisted, context: modelContext) else { return }
         let noLongerNeeded = persisted.subtracting(linkedUUIDs)
         if !noLongerNeeded.isEmpty {
             updatePersistedForcedEnrichmentUUIDs(
