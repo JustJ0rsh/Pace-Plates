@@ -179,11 +179,31 @@ enum CloudHistorySyncRegressionChecks {
             legacyURL: offlineURL, stateRoot: receiptRoot, hasPendingWork: false)
         try require(verified?.accountFingerprint == "account" && verified?.report.allMappedRecordsPresent == true,
                     "a matching local verification opens without another iCloud recovery")
+        state.openStore(identifier: "history", cloudBacked: true, repairPending: false,
+                        previousVerificationAt: verified?.verifiedAt)
+        try require(state.previousVerificationAt != nil && state.lastImportAt == nil && state.phase == .waitingForDownload,
+                    "a previous retained-history check does not confirm a new import")
+        state.noteDifferentAccount()
+        try require(state.previousVerificationAt == nil && state.phase == .syncUnavailable && state.message.contains("choose"),
+                    "an account change calls for an explicit retained-history inspection")
         let blocked = receiptRoot.appendingPathComponent("repair-next-launch.json")
         try Data(#"{"version":1,"storeIdentifier":"\#(storeID)"}"#.utf8).write(to: blocked)
         try require(CloudHistoryMissingRecordRepair.verifiedLocally(
             legacyURL: offlineURL, stateRoot: receiptRoot, hasPendingWork: false) == nil,
-                    "an account change keeps the next launch on the recovery gate")
+                    "an account change invalidates the prior account receipt")
+        let gate = PersistenceController.cloudHistoryStartupGate(automatic: true, repairEnabled: true,
+            legacyURL: offlineURL, ownershipRoot: root, preflightRequested: false)
+        try require(!gate.defersPreparation, "an invalidated receipt alone never starts an unrequested check")
+
+        let a = UUID(), b = UUID()
+        let expected = ["A": a, "B": b]
+        try require(CloudVerificationEvidence.matches([("B", b), ("A", a)], expected: expected)
+                    && !CloudVerificationEvidence.matches([("A", b), ("B", a)], expected: expected)
+                    && !CloudVerificationEvidence.matches([("A", a), ("A", a)], expected: expected),
+                    "fresh-store proof verifies exact pairs regardless of order")
+        let extra = CloudVerificationEvidence.sourceCounts([a: 1], in: [a: 2, b: 3])
+        try require(extra.excess == 1 && extra.missing == 0 && extra.present == [a: 2],
+                    "source duplicates remain visible and unrelated records are ignored")
         let retainedID = UUID()
         local.mainContext.insert(WeightEntry(id: retainedID, weight: 80, weightUnit: "kg"))
         try local.mainContext.save()

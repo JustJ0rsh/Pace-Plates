@@ -35,7 +35,7 @@ enum UnitConverter {
         }
     }
 
-    private static func massUnit(for unit: String) -> UnitMass? {
+    static func massUnit(for unit: String) -> UnitMass? {
         switch unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "kg", "kgs", "kilogram", "kilograms":
             return .kilograms

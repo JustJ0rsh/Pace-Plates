@@ -12,15 +12,6 @@ enum AppleIntelligenceStatus: Equatable {
     case unsupported
     case unavailable
 
-    var isCapable: Bool {
-        switch self {
-        case .available, .notEnabled, .modelNotReady:
-            return true
-        case .unsupported, .unavailable:
-            return false
-        }
-    }
-
     var canGenerateNow: Bool {
         self == .available
     }
@@ -80,27 +71,24 @@ enum AIProviderManager {
     static let appleIntelligenceModelIdentifier = "apple-intelligence"
 
     static func appleIntelligenceStatus() -> AppleIntelligenceStatus {
-        #if AI_FOUNDATION_AVAILABLE
-        if #available(iOS 26, *) {
-            #if canImport(FoundationModels)
-            switch SystemLanguageModel.default.availability {
-            case .available:
-                return .available
-            case .unavailable(.appleIntelligenceNotEnabled):
-                return .notEnabled
-            case .unavailable(.modelNotReady):
-                return .modelNotReady
-            case .unavailable(.deviceNotEligible):
-                return .unsupported
-            case .unavailable:
-                return .unavailable
-            @unknown default:
-                return .unavailable
-            }
-            #endif
+        #if AI_FOUNDATION_AVAILABLE && canImport(FoundationModels)
+        switch SystemLanguageModel.default.availability {
+        case .available:
+            return .available
+        case .unavailable(.appleIntelligenceNotEnabled):
+            return .notEnabled
+        case .unavailable(.modelNotReady):
+            return .modelNotReady
+        case .unavailable(.deviceNotEligible):
+            return .unsupported
+        case .unavailable:
+            return .unavailable
+        @unknown default:
+            return .unavailable
         }
-        #endif
+        #else
         return .unsupported
+        #endif
     }
 
     static func currentStatus() -> AIProviderStatus {
@@ -122,7 +110,7 @@ enum AIProviderManager {
             kSecAttrService as String: Bundle.main.bundleIdentifier ?? "PaceAndPlates",
             kSecAttrAccount as String: "openrouter.api_key"
         ]
-        SecItemDelete(keychainQuery as CFDictionary)
+        let status = SecItemDelete(keychainQuery as CFDictionary)
 
         [
             "aiProviderPreference",
@@ -135,6 +123,8 @@ enum AIProviderManager {
             "openRouterUsage.cooldownUntil"
         ].forEach { defaults.removeObject(forKey: $0) }
 
-        defaults.set(true, forKey: cleanupFlagKey)
+        if status == errSecSuccess || status == errSecItemNotFound {
+            defaults.set(true, forKey: cleanupFlagKey)
+        }
     }
 }

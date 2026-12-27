@@ -537,10 +537,6 @@ enum ExerciseCatalogMetadata {
         }
     }
 
-    static func searchMatches(query: String, name: String) -> Bool {
-        NameKey(name).matches(normalizedQuery: normalize(query), canonicalQuery: canonicalKey(query))
-    }
-
     /// Existing names that `candidate` is a near-duplicate of: same canonical key (ignoring plurals,
     /// `db`/`bb`/`kb` shorthand and punctuation) or the same resolved catalog entry/alias.
     /// Returned in the order provided. Pure; callers decide what to do with the result.
@@ -594,12 +590,7 @@ enum ExerciseCatalogMetadata {
         !normalize(name).isEmpty
     }
 
-    // MARK: - Launch-time synonym merges (read-only mirror)
-
-    /// Read-only mirror of the exact-name merges performed at launch by
-    /// `PersistenceController.unifySynonymousExerciseDefinitions()`. Used only to warn before a
-    /// user creates a custom exercise that would be merged into a built-in on the next launch.
-    /// Keep in sync with that function; this list never drives any data mutation.
+    /// Exact renames used by launch maintenance and the custom exercise warning.
     static let launchSynonymMerges: [(from: String, to: String, muscleGroup: String)] = [
         (from: "Flat Bench Press", to: "Bench Press", muscleGroup: "Chest"),
         (from: "Incline Bench", to: "Incline Bench Press", muscleGroup: "Chest"),

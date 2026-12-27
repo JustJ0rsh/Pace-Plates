@@ -114,7 +114,7 @@ enum RetainedHistoryRecovery {
             return try await recover(selected, root: root)
         }
         guard let current = candidate(legacy, title: "History on this device", fullSchema: false,
-                                      coach: restoration.coach, within: legacy.deletingLastPathComponent()) else { return nil }
+                                      coach: restoration.coach, within: legacy.deletingLastPathComponent(), coachRoot: root) else { return nil }
         return try await recover(current, root: root)
     }
 
@@ -124,7 +124,7 @@ enum RetainedHistoryRecovery {
         var result: [Candidate] = []
         let restoration = restorationInfo(root)
         if let current = candidate(legacy, title: "History on this device", fullSchema: false,
-                                   coach: restoration.coach, within: legacy.deletingLastPathComponent()) { result.append(current) }
+                                   coach: restoration.coach, within: legacy.deletingLastPathComponent(), coachRoot: root) { result.append(current) }
         if let selected = selectedLocal(root) { result.append(selected) }
         let manager = FileManager.default
         for directory in (try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
@@ -369,7 +369,7 @@ enum RetainedHistoryRecovery {
         return (exists, nil, folder.appendingPathComponent("coach.store"))
     }
 
-    private static func candidate(_ url: URL, title: String, fullSchema: Bool, coach: URL?, within root: URL) -> Candidate? {
+    private static func candidate(_ url: URL, title: String, fullSchema: Bool, coach: URL?, within root: URL, coachRoot: URL? = nil) -> Candidate? {
         guard (try? requireOwned(url, within: root)) != nil,
               (try? CoachLocalOwnership.persistentStoreID(at: url)) != nil else { return nil }
         func count(_ table: String, in database: OpaquePointer) -> Int64? {
@@ -395,7 +395,7 @@ enum RetainedHistoryRecovery {
             }
             return labels
         }) ?? []
-        if !fullSchema, let coach, (try? requireOwned(coach, within: root)) != nil,
+        if !fullSchema, let coach, (try? requireOwned(coach, within: coachRoot ?? root)) != nil,
            let total = try? CoachLocalOwnership.withReadableSource(coach, coachCount), total > 0 {
             parts.append("\(total) Coach records")
         }

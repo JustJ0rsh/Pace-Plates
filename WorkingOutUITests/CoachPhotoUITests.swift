@@ -3,27 +3,7 @@ import XCTest
 /// Add the two images from scripts/make_coach_photo_fixtures.py immediately
 /// before running, so they are first in the newest-first system picker. Stock
 /// Simulator photos can remain; no library clearing or real photos are needed.
-@MainActor
-final class CoachPhotoUITests: XCTestCase {
-    private var capturedFailure = false
-    override func setUpWithError() throws { continueAfterFailure = false; capturedFailure = false }
-    override func record(_ issue: XCTIssue) {
-        capturedFailure = true
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Issue screen - \(Date().timeIntervalSince1970) - " + name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        super.record(issue)
-    }
-    override func tearDownWithError() throws {
-        if testRun?.hasSucceeded == false && !capturedFailure {
-            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            screenshot.name = "Failure teardown - " + name; screenshot.lifetime = .keepAlways
-            add(screenshot)
-        }
-        try super.tearDownWithError()
-    }
-
+final class CoachPhotoUITests: CoachScreenshotTestCase {
     func testCancelPhotoPickerLeavesNoAppCopies() {
         let app = launchBody()
         defer { app.terminate() }
@@ -83,10 +63,10 @@ final class CoachPhotoUITests: XCTestCase {
         tap(app.buttons["coach.body.photo.edit.\(ids[0])"], in: app)
         XCTAssertEqual(app.textFields["coach.body.photo.pose"].value as? String, "Synthetic comparison")
         tap(app.buttons["coach.body.photo.delete"], in: app)
-        waitUntilGone(app.buttons["coach.body.photo.edit.\(ids[0])"])
+        XCTAssertTrue(app.buttons["coach.body.photo.edit.\(ids[0])"].waitForNonExistence(timeout: 8))
         tap(app.buttons["coach.body.photo.edit.\(ids[1])"], in: app)
         tap(app.buttons["coach.body.photo.delete"], in: app)
-        waitUntilGone(app.buttons["coach.body.photo.edit.\(ids[1])"])
+        XCTAssertTrue(app.buttons["coach.body.photo.edit.\(ids[1])"].waitForNonExistence(timeout: 8))
         XCTAssertEqual(photoEditors(in: app).count, 0)
 
         // Both source assets must still be independently selectable after the
@@ -129,18 +109,28 @@ final class CoachPhotoUITests: XCTestCase {
         if done.exists { return done }
         return app.buttons.matching(NSPredicate(format: "label == 'Add' OR label BEGINSWITH 'Add (' OR label BEGINSWITH 'Add '")).firstMatch
     }
-    private func pickerAssets(in app: XCUIApplication) -> [XCUIElement] {
-        // The remote Photos grid exposes image frames but reports them as
-        // non-hittable. Match the metadata on our two disposable fixtures.
-        app.images.matching(NSPredicate(format: "identifier == 'PXGGridLayout-Info' AND label CONTAINS %@", "Synthetic Coach UI test image; no personal content"))
-            .allElementsBoundByIndex.filter { $0.exists && $0.frame.width > 40 && $0.frame.height > 40 && app.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-    }
     private func selectBothSyntheticPhotos(in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), "Expected the system Photos picker")
-        let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.pickerAssets(in: app).count >= 2 }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 15), .completed, "Add the two synthetic PNG fixtures as the newest images before running. Stock Simulator photos may remain.\n\(app.debugDescription)")
-        let assets = Array(pickerAssets(in: app).prefix(2))
-        guard assets.count == 2 else { return }
+        // Remote Photos images expose frames but may report themselves as non-hittable.
+        let fixtures = app.images.matching(NSPredicate(
+            format: "identifier == 'PXGGridLayout-Info' AND label CONTAINS %@",
+            "Synthetic Coach UI test image; no personal content"
+        ))
+        var assets: [XCUIElement] = []
+        let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = app.frame
+            let visible = fixtures.allElementsBoundByIndex.filter { image in
+                guard image.exists else { return false }
+                let frame = image.frame
+                return frame.width > 40 && frame.height > 40 &&
+                    bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
+            }
+            assets = Array(visible.prefix(2))
+            return assets.count == 2
+        }, object: nil)
+        guard XCTWaiter.wait(for: [available], timeout: 30) == .completed else {
+            return XCTFail("Expected two synthetic PNG fixtures at the top of the photo library.")
+        }
         for asset in assets {
             asset.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
@@ -169,16 +159,16 @@ final class CoachPhotoUITests: XCTestCase {
         navigation.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["coach.body.photo.save"].waitForExistence(timeout: 5))
     }
-    private func waitUntilGone(_ element: XCUIElement) {
-        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 8), .completed)
-    }
-    private func visible(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
-        guard element.exists, element.isHittable, element.frame.height > 0 else { return false }
-        let center = CGPoint(x: element.frame.midX, y: element.frame.midY)
-        guard app.frame.contains(center) else { return false }
+    private func visibleFrame(_ element: XCUIElement, in app: XCUIApplication) -> CGRect? {
+        guard element.exists, element.isHittable else { return nil }
+        let frame = element.frame
+        guard !frame.isEmpty, app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
         let keyboard = app.keyboards.firstMatch
-        return !keyboard.exists || keyboard.frame.height == 0 || center.y < keyboard.frame.minY
+        if keyboard.exists {
+            let keys = keyboard.frame
+            if keys.height > 0 && frame.midY >= keys.minY { return nil }
+        }
+        return frame
     }
     private func tap(_ element: XCUIElement, in app: XCUIApplication) {
         let hideKeyboard = app.keyboards.buttons["Hide keyboard"]
@@ -188,20 +178,21 @@ final class CoachPhotoUITests: XCTestCase {
             _ = XCTWaiter.wait(for: [hidden], timeout: 3)
         }
         reveal(element, in: app)
-        var previous: CGRect?
-        var stableSince: Date?
+        // Compare one frame per poll. Repeated accessibility queries can outlast a picker animation.
+        var previous = element.frame
+        var stableSince = Date()
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard self.visible(element, in: app) else { previous = nil; stableSince = nil; return false }
-            if previous != element.frame { previous = element.frame; stableSince = Date(); return false }
-            return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
+            guard let current = self.visibleFrame(element, in: app) else { stableSince = Date(); return false }
+            if previous != current { previous = current; stableSince = Date(); return false }
+            return Date().timeIntervalSince(stableSince) >= 0.35
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 6), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed)
         element.tap()
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         if !element.exists { _ = element.waitForExistence(timeout: 2) }
         for _ in 0..<10 {
-            if visible(element, in: app) { return }
+            if visibleFrame(element, in: app) != nil { return }
             let collections = app.collectionViews.allElementsBoundByIndex.filter { $0.frame.intersects(app.frame) && $0.frame.width > 50 && $0.frame.height > 50 }
             let scrollViews = app.scrollViews.allElementsBoundByIndex.filter { $0.frame.intersects(app.frame) && $0.frame.width > 50 && $0.frame.height > 50 }
             guard let scroller = collections.last ?? scrollViews.last else { _ = element.waitForExistence(timeout: 1); continue }
@@ -217,6 +208,7 @@ final class CoachPhotoUITests: XCTestCase {
             let x = min(frame.maxX - 25, frame.minX + 35)
             origin.withOffset(CGVector(dx: x - frame.minX, dy: (up ? top : bottom) - frame.minY)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x - frame.minX, dy: (up ? bottom : top) - frame.minY)))
         }
+        if visibleFrame(element, in: app) != nil { return }
         XCTFail("Expected reachable photo control: \(element)\n\(app.debugDescription)")
     }
 }

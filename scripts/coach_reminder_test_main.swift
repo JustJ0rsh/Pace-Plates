@@ -159,11 +159,22 @@ enum WorkoutCalendarService { enum CalendarError: Error { case accessDenied, cal
         center.reset()
         try await reject([batch[0], batch[0]], "distinct selected sessions", "the same session twice")
 
-        // Saved rows sharing an ID keep resolving to the first one, which decides what is compared.
-        let copy = PlannedSession(id: batch[0].id, title: "Repeated ID", activityType: "rest", scheduledDate: Date(), weekIndex: 0, dayIndex: 1)
+        // Two saved rows sharing an ID are ambiguous, so nothing is scheduled while both exist.
+        func repeatedID() -> PlannedSession {
+            PlannedSession(id: batch[0].id, title: "Repeated ID", activityType: "rest", scheduledDate: Date(), weekIndex: 0, dayIndex: 1)
+        }
+        let copy = repeatedID()
         context.insert(copy); try context.save()
-        try await schedule(batch)
-        try require(center.added == batch.map(identifier), "a later row with the same ID does not replace the first")
+        try await reject(batch, "ambiguousRecord", "a repeated saved ID")
+        try require(center.added.isEmpty, "a repeated ID schedules nothing")
+        context.delete(copy); try context.save()
+        center.reset(); center.pending = [other]
+        center.whileAdding = { if $0 == 1 { let store = ModelContext(container); store.insert(repeatedID()); try store.save() } }
+        try await reject(batch, "ambiguousRecord", "an ID repeated while a reminder was being added")
+        try require(center.added.count == 2 && center.pending.map(\.identifier) == ["other"], "an ID repeated midway removes the reminders already added")
+        try edit(batch[0]) { row, store in if row.title == "Repeated ID" { store.delete(row) } }
+        center.reset(); try await schedule(batch)
+        try require(center.added == batch.map(identifier), "scheduling works again once the ID is unique")
         center.reset(); center.whileAuthorizing = { try edit(batch[1]) { row, store in store.delete(row) } }
         try await reject(batch, "staleSelection", "a session deleted while permission was pending")
         center.reset()

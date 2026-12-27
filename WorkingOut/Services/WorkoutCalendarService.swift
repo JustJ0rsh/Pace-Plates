@@ -32,42 +32,16 @@ final class WorkoutCalendarService {
         }
     }
     
-    /// Request calendar access
     func requestAccess() async throws {
-        // If already authorized, return early
-        if #available(iOS 17.0, *) {
-            let status = EKEventStore.authorizationStatus(for: .event)
-            switch status {
-            case .fullAccess, .writeOnly: return
-            case .notDetermined:
-                let granted = try await eventStore.requestFullAccessToEvents()
-                guard granted else { throw CalendarError.accessDenied }
-                return
-            default:
-                // .denied, .restricted
-                throw CalendarError.accessDenied
-            }
-        } else {
-            let status = EKEventStore.authorizationStatus(for: .event)
-            if status == .authorized { return }
-            if status == .notDetermined {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    eventStore.requestAccess(to: .event) { granted, error in
-                        if let error = error {
-                            continuation.resume(throwing: error)
-                        } else if granted {
-                            continuation.resume()
-                        } else {
-                            continuation.resume(throwing: CalendarError.accessDenied)
-                        }
-                    }
-                }
-            } else {
-                throw CalendarError.accessDenied
-            }
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .fullAccess, .writeOnly: return
+        case .notDetermined:
+            guard try await eventStore.requestFullAccessToEvents() else { throw CalendarError.accessDenied }
+        default:
+            throw CalendarError.accessDenied
         }
     }
-    
+
     /// Get all writable calendars
     func getWritableCalendars() -> [EKCalendar] {
         return eventStore.calendars(for: .event).filter { $0.allowsContentModifications }
@@ -89,29 +63,22 @@ final class WorkoutCalendarService {
                              startMinute: Int? = nil,
                              durationMinutes: Int? = nil,
                              calendarIdentifier: String? = nil) async throws {
-        // Request calendar access
         try await requestAccess()
         
-        // Get calendar (user-selected or default)
         guard let calendar = getCalendar(identifier: calendarIdentifier) else {
             throw CalendarError.calendarNotFound
         }
         
-        // Parse workout days from the conversation
         // Try structured plan first, fall back to markdown parsing
-        let workoutDays: [(title: String, details: String)]
-        if let structuredJSON = conversation.structuredPlanJSON,
-           let jsonData = structuredJSON.data(using: .utf8) {
-            workoutDays = parseStructuredPlan(from: jsonData)
-        } else {
-            workoutDays = WorkoutCalendarPlan.parseWorkoutDays(from: conversation.response)
-        }
-        
+        let structuredDays = conversation.structuredPlanJSON.map { parseStructuredPlan(from: Data($0.utf8)) } ?? []
+        let workoutDays = structuredDays.isEmpty
+            ? WorkoutCalendarPlan.parseWorkoutDays(from: conversation.response)
+            : structuredDays
+
         guard !workoutDays.isEmpty else {
             throw CalendarError.failedToParseWorkouts
         }
         
-        // Create events starting tomorrow
         guard let startDate = WorkoutCalendarPlan.startDate(after: Date()) else {
             throw CalendarError.failedToCreateEvents
         }
@@ -136,7 +103,7 @@ final class WorkoutCalendarService {
             let lowerTitle = workoutInfo.title.lowercased()
             let lowerDetails = workoutInfo.details.lowercased()
             let isRest = lowerTitle.contains("rest") || lowerTitle.contains("active recovery") || lowerDetails == "rest day" || lowerDetails == "active recovery"
-            event.title = (isRest ? "🧘" : "💪") + " " + workoutInfo.title
+            event.title = (isRest ? "🧘" : "💪") + " " + WorkoutCalendarPlan.eventTitle(workoutInfo.title, on: dayDate)
             event.notes = workoutInfo.details
             event.calendar = calendar
             
@@ -152,7 +119,6 @@ final class WorkoutCalendarService {
             event.startDate = eventStart
             event.endDate = eventStart.addingTimeInterval(TimeInterval(duration * 60))
             
-            // Add reminder 30 minutes before
             let hasThirtyMinuteAlarm = (event.alarms ?? []).contains {
                 $0.absoluteDate == nil && $0.relativeOffset == -1800
             }
@@ -161,17 +127,11 @@ final class WorkoutCalendarService {
                 event.addAlarm(alarm)
             }
             
-            // Save event
             try eventStore.save(event, span: .thisEvent, commit: false)
             scheduledEvents[dayIndex] = event
         }
         
-        // Commit all changes at once
         try eventStore.commit()
-
-        guard !scheduledEvents.isEmpty else {
-            throw CalendarError.failedToCreateEvents
-        }
 
         let identifiers: [String: String] = Dictionary(uniqueKeysWithValues: scheduledEvents.compactMap { dayIndex, event in
             guard let identifier = event.eventIdentifier else { return nil }

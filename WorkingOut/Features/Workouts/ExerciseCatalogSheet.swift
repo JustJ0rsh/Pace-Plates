@@ -73,14 +73,13 @@ struct ExerciseCatalogSheet: View {
     @AppStorage(ExerciseCatalogSheet.saveHintDismissedKey) private var saveHintDismissed = false
 
     let context: Context
-    let allowsMultiSelectToggle: Bool
     /// Changes whenever history the Est. 1RM projection depends on may have changed.
     let estimateRefreshKey: Int
     /// Receives the picks and the mode they were committed in (`.multiple` for an "Add (n)" batch).
     let onCommit: @MainActor ([ExerciseCatalogSelection], Mode) -> ExerciseCatalogCommitOutcome
 
     @State private var preferences = ExerciseCatalogPreferencesStore.shared
-    @State private var isMultiSelect: Bool
+    @State private var isMultiSelect = false
     @State private var pickedItems: [PickerExerciseItem] = []
     @State private var selectedTab: CatalogPickerTab = .catalog
     @State private var pillTab: CatalogPickerTab = .catalog
@@ -128,17 +127,13 @@ struct ExerciseCatalogSheet: View {
     private let muscleGroups = ExerciseCatalogMetadata.canonicalMuscleGroups
 
     init(
-        mode: Mode,
         context: Context,
-        allowsMultiSelectToggle: Bool = false,
         estimateRefreshKey: Int = 0,
         onCommit: @escaping @MainActor ([ExerciseCatalogSelection], Mode) -> ExerciseCatalogCommitOutcome
     ) {
         self.context = context
-        self.allowsMultiSelectToggle = allowsMultiSelectToggle
         self.estimateRefreshKey = estimateRefreshKey
         self.onCommit = onCommit
-        _isMultiSelect = State(initialValue: mode == .multiple)
     }
 
     // MARK: - Merged read-only catalog projection (zero writes on browse)
@@ -180,24 +175,7 @@ struct ExerciseCatalogSheet: View {
                 if !keepNew { continue }
             }
 
-            // Display-only regrouping of empty/"Other" rows that match a catalog entry or alias.
-            let group = ExerciseCatalogMetadata.displayMuscleGroup(name: trimmed, storedGroup: def.muscleGroup)
-            let override = preferences.equipmentOverride(for: normalized)
-            let resolved = ExerciseCatalogMetadata.resolve(
-                name: trimmed,
-                muscleGroup: group,
-                equipmentOverride: override
-            )
-
-            itemsByNormalizedName[normalized] = PickerExerciseItem(
-                id: "def-\(String(describing: def.persistentModelID))-\(normalized)",
-                name: trimmed,
-                muscleGroup: group,
-                equipment: resolved.equipment,
-                illustration: resolved.illustration,
-                definition: def,
-                isUserDefined: def.isUserDefined
-            )
+            itemsByNormalizedName[normalized] = persistedItem(def, name: trimmed, normalized: normalized)
         }
 
         // Merge curated on-demand catalog entries in memory only (no SwiftData insert until selected).
@@ -208,6 +186,24 @@ struct ExerciseCatalogSheet: View {
 
         return itemsByNormalizedName.values
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func persistedItem(_ definition: ExerciseDefinition, name: String, normalized: String) -> PickerExerciseItem {
+        let group = ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: definition.muscleGroup)
+        let resolved = ExerciseCatalogMetadata.resolve(
+            name: name,
+            muscleGroup: group,
+            equipmentOverride: preferences.equipmentOverride(for: normalized)
+        )
+        return PickerExerciseItem(
+            id: "def-\(String(describing: definition.persistentModelID))-\(normalized)",
+            name: name,
+            muscleGroup: group,
+            equipment: resolved.equipment,
+            illustration: resolved.illustration,
+            definition: definition,
+            isUserDefined: definition.isUserDefined
+        )
     }
 
     private func catalogOnlyItem(for entry: CatalogExerciseEntry) -> PickerExerciseItem {
@@ -299,6 +295,7 @@ struct ExerciseCatalogSheet: View {
                     .padding(.top, 14)
                     .padding(.bottom, 10)
 
+                preferenceWarning
                 equipmentFilterRow
                     .padding(.bottom, 4)
             }
@@ -387,6 +384,16 @@ struct ExerciseCatalogSheet: View {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+    }
+
+    @ViewBuilder private var preferenceWarning: some View {
+        if let message = preferences.errorMessage {
+            HStack {
+                Text(message).font(.caption)
+                Button("Reload") { preferences.reload() }
+            }
+            .padding(.horizontal)
         }
     }
 
@@ -1074,6 +1081,7 @@ struct ExerciseCatalogSheet: View {
     /// Hidden rows can no longer be seen or deselected, so they also leave a multi-select batch.
     private func hideFromPicker(_ item: PickerExerciseItem) {
         preferences.setHidden(true, for: item.normalizedName)
+        guard preferences.isHidden(normalizedName: item.normalizedName) else { return }
         pickedItems.removeAll { $0.normalizedName == item.normalizedName }
     }
 
@@ -1097,24 +1105,19 @@ struct ExerciseCatalogSheet: View {
     private func oneRepMaxBadge(_ value: ExerciseCatalogStrength.Amount) -> some View {
         let label = Text("Est. 1RM ").foregroundStyle(AppTheme.accentColor.opacity(0.75))
         let amount = Text(verbatim: value.visible).foregroundStyle(AppTheme.accentColor)
-        return Text("\(label)\(amount)")
-            .font(.caption.weight(.semibold))
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.75)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(AppTheme.accentColor.opacity(0.16))
-            )
+        return strengthBadge(label, amount: amount, background: AppTheme.accentColor.opacity(0.16))
             .accessibilityLabel("Estimated one-rep max \(value.spoken)")
     }
 
     private func maxWeightBadge(_ value: ExerciseCatalogStrength.Amount) -> some View {
         let label = Text("Max ").foregroundStyle(AppTheme.secondaryTextColor)
         let amount = Text(verbatim: value.visible).foregroundStyle(AppTheme.textColor.opacity(0.92))
-        return Text("\(label)\(amount)")
+        return strengthBadge(label, amount: amount, background: AppTheme.secondaryTextColor.opacity(themeOption == .light ? 0.12 : 0.18))
+            .accessibilityLabel("Max weight \(value.spoken)")
+    }
+
+    private func strengthBadge(_ label: Text, amount: Text, background: Color) -> some View {
+        Text("\(label)\(amount)")
             .font(.caption.weight(.semibold))
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.75)
@@ -1123,9 +1126,8 @@ struct ExerciseCatalogSheet: View {
             .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(AppTheme.secondaryTextColor.opacity(themeOption == .light ? 0.12 : 0.18))
+                    .fill(background)
             )
-            .accessibilityLabel("Max weight \(value.spoken)")
     }
 
     // MARK: - Empty States
@@ -1195,7 +1197,7 @@ struct ExerciseCatalogSheet: View {
             }
 
             HStack(spacing: 10) {
-                if allowsMultiSelectToggle {
+                if context == .workout {
                     multiSelectToggle
                 }
                 floatingSearchBar
@@ -1288,8 +1290,27 @@ struct ExerciseCatalogSheet: View {
         candidate.normalized == item.normalizedName || candidate.canonical == item.searchKeys.name.canonical
     }
 
-    // The preview and Add must receive the same complete value during rapid input.
-    // Use the workout title's editingChanged binding for both creation and rename.
+    private func equipmentPicker(_ selection: Binding<ExerciseEquipment>) -> some View {
+        Picker("Equipment", selection: selection) {
+            ForEach(ExerciseEquipment.allCases) { eq in
+                Text(eq.displayName).tag(eq)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func childErrorSection(identifier: String) -> some View {
+        if let childErrorMessage {
+            Section {
+                Text(childErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier(identifier)
+            }
+        }
+    }
+
+    // Use editingChanged so preview and Add see the same value during rapid input.
     @ScaledMetric(relativeTo: .body) private var nameFontSize: CGFloat = 17
     private func exerciseNameField(_ text: Binding<String>) -> some View {
         let font = UIFont.systemFont(ofSize: nameFontSize)
@@ -1364,11 +1385,7 @@ struct ExerciseCatalogSheet: View {
                         }
                     }
 
-                    Picker("Equipment", selection: $selectedNewEquipment) {
-                        ForEach(ExerciseEquipment.allCases) { eq in
-                            Text(eq.displayName).tag(eq)
-                        }
-                    }
+                    equipmentPicker($selectedNewEquipment)
                 }
 
                 if let synonymMerge {
@@ -1384,14 +1401,7 @@ struct ExerciseCatalogSheet: View {
                     }
                 }
 
-                if let childErrorMessage {
-                    Section {
-                        Text(childErrorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("exercise_picker.custom.error")
-                    }
-                }
+                childErrorSection(identifier: "exercise_picker.custom.error")
 
                 Section {
                     Text(reusesExisting
@@ -1532,6 +1542,7 @@ struct ExerciseCatalogSheet: View {
     private var hiddenExercisesSheet: some View {
         NavigationStack {
             List {
+                preferenceWarning
                 if hiddenItems.isEmpty && preferences.hiddenNames.isEmpty {
                     ContentUnavailableView(
                         "No Hidden Exercises",
@@ -1608,14 +1619,21 @@ struct ExerciseCatalogSheet: View {
                     .font(.headline)
                     .padding(.top, 16)
 
-                let recent = WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext)
-                if recent.isEmpty {
+                let history = Result { try WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext) }
+                switch history {
+                case .failure:
+                    ContentUnavailableView(
+                        "History Unavailable",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("Couldn’t read your workout history. Close this sheet and try again.")
+                    )
+                case .success(let recent) where recent.isEmpty:
                     ContentUnavailableView(
                         "No History",
                         systemImage: "clock.arrow.circlepath",
                         description: Text("You haven't logged this exercise yet.")
                     )
-                } else {
+                case .success(let recent):
                     ScrollView {
                         VStack(spacing: 12) {
                             ForEach(Array(recent.enumerated()), id: \.offset) { _, item in
@@ -1789,22 +1807,11 @@ struct ExerciseCatalogSheet: View {
                 }
 
                 Section("Equipment (This Device)") {
-                    Picker("Equipment", selection: $editingEquipment) {
-                        ForEach(ExerciseEquipment.allCases) { eq in
-                            Text(eq.displayName).tag(eq)
-                        }
-                    }
+                    equipmentPicker($editingEquipment)
                     .pickerStyle(.menu)
                 }
 
-                if let childErrorMessage {
-                    Section {
-                        Text(childErrorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("exercise_picker.edit.error")
-                    }
-                }
+                childErrorSection(identifier: "exercise_picker.edit.error")
 
                 Section {
                     Text("Changing the category updates this exercise for past and future workouts. Equipment tags stay local to this device.")
@@ -1896,7 +1903,7 @@ struct ExerciseCatalogSheet: View {
                 definition = resolution.definition
             }
             selections.append(ExerciseCatalogSelection(
-                definition: definition, equipment: item.equipment, illustration: item.illustration
+                definition: definition, equipment: item.equipment
             ))
         }
 
@@ -2021,31 +2028,22 @@ struct ExerciseCatalogSheet: View {
     ) {
         cachedCatalogItems = buildUnfilteredItems()
         guard let index = pickedItems.firstIndex(where: { picked in
-            if let id = item.definition?.id, picked.definition?.id == id { return true }
+            if let original = item.definition, let queued = picked.definition {
+                return queued.persistentModelID == original.persistentModelID
+            }
             return picked.normalizedName == item.normalizedName
         }) else { return }
         if let updatedDefinition {
             let name = updatedDefinition.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalized = ExerciseCatalogMetadata.normalize(name)
-            let group = ExerciseCatalogMetadata.displayMuscleGroup(name: name, storedGroup: updatedDefinition.muscleGroup)
-            let resolved = ExerciseCatalogMetadata.resolve(
-                name: name,
-                muscleGroup: group,
-                equipmentOverride: preferences.equipmentOverride(for: normalized)
-            )
-            pickedItems[index] = PickerExerciseItem(
-                id: "def-\(String(describing: updatedDefinition.persistentModelID))-\(normalized)",
-                name: name,
-                muscleGroup: group,
-                equipment: resolved.equipment,
-                illustration: resolved.illustration,
-                definition: updatedDefinition,
-                isUserDefined: updatedDefinition.isUserDefined
-            )
+            pickedItems[index] = persistedItem(updatedDefinition, name: name, normalized: ExerciseCatalogMetadata.normalize(name))
             return
         }
-        let refreshed = item.definition.flatMap { def in cachedCatalogItems.first { $0.definition?.id == def.id } }
-            ?? cachedCatalogItems.first { $0.normalizedName == newNormalizedName }
+        let refreshed = cachedCatalogItems.first { candidate in
+            if let original = item.definition {
+                return candidate.definition?.persistentModelID == original.persistentModelID
+            }
+            return candidate.normalizedName == newNormalizedName
+        }
         guard let refreshed else { return }
         pickedItems[index] = refreshed
     }

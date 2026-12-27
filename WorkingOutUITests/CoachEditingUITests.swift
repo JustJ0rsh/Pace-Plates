@@ -1,26 +1,29 @@
 import XCTest
 
 @MainActor
-final class CoachEditingUITests: XCTestCase {
+class CoachScreenshotTestCase: XCTestCase {
     private var capturedFailure = false
-    override func setUpWithError() throws { continueAfterFailure = false; capturedFailure = false }
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        capturedFailure = false
+    }
+
     override func record(_ issue: XCTIssue) {
         capturedFailure = true
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Issue screen - \(Date().timeIntervalSince1970) - " + name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("Issue screen - \(Date().timeIntervalSince1970) - " + name)
         super.record(issue)
     }
+
     override func tearDownWithError() throws {
-        if testRun?.hasSucceeded == false && !capturedFailure {
-            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            screenshot.name = "Failure teardown - " + name; screenshot.lifetime = .keepAlways
-            add(screenshot)
+        if !capturedFailure, let run = testRun, run.totalFailureCount > 0 {
+            attachScreenshot("Failure teardown - " + name)
         }
         try super.tearDownWithError()
     }
+}
 
+final class CoachEditingUITests: CoachScreenshotTestCase {
     func testManualProgramDuplicatesPhaseAndSavesDraftWithoutActivity() {
         let app = launch()
         defer { app.terminate() }
@@ -48,9 +51,9 @@ final class CoachEditingUITests: XCTestCase {
         tap(app.buttons["coach.plan.save_draft"], in: app)
         tap(app.buttons["coach.plan.open_saved"], in: app)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft · ")).firstMatch.waitForExistence(timeout: 10))
-        selectTab("Workouts", in: app)
+        app.selectUniqueTab("Workouts", requireHittable: true)
         XCTAssertTrue(app.staticTexts["No workouts yet"].waitForExistence(timeout: 10), "Saving a program draft must not create an actual workout")
-        selectTab("Runs", in: app)
+        app.selectUniqueTab("Runs", requireHittable: true)
         XCTAssertFalse(app.buttons["Pause"].exists, "Authoring must not start a run")
     }
 
@@ -151,14 +154,14 @@ final class CoachEditingUITests: XCTestCase {
         reveal(app.buttons[id], in: app)
         XCTAssertEqual(rows.count, 1, "Editing must retain the observation identity")
         XCTAssertTrue(app.buttons[id].label.contains("79.75"))
-        selectTab("Weight", in: app)
+        app.selectUniqueTab("Weight", requireHittable: true)
         XCTAssertTrue(app.staticTexts["Body Weight"].waitForExistence(timeout: 10), "The Weight tab must display the same saved record")
         XCTAssertFalse(app.staticTexts["No Weight Logged"].exists)
-        selectTab("Coach", in: app)
+        app.selectUniqueTab("Coach", requireHittable: true)
         tap(app.buttons[id], in: app)
         tap(app.buttons["coach.body.measurement.delete"], in: app)
-        XCTAssertTrue(waitForDisappearance(app.buttons[id]), "Wait for deletion and sheet dismissal to refresh the observation list")
-        selectTab("Weight", in: app)
+        XCTAssertTrue(app.buttons[id].waitForNonExistence(timeout: 8), "Wait for deletion and sheet dismissal to refresh the observation list")
+        app.selectUniqueTab("Weight", requireHittable: true)
         XCTAssertTrue(app.staticTexts["No Weight Logged"].waitForExistence(timeout: 10), "Deleting the shared record must update both tabs")
     }
 
@@ -242,13 +245,6 @@ final class CoachEditingUITests: XCTestCase {
         tap(app.buttons["Weight, waist and photos"], in: app)
         XCTAssertTrue(app.navigationBars["Body Progress"].waitForExistence(timeout: 5))
     }
-    private func selectTab(_ title: String, in app: XCUIApplication) {
-        let bottomTab = app.tabBars.buttons[title]
-        let tab = bottomTab.exists ? bottomTab : app.buttons[title].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 5))
-        XCTAssertTrue(tab.isHittable)
-        tab.tap()
-    }
     private func control(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
@@ -316,10 +312,6 @@ final class CoachEditingUITests: XCTestCase {
         reveal(element, in: app, searchAbove: searchAbove)
         XCTAssertTrue(waitForStableControl(element, in: app), "Control did not settle before tapping: \(element)")
         element.tap()
-    }
-    private func waitForDisappearance(_ element: XCUIElement) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-        return XCTWaiter.wait(for: [expectation], timeout: 8) == .completed
     }
     private func waitForStableControl(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         var previous: CGRect?

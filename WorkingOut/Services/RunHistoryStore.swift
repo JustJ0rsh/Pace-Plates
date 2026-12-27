@@ -18,13 +18,6 @@ enum RunHistoryStore {
         return candidates
     }
 
-    static func chartDomain(days: Int, today: Date, calendar: Calendar = .current) -> ClosedRange<Date> {
-        let midnight = calendar.startOfDay(for: today)
-        let start = calendar.date(byAdding: .day, value: 1 - days, to: midnight) ?? midnight
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight
-        return start...tomorrow
-    }
-
     static func chartDescriptor(domain: ClosedRange<Date>, activity: String?) -> FetchDescriptor<RunningSession> {
         let filter = predicate(start: domain.lowerBound, end: domain.upperBound, activity: activity, query: "")
         return FetchDescriptor(predicate: filter, sortBy: [SortDescriptor(\.date, order: .reverse)])

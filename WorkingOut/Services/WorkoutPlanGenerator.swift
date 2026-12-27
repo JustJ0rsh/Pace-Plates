@@ -1,9 +1,6 @@
 import Foundation
 import SwiftData
 import HealthKit
-#if canImport(AppleIntelligence)
-import AppleIntelligence
-#endif
 
 #if canImport(FoundationModels)
 import FoundationModels
@@ -25,52 +22,25 @@ struct WorkoutPlanRequest {
 
 final class WorkoutPlanGenerator {
     enum Mode { case plan, ask }
-    enum Availability { case available, unavailable, unknown }
-    enum AskGenerationProfile { case conversational, strictStructuredOutput }
 
     static let shared = WorkoutPlanGenerator()
     private init() {}
-
-    // Defensive limit to avoid exceeding model context window.
-    // Keep prompts comfortably below typical on‑device limits.
-    private static let maxPromptChars: Int = 3500
-
-    private static func clampPrompt(_ text: String, max: Int = maxPromptChars) -> String {
-        if text.count <= max { return text }
-        return String(text.prefix(max))
-    }
 
     #if canImport(FoundationModels)
     // Reused session to prewarm once and reduce latency
     private var basicSession: LanguageModelSession? = nil
     #endif
-    
-    // Static variable to track last context summary for conversation continuity
-    static var lastConversationSummary: String? = nil
 
-    // Last structured plan JSON emitted during generation (if any). Used for persistence/preview.
-    // Deprecated: kept as a mirror write for backward compatibility. Prefer the per-request token
-    // API (`generatePlanStream(request:token:)` + `takeStructuredPlanJSON(for:)`) which is race-free
-    // across overlapping generations. Do not rely on this for new callers.
-    static var lastStructuredPlanJSON: String? = nil
-
-    // Per-request structured plan JSON results, keyed by a caller-supplied request token.
-    // This eliminates the cross-generation race where two overlapping generations clobber a single
-    // global slot: each consumer reads (and removes) only its own token's result.
+    // Overlapping generations must only consume the result for their own token.
     private static let structuredPlanLock = NSLock()
     private static var structuredPlanJSONByToken: [UUID: String] = [:]
 
-    private static func storeStructuredPlanJSON(_ json: String?, for token: UUID?) {
-        // Always mirror to the deprecated global for any legacy reader.
-        lastStructuredPlanJSON = json
-        guard let token else { return }
+    private static func storeStructuredPlanJSON(_ json: String?, for token: UUID) {
         structuredPlanLock.lock()
         defer { structuredPlanLock.unlock() }
-        if let json {
-            structuredPlanJSONByToken[token] = json
-        } else {
-            structuredPlanJSONByToken.removeValue(forKey: token)
-        }
+        // A cancelled producer can finish encoding after onTermination cleared its token.
+        guard json == nil || !Task.isCancelled else { return }
+        structuredPlanJSONByToken[token] = json
     }
 
     /// Reads and removes the structured plan JSON produced for a given request token.
@@ -102,19 +72,11 @@ final class WorkoutPlanGenerator {
     }
 
     @available(iOS 26, *)
-    private static func generationOptionsForAsk(profile: AskGenerationProfile) -> GenerationOptions {
-        switch profile {
-        case .conversational:
-            return generationOptions(
-                sampling: .random(probabilityThreshold: 0.96),
-                temperature: 0.9
-            )
-        case .strictStructuredOutput:
-            return generationOptions(
-                sampling: .random(probabilityThreshold: 0.72),
-                temperature: 0.35
-            )
-        }
+    private static func generationOptionsForAsk() -> GenerationOptions {
+        generationOptions(
+            sampling: .random(probabilityThreshold: 0.96),
+            temperature: 0.9
+        )
     }
 
     @available(iOS 26, *)
@@ -125,37 +87,8 @@ final class WorkoutPlanGenerator {
         )
     }
 
-    private static func normalizeCoachAnswer(_ raw: String) -> String {
-        var text = raw
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // Keep numbered and bulleted content readable when the model compresses lines.
-        text = text.replacingOccurrences(
-            of: #"(?<=\S)\s+(\d+\.)\s+"#,
-            with: "\n\n$1 ",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(
-            of: #"(?<=\S)\s+([•\-])\s+"#,
-            with: "\n$1 ",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
-        return text
-    }
     #endif
 
-    // Availability check: iOS 26+ devices with Apple Intelligence can run on‑device.
-    func availability() -> Availability {
-        AIProviderManager.currentStatus().canGenerateNow ? .available : .unavailable
-    }
-
-    func currentProviderStatus() -> AIProviderStatus {
-        AIProviderManager.currentStatus()
-    }
 
     func persistenceModelIdentifier() -> String {
         AIProviderManager.appleIntelligenceModelIdentifier
@@ -186,20 +119,14 @@ final class WorkoutPlanGenerator {
         #endif
     }
 
-    // Tool-enabled session and prewarming removed (web search disabled)
     
     /// Reset/offload the model sessions to clear context and free memory
     @MainActor
-    func resetModelContext(preserveConversationSummary: Bool = false) {
+    func resetModelContext() {
         #if AI_FOUNDATION_AVAILABLE
         if #available(iOS 26, *) {
             #if canImport(FoundationModels)
-            print("🔄 Resetting model context...")
             basicSession = nil
-            if !preserveConversationSummary {
-                Self.lastConversationSummary = nil
-            }
-            print("✅ Model context reset complete")
             #endif
         }
         #endif
@@ -240,12 +167,9 @@ final class WorkoutPlanGenerator {
         return nil
     }
 
-    // Streams the generated plan. Uses on‑device model when available, else template fallback.
-    // Pass a per-request `token` to retrieve this request's structured plan JSON race-free via
-    // `takeStructuredPlanJSON(for:)` once the stream finishes. Overlapping generations with distinct
-    // tokens never clobber each other's result.
+    /// Retrieve the structured plan with this token after the stream finishes.
     func generatePlanStream(request: WorkoutPlanRequest,
-                            token: UUID? = nil) -> AsyncThrowingStream<String, Error> {
+                            token: UUID) -> AsyncThrowingStream<String, Error> {
         if request.mode == .ask {
             return generateAskStream(request: request, history: [])
         }
@@ -261,7 +185,7 @@ final class WorkoutPlanGenerator {
     // Streaming for Ask mode with concise conversation context (no repetition)
     func generateAskStream(request: WorkoutPlanRequest,
                            history: [(String, String)],
-                           profile: AskGenerationProfile = .conversational) -> AsyncThrowingStream<String, Error> {
+                           summary: String? = nil) -> AsyncThrowingStream<String, Error> {
         if AppLaunchConfiguration.current.isUITest {
             return AsyncThrowingStream { continuation in
                 continuation.yield("Keep an easy run conversational and controlled. Slow down whenever breathing becomes strained.")
@@ -272,124 +196,80 @@ final class WorkoutPlanGenerator {
         let status = AIProviderManager.currentStatus()
         let conversationContext = Self.conversationContext(
             for: request.extraContext,
-            history: history
+            history: history,
+            summary: summary
         )
         guard status.canGenerateNow else {
             return unavailableStream(message: status.unavailableDescription)
         }
 
-        #if AI_FOUNDATION_AVAILABLE
-        if #available(iOS 26, *) {
-            #if canImport(FoundationModels)
-            return AsyncThrowingStream { continuation in
-                let producer = Task {
-                    do {
-                        try Task.checkCancellation()
-                        let generationOptions = Self.generationOptionsForAsk(profile: profile)
-                        // Use a fresh, ephemeral session to avoid context accumulation
-                        let session: LanguageModelSession = await MainActor.run {
-                            let s = LanguageModelSession(
-                                instructions: "You are a concise fitness/nutrition coach. Keep answers short, safe, and practical."
-                            )
-                            return s
-                        }
+        #if AI_FOUNDATION_AVAILABLE && canImport(FoundationModels)
+        return AsyncThrowingStream { continuation in
+            let producer = Task {
+                do {
+                    try Task.checkCancellation()
+                    let generationOptions = Self.generationOptionsForAsk()
+                    // Use a fresh, ephemeral session to avoid context accumulation
+                    let session: LanguageModelSession = await MainActor.run {
+                        LanguageModelSession(
+                            instructions: "You are a concise fitness/nutrition coach. Keep answers short, safe, and practical."
+                        )
+                    }
 
-                        let userStats = await Self.collectRecentStats(
-                            context: request.modelContext,
-                            weightUnit: request.weightUnit,
-                            distanceUnit: request.distanceUnit,
-                            mode: .ask
+                    let userStats = await Self.collectRecentStats(
+                        context: request.modelContext,
+                        weightUnit: request.weightUnit,
+                        distanceUnit: request.distanceUnit,
+                        mode: .ask
+                    )
+
+                    let equipment = UserDefaults.standard.string(forKey: "userEquipment")
+                    let prompt = AIPromptBuilder.buildConversationPrompt(
+                        goal: request.goal,
+                        question: request.extraContext,
+                        weightUnit: request.weightUnit,
+                        distanceUnit: request.distanceUnit,
+                        userStats: userStats,
+                        equipment: equipment,
+                        conversationContext: conversationContext,
+                        maxChars: 900
+                    )
+
+                    var emittedText = ""
+                    for try await snapshot in session.streamResponse(
+                        to: AIPromptBuilder.clamp(prompt),
+                        options: generationOptions
+                    ) {
+                        if Task.isCancelled { break }
+                        let currentText = snapshot.content
+                            .replacingOccurrences(of: "\r\n", with: "\n")
+                            .replacingOccurrences(of: "\r", with: "\n")
+
+                        let delta = AIStreamSmoothing.appendableDelta(
+                            previous: emittedText,
+                            current: currentText
                         )
 
-                        // Build concise prompt using centralized builder
-                        // Include equipment from Settings if available
-                        let equipment = UserDefaults.standard.string(forKey: "userEquipment")
-                        let prompt = AIPromptBuilder.buildConversationPrompt(
-                            goal: request.goal,
-                            question: request.extraContext,
-                            weightUnit: request.weightUnit,
-                            distanceUnit: request.distanceUnit,
-                            userStats: userStats,
-                            equipment: equipment,
-                            conversationContext: conversationContext,
-                            maxChars: 900
-                        )
-
-                        // Clamp prompt size defensively to avoid context window overflow
-                        let safePrompt = Self.clampPrompt(prompt)
-
-                        // Web search/tool calls disabled
-                        #if canImport(FoundationModels)
-                        if #available(iOS 26, *) {
-                            do {
-                                var latestSnapshotText = ""
-                                var emittedText = ""
-
-                                for try await snapshot in session.streamResponse(
-                                    to: safePrompt,
-                                    options: generationOptions
-                                ) {
-                                    if Task.isCancelled { break }
-                                    let currentText = snapshot.content
-                                        .replacingOccurrences(of: "\r\n", with: "\n")
-                                        .replacingOccurrences(of: "\r", with: "\n")
-                                    latestSnapshotText = currentText
-
-                                    let delta = AIStreamSmoothing.appendableDelta(
-                                        previous: emittedText,
-                                        current: currentText
-                                    )
-
-                                    guard !delta.isEmpty else { continue }
-                                    emittedText += delta
-                                    for piece in AIStreamSmoothing.wordChunked(delta, maxChunkChars: 34) {
-                                        continuation.yield(piece)
-                                    }
-                                }
-
-                                if emittedText.isEmpty && !latestSnapshotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    continuation.yield(latestSnapshotText)
-                                }
-                                continuation.finish()
-                                return
-                            } catch {
-                                print("❌ Conversation streaming failed: \(error.localizedDescription)")
-                                continuation.finish(throwing: error)
-                                return
-                            }
-                        } else {
-                            // Built with AI_FOUNDATION_AVAILABLE but running on an older OS at runtime:
-                            // the availability check fails, so guarantee the stream still finishes.
-                            continuation.yield("AI unavailable on this device or OS version.")
-                            continuation.finish()
-                            return
+                        guard !delta.isEmpty else { continue }
+                        emittedText += delta
+                        for piece in AIStreamSmoothing.wordChunked(delta, maxChunkChars: 34) {
+                            continuation.yield(piece)
                         }
-                        #else
-                        // Fallback for older versions or when Foundation Models unavailable
-                        continuation.yield("AI unavailable on this device or OS version.")
-                        continuation.finish()
-                        return
-                        #endif
-                    } catch {
-                        // Any failure during setup (session, stats, prompt building) must still finish
-                        // the stream so the consumer's `for try await` never hangs.
-                        print("❌ Conversation setup failed: \(error.localizedDescription)")
-                        continuation.finish(throwing: error)
-                        return
                     }
-                }
-                continuation.onTermination = { @Sendable termination in
-                    if case .cancelled = termination {
-                        producer.cancel()
-                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
                 }
             }
-            #else
-            return generatePlanStreamFromTemplate(request: request)
-            #endif
+            continuation.onTermination = { @Sendable termination in
+                if case .cancelled = termination {
+                    producer.cancel()
+                }
+            }
         }
+        #else
+        return unavailableStream(message: "AI is currently unavailable. Please try again later.")
         #endif
-        return generatePlanStreamFromTemplate(request: request)
     }
 
     private func unavailableStream(message: String) -> AsyncThrowingStream<String, Error> {
@@ -399,11 +279,11 @@ final class WorkoutPlanGenerator {
         }
     }
 
-    // Web search disabled - always false
 
     private static func conversationContext(
         for currentQuestion: String,
         history: [(String, String)],
+        summary: String?,
         maxChars: Int = 420
     ) -> String? {
         let normalizedQuestion = normalizedConversationText(currentQuestion)
@@ -429,7 +309,7 @@ final class WorkoutPlanGenerator {
         }
 
         var lines: [String] = []
-        if let summary = lastConversationSummary?
+        if let summary = summary?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !summary.isEmpty {
             lines.append("Summary: \(summary)")
@@ -468,119 +348,43 @@ final class WorkoutPlanGenerator {
 
     // MARK: On‑device (Apple Intelligence)
     private func generatePlanStreamOnDevice(request: WorkoutPlanRequest,
-                                            token: UUID? = nil) -> AsyncThrowingStream<String, Error> {
-        #if AI_FOUNDATION_AVAILABLE
-        if #available(iOS 26, *) {
-            // Guided generation via FoundationModels; use a fresh session per request to avoid context carry-over
-            return AsyncThrowingStream { continuation in
-                let producer = Task {
-                    do {
-                        #if canImport(FoundationModels)
-                        let session: LanguageModelSession = await MainActor.run {
-                            let s = LanguageModelSession(
-                                instructions: "You are a friendly, creative fitness/nutrition coach. Keep answers short, varied, and actionable."
-                            )
-                            return s
-                        }
-
-                        // Compute stats for prompt context
-                        let userStats = await Self.collectRecentStats(
-                            context: request.modelContext,
-                            weightUnit: request.weightUnit,
-                            distanceUnit: request.distanceUnit,
-                            mode: .plan
-                        )
-
-                        // Use proper Foundation Models API with guided generation
-                        #if canImport(FoundationModels)
-                        if #available(iOS 26, *) {
-                            do {
-                                if request.mode == .plan {
-                                    if await Self.streamStructuredPlanMarkdown(
-                                        session: session,
-                                        request: request,
-                                        userStats: userStats,
-                                        continuation: continuation,
-                                        token: token
-                                    ) {
-                                        continuation.finish()
-                                        return
-                                    }
-
-                                    guard !Task.isCancelled else {
-                                        continuation.finish()
-                                        return
-                                    }
-                                    continuation.yield("⚠️ **Generation Failed**\n\nUnable to generate a structured plan right now. Please try again.")
-                                    continuation.finish()
-                                    return
-                                }
-
-                                let askStream = self.generateAskStream(request: request, history: [])
-                                for try await chunk in askStream {
-                                    if Task.isCancelled { break }
-                                    continuation.yield(chunk)
-                                }
-                                continuation.finish()
-                                return
-                            } catch is CancellationError {
-                                continuation.finish()
-                                return
-                            } catch {
-                                print("❌ Foundation Models streaming failed: \(error.localizedDescription)")
-                                print("📋 Error details: \(error)")
-
-                                // Show user-friendly error message
-                                let errorMessage = error.localizedDescription
-                                continuation.yield("⚠️ **Generation Failed**\n\nUnable to complete AI generation: \(errorMessage)\n\nPlease try again or reset the model context.")
-                                continuation.finish()
-                                return
-                            }
-                        }
-                        #endif
-
-                        // Fallback for older versions or when tools aren't available
-                        continuation.yield("AI unavailable on this device or OS version.")
-                        continuation.finish()
-                        return
-                        #else
-                        let fallback = self.generatePlanStreamFromTemplate(request: request)
-                        for try await chunk in fallback { continuation.yield(chunk) }
-                        continuation.finish()
-                        #endif
-                    } catch {
-                        let message = error.localizedDescription
-                        let lower = message.lowercased()
-                        if lower.contains("system state") || lower.contains("game mode") || lower.contains("sensitivecontentanalysisml") || lower.contains("modelmanager") {
-                            continuation.yield("[AI unavailable now: \(message).]")
-                            continuation.finish()
-                        } else {
-                            continuation.finish(throwing: error)
-                        }
-                    }
+                                            token: UUID) -> AsyncThrowingStream<String, Error> {
+        #if AI_FOUNDATION_AVAILABLE && canImport(FoundationModels)
+        return AsyncThrowingStream { continuation in
+            let producer = Task {
+                let session = await MainActor.run {
+                    LanguageModelSession(
+                        instructions: "You are a friendly, creative fitness/nutrition coach. Keep answers short, varied, and actionable."
+                    )
                 }
-                continuation.onTermination = { @Sendable termination in
-                    if case .cancelled = termination {
-                        producer.cancel()
-                        if let token {
-                            _ = Self.takeStructuredPlanJSON(for: token)
-                        }
-                    }
+                let userStats = await Self.collectRecentStats(
+                    context: request.modelContext,
+                    weightUnit: request.weightUnit,
+                    distanceUnit: request.distanceUnit,
+                    mode: .plan
+                )
+                let generated = await Self.streamStructuredPlanMarkdown(
+                    session: session,
+                    request: request,
+                    userStats: userStats,
+                    continuation: continuation,
+                    token: token
+                )
+                if !generated && !Task.isCancelled {
+                    continuation.yield("⚠️ **Generation Failed**\n\nUnable to generate a structured plan right now. Please try again.")
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { @Sendable termination in
+                if case .cancelled = termination {
+                    producer.cancel()
+                    _ = Self.takeStructuredPlanJSON(for: token)
                 }
             }
         }
+        #else
+        return unavailableStream(message: "AI is currently unavailable. Please try again later.")
         #endif
-        return generatePlanStreamFromTemplate(request: request)
-    }
-
-    // MARK: Fallback Template (Non‑AI devices)
-    private func generatePlanStreamFromTemplate(request: WorkoutPlanRequest) -> AsyncThrowingStream<String, Error> {
-        // No manual templates: return a minimal message only.
-        let message = "AI is currently unavailable. Please try again later."
-        return AsyncThrowingStream { continuation in
-            continuation.yield(message)
-            continuation.finish()
-        }
     }
 
     // MARK: - Stats Aggregation
@@ -608,26 +412,10 @@ final class WorkoutPlanGenerator {
         let todaySteps: Int?
         let recentHealthKitRuns: Int
         let avgRecentPace: String?
-        // Detailed data for specific queries
-        let detailedRuns: [DetailedRun]
-        let detailedWorkouts: [DetailedWorkout]
         // User profile
         let experienceLevel: String  // "beginner" or "experienced"
     }
     
-    struct DetailedRun {
-        let date: Date
-        let distance: Double
-        let duration: TimeInterval
-        let distanceUnit: String
-    }
-    
-    struct DetailedWorkout {
-        let date: Date
-        let exercises: [String]
-        let totalVolume: Double
-    }
-
     @MainActor
     private static func collectRecentStats(
         context: ModelContext,
@@ -652,90 +440,50 @@ final class WorkoutPlanGenerator {
             weightQuery.fetchLimit = 1
         }
         let workouts = mode == .plan ? (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? [] : []
-        let runs = (try? context.fetch(runQuery)) ?? []
+        let now = Date()
+        let runs = ((try? context.fetch(runQuery)) ?? []).filter { $0.isRunningActivity && $0.date <= now }
         let exerciseDefs = mode == .plan ? (try? context.fetch(FetchDescriptor<ExerciseDefinition>())) ?? [] : []
         let weights = (try? context.fetch(weightQuery)) ?? []
 
         let recentWorkouts = workouts.filter { $0.date >= start }
         let recentRuns = mode == .plan ? runs.filter { $0.date >= start } : runs
-        let weeklyRuns = mode == .plan ? runs.filter { $0.date >= startOfWeek } : []
 
         // Volume = sum(reps * weight) across logs
         var totalLifted: Double = 0
-        var detailedWorkouts: [DetailedWorkout] = []
-        
         for session in recentWorkouts {
-            let sessionLogs: [ExerciseLog] = session.exerciseLogs ?? []
-            let logs = sessionLogs.filter {
-                ExerciseRecommendationService.isCompletedPositiveStrengthSet($0)
+            for log in session.exerciseLogs ?? [] where ExerciseRecommendationService.isCompletedPositiveStrengthSet(log) {
+                let weight = UnitConverter.weight(log.weight, from: log.weightUnit, to: weightUnit)
+                totalLifted += Double(log.effectiveReps) * weight
             }
-            var sessionVolume: Double = 0
-            var exerciseNames: [String] = []
-            
-            for log in logs {
-                let w = convertWeight(log.weight, from: log.weightUnit, to: weightUnit)
-                let logVolume = Double(log.effectiveReps) * w
-                sessionVolume += logVolume
-                totalLifted += logVolume
-                
-                if let name = log.exerciseName, !exerciseNames.contains(name) {
-                    exerciseNames.append(name)
-                }
-            }
-            
-            detailedWorkouts.append(DetailedWorkout(
-                date: session.date,
-                exercises: exerciseNames,
-                totalVolume: sessionVolume
-            ))
         }
 
         // Distance in desired unit
         var totalDistance: Double = 0
         var weeklyDistance: Double = 0
-        var detailedRuns: [DetailedRun] = []
+        var weeklyRunCount = 0
         // For distance-weighted average pace
         var aggDurationSec14d: TimeInterval = 0
         var aggDistanceUnits14d: Double = 0
         var recentDistances: [Double] = []
         
         for run in recentRuns {
-            let baseMi = run.distanceUnit.lowercased().contains("mi")
-            let value = run.distance
-            let inKm = baseMi ? value * 1.60934 : value
-            let targetKm = distanceUnit.lowercased().contains("km")
-            let converted = targetKm ? inKm : inKm / 1.60934
+            let normalized = UnitConverter.runDistance(run.distance, unit: run.distanceUnit)
+            guard normalized.unit == "km" || normalized.unit == "mi" else { continue }
+            let converted = UnitConverter.distance(normalized.value, from: normalized.unit, to: distanceUnit)
+            guard converted.isFinite, converted >= 0 else { continue }
             totalDistance += converted
-            
-            // Pace aggregation (distance-weighted): sum times, sum distances
-            let distInUnit = targetKm ? inKm : inKm / 1.60934
-            if distInUnit > 0, run.duration > 0 {
+            if mode == .plan && run.date >= startOfWeek {
+                weeklyDistance += converted
+                weeklyRunCount += 1
+            }
+            if converted > 0, run.duration.isFinite, run.duration > 0 {
                 aggDurationSec14d += run.duration
-                aggDistanceUnits14d += distInUnit
+                aggDistanceUnits14d += converted
             }
             if converted > 0 { recentDistances.append(converted) }
-
-            if mode == .plan {
-                detailedRuns.append(DetailedRun(
-                    date: run.date,
-                    distance: run.distance,
-                    duration: run.duration,
-                    distanceUnit: run.distanceUnit
-                ))
-            }
         }
 
-        // Weekly distance from local runs
-        for run in weeklyRuns {
-            let baseMi = run.distanceUnit.lowercased().contains("mi")
-            let value = run.distance
-            let inKm = baseMi ? value * 1.60934 : value
-            let targetKm = distanceUnit.lowercased().contains("km")
-            let converted = targetKm ? inKm : inKm / 1.60934
-            weeklyDistance += converted
-        }
-
-        let latestWeight = weights.first?.weightUnit == weightUnit ? weights.first?.weight : (weights.first.map { convertWeight($0.weight, from: $0.weightUnit, to: weightUnit) })
+        let latestWeight = weights.first.map { UnitConverter.weight($0.weight, from: $0.weightUnit, to: weightUnit) }
 
         let baselines = mode == .plan
             ? ExerciseRecommendationService.baselines(context: context, preferredUnit: weightUnit)
@@ -746,13 +494,18 @@ final class WorkoutPlanGenerator {
         var recentHealthKitRuns = 0
         var avgRecentPace: String? = nil
         
+        func paceText(seconds: TimeInterval, distance: Double) -> String? {
+            guard distance > 0, let total = Int(exactly: (seconds / distance).rounded()), total >= 0 else { return nil }
+            return String(format: "%lld:%02lld per %@", total / 60, total % 60, distanceUnit)
+        }
+
         if mode == .plan || aggDistanceUnits14d <= 0, HKHealthStore.isHealthDataAvailable() {
             let hkManager = HealthKitManager.shared
             if mode == .plan {
                 todaySteps = try? await hkManager.todayStepCount()
             }
-            if let hkWorkouts = try? await hkManager.fetchRecentRuns(limit: 10) {
-                let recent = hkWorkouts.filter { $0.endDate >= start }
+            if let hkWorkouts = try? await hkManager.fetchRecentRuns(limit: 10, runningOnly: true) {
+                let recent = hkWorkouts.filter { $0.endDate >= start && $0.endDate <= now }
                 recentHealthKitRuns = recent.count
 
                 // If we don't have any local runs in the last 14d, fall back to HK for avg pace
@@ -765,54 +518,30 @@ final class WorkoutPlanGenerator {
                         )
                         guard distanceM > 0 else { continue }
                         let duration = workout.duration
-                        let distanceInUnit = distanceUnit.lowercased().contains("km") ? distanceM / 1000.0 : distanceM / 1609.34
+                        let distanceInUnit = UnitConverter.distance(distanceM, from: "m", to: distanceUnit)
                         hkTotalDuration += duration
                         hkTotalDistanceUnits += distanceInUnit
                     }
-                    if hkTotalDistanceUnits > 0 {
-                        let paceMinPerUnit = (hkTotalDuration / 60.0) / hkTotalDistanceUnits
-                        let mins = Int(paceMinPerUnit)
-                        let secs = Int((paceMinPerUnit - Double(mins)) * 60)
-                        avgRecentPace = String(
-                            format: "%d:%02d per %@",
-                            mins, secs,
-                            distanceUnit.lowercased().contains("km") ? "km" : "mi"
-                        )
-                    }
+                    avgRecentPace = paceText(seconds: hkTotalDuration, distance: hkTotalDistanceUnits)
                 }
             }
         }
 
-        // If we have local data, compute distance-weighted average pace from it
         if aggDistanceUnits14d > 0 {
-            let paceMinPerUnit = (aggDurationSec14d / 60.0) / aggDistanceUnits14d
-            let mins = Int(paceMinPerUnit)
-            let secs = Int((paceMinPerUnit - Double(mins)) * 60)
-            avgRecentPace = String(
-                format: "%d:%02d per %@",
-                mins, secs,
-                distanceUnit.lowercased().contains("km") ? "km" : "mi"
-            )
+            avgRecentPace = paceText(seconds: aggDurationSec14d, distance: aggDistanceUnits14d)
         }
-        
+
         // Compute typical distance (median of last up to 6 runs)
         var typicalRunDistance: Double? = nil
         var suggestedLongRun: Double? = nil
-        if !recentDistances.isEmpty {
-            // `runs` is newest-first, so prefix(6) is deterministically the six
-            // most recent qualifying local runs.
-            let sorted = recentDistances.prefix(6).sorted()
-            if !sorted.isEmpty {
-                let mid = sorted.count / 2
-                let median = sorted.count % 2 == 0 ? (sorted[mid-1] + sorted[mid]) / 2.0 : sorted[mid]
-                typicalRunDistance = roundRunDistance(median, unit: distanceUnit)
-                if let base = typicalRunDistance {
-                    // Increase long run by ~15% with a minimum floor of +0.5 (mi) or +1.0 (km)
-                    let minStep = distanceUnit.lowercased().contains("km") ? 1.0 : 0.5
-                    let inc = max(base * 0.15, minStep)
-                    suggestedLongRun = roundRunDistance(base + inc, unit: distanceUnit)
-                }
-            }
+        let sorted = recentDistances.prefix(6).sorted()
+        if !sorted.isEmpty {
+            let mid = sorted.count / 2
+            let median = sorted.count % 2 == 0 ? (sorted[mid-1] + sorted[mid]) / 2.0 : sorted[mid]
+            let base = roundRunDistance(median, unit: distanceUnit)
+            typicalRunDistance = base
+            let minStep = distanceUnit.lowercased().contains("km") ? 1.0 : 0.5
+            suggestedLongRun = roundRunDistance(base + max(base * 0.15, minStep), unit: distanceUnit)
         }
 
         // Get experience level from UserDefaults
@@ -823,7 +552,7 @@ final class WorkoutPlanGenerator {
             totalLifted: totalLifted,
             runSessions: recentRuns.count,
             totalDistance: totalDistance,
-            weeklyRunSessions: weeklyRuns.count,
+            weeklyRunSessions: weeklyRunCount,
             weeklyDistance: weeklyDistance,
             typicalRunDistance: typicalRunDistance,
             suggestedLongRunDistance: suggestedLongRun,
@@ -835,8 +564,6 @@ final class WorkoutPlanGenerator {
             todaySteps: todaySteps,
             recentHealthKitRuns: recentHealthKitRuns,
             avgRecentPace: avgRecentPace,
-            detailedRuns: detailedRuns,
-            detailedWorkouts: detailedWorkouts,
             experienceLevel: experienceLevel
         )
     }
@@ -850,26 +577,6 @@ final class WorkoutPlanGenerator {
         }
     }
 
-    private static func convertWeight(_ value: Double, from: String, to: String) -> Double {
-        if from == to { return value }
-        if from == "kg" && to == "lbs" { return value * 2.20462 }
-        if from == "lbs" && to == "kg" { return value / 2.20462 }
-        return value
-    }
-    
-    private static func formatDuration(_ seconds: TimeInterval) -> String {
-        let hours = Int(seconds) / 3600
-        let minutes = (Int(seconds) % 3600) / 60
-        let secs = Int(seconds) % 60
-        
-        if hours > 0 {
-            return String(format: "%dh %dm %ds", hours, minutes, secs)
-        } else if minutes > 0 {
-            return String(format: "%dm %ds", minutes, secs)
-        } else {
-            return String(format: "%ds", secs)
-        }
-    }
 
     // MARK: - Structured plan generation helpers
     #if canImport(FoundationModels)
@@ -879,16 +586,15 @@ final class WorkoutPlanGenerator {
         request: WorkoutPlanRequest,
         userStats: UserStats,
         continuation: AsyncThrowingStream<String, Error>.Continuation,
-        token: UUID? = nil
+        token: UUID
     ) async -> Bool {
-        let instructions = AIPromptBuilder.buildPlanPrompt(
+        let prompt = AIPromptBuilder.buildPlanPrompt(
             goal: request.goal,
             context: request.extraContext,
             weightUnit: request.weightUnit,
             distanceUnit: request.distanceUnit,
             userStats: userStats
         )
-        let prompt = Self.clampPrompt(instructions)
 
         do {
             var previousPreviewText = ""
@@ -922,14 +628,11 @@ final class WorkoutPlanGenerator {
 
             guard let finalRawContent else { return false }
             let finalPlan = try WorkoutPlan(finalRawContent)
+            guard finalPlan.weeks.count == 1, finalPlan.weeks.first?.days.count == 7 else { return false }
             let normalizedPlan = normalizePlan(finalPlan)
             Self.storeStructuredPlanJSON(Self.encodeStructuredPlanJSON(normalizedPlan), for: token)
 
-            let finalMarkdown = formatMarkdown(
-                from: normalizedPlan,
-                weightUnit: request.weightUnit,
-                distanceUnit: request.distanceUnit
-            )
+            let finalMarkdown = formatMarkdown(from: normalizedPlan)
             let finalDelta = AIStreamSmoothing.appendableDelta(previous: emittedText, current: finalMarkdown)
             if !finalDelta.isEmpty {
                 for piece in AIStreamSmoothing.wordChunked(finalDelta, maxChunkChars: 52) {
@@ -945,24 +648,9 @@ final class WorkoutPlanGenerator {
         }
     }
 
-    static func markdownFromStructuredPlanJSON(_ json: String, weightUnit: String, distanceUnit: String) -> String? {
-        guard let plan = try? decodeStructuredPlan(from: json) else { return nil }
-        return formatMarkdown(
-            from: normalizePlan(plan),
-            weightUnit: weightUnit,
-            distanceUnit: distanceUnit
-        )
-    }
-
-    enum StructuredPlanError: Error {
-        case invalidJSON
-    }
-
-    private static func decodeStructuredPlan(from json: String) throws -> WorkoutPlan {
-        guard let data = json.data(using: .utf8) else {
-            throw StructuredPlanError.invalidJSON
-        }
-        return try JSONDecoder().decode(WorkoutPlan.self, from: data)
+    static func markdownFromStructuredPlanJSON(_ json: String) -> String? {
+        guard let plan = try? JSONDecoder().decode(WorkoutPlan.self, from: Data(json.utf8)) else { return nil }
+        return formatMarkdown(from: normalizePlan(plan))
     }
 
     private static func encodeStructuredPlanJSON(_ plan: WorkoutPlan) -> String? {
@@ -972,7 +660,7 @@ final class WorkoutPlanGenerator {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func formatMarkdown(from plan: WorkoutPlan, weightUnit: String, distanceUnit: String) -> String {
+    private static func formatMarkdown(from plan: WorkoutPlan) -> String {
         var out: [String] = []
         out.append("## This Week's Training Plan")
         out.append("")
@@ -1033,26 +721,26 @@ final class WorkoutPlanGenerator {
 
         var out: [String] = ["## This Week's Training Plan", ""]
 
-        let overview = stringValue(root["overview"])
+        let overview = PlanPreviewValue.string(root["overview"])
         if !overview.isEmpty {
             out.append(overview)
             out.append("")
         }
 
-        if let weeks = arrayValue(root["weeks"]),
-           let firstWeek = weeks.first.flatMap(dictionaryValue),
-           let days = arrayValue(firstWeek["days"]) {
+        if let weeks = root["weeks"] as? [Any],
+           let firstWeek = weeks.first as? [String: Any],
+           let days = firstWeek["days"] as? [Any] {
             for dayValue in days {
-                guard let day = dictionaryValue(dayValue) else { continue }
-                let dayTitle = stringValue(day["title"])
+                guard let day = dayValue as? [String: Any] else { continue }
+                let dayTitle = PlanPreviewValue.string(day["title"])
                 guard !dayTitle.isEmpty else { continue }
 
                 out.append("### \(dayTitle)")
 
                 var emittedItems = false
-                if let items = arrayValue(day["items"]) {
+                if let items = day["items"] as? [Any] {
                     for itemValue in items {
-                        guard let item = dictionaryValue(itemValue),
+                        guard let item = itemValue as? [String: Any],
                               let line = previewLine(from: item, distanceUnit: distanceUnit) else { continue }
                         out.append(line)
                         emittedItems = true
@@ -1060,7 +748,7 @@ final class WorkoutPlanGenerator {
                 }
 
                 if !emittedItems {
-                    let dayType = stringValue(day["type"]).lowercased()
+                    let dayType = PlanPreviewValue.string(day["type"]).lowercased()
                     if dayType == DayType.activeRecovery.rawValue.lowercased() {
                         out.append("- Active Recovery")
                     } else if dayType == DayType.rest.rawValue.lowercased() {
@@ -1072,7 +760,7 @@ final class WorkoutPlanGenerator {
             }
         }
 
-        let guidance = stringValue(root["guidance"])
+        let guidance = PlanPreviewValue.string(root["guidance"])
         if !guidance.isEmpty {
             out.append("---")
             out.append(guidance)
@@ -1083,32 +771,32 @@ final class WorkoutPlanGenerator {
     }
 
     private static func previewLine(from item: [String: Any], distanceUnit: String) -> String? {
-        let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = PlanPreviewValue.string(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
 
-        if let sets = intValue(item["sets"]), let reps = intValue(item["reps"]) {
-            let suggestedWeight = stringValue(item["suggestedWeight"])
+        if let sets = PlanPreviewValue.int(item["sets"]), let reps = PlanPreviewValue.int(item["reps"]) {
+            let suggestedWeight = PlanPreviewValue.string(item["suggestedWeight"])
             if !suggestedWeight.isEmpty {
                 return "- **\(name)** — \(sets)x\(reps) @ \(suggestedWeight)"
             }
             return "- **\(name)** — \(sets)x\(reps)"
         }
 
-        if let distance = doubleValue(item["distance"]) {
+        if let distance = PlanPreviewValue.double(item["distance"]) {
             let unit = {
-                let found = stringValue(item["distanceUnit"])
+                let found = PlanPreviewValue.string(item["distanceUnit"])
                 return found.isEmpty ? distanceUnit : found
             }()
             var line = "- \(name): \(String(format: "%.1f", distance)) \(unit)"
-            let pace = stringValue(item["pace"])
+            let pace = PlanPreviewValue.string(item["pace"])
             if !pace.isEmpty { line += " @ \(pace)" }
-            if let minutes = intValue(item["durationMinutes"]) { line += " (\(minutes) min)" }
-            let effort = stringValue(item["effort"])
+            if let minutes = PlanPreviewValue.int(item["durationMinutes"]) { line += " (\(minutes) min)" }
+            let effort = PlanPreviewValue.string(item["effort"])
             if !effort.isEmpty { line += " — \(effort)" }
             return line
         }
 
-        let notes = stringValue(item["notes"])
+        let notes = PlanPreviewValue.string(item["notes"])
         if !notes.isEmpty {
             return "- \(name): \(notes)"
         }
@@ -1141,21 +829,14 @@ final class WorkoutPlanGenerator {
             )
 
             if let existing = buckets[weekday] {
-                buckets[weekday] = mergeDays(existing, normalized, weekday: weekday, calendar: calendar)
+                buckets[weekday] = mergeDays(existing, normalized)
             } else {
                 buckets[weekday] = normalized
             }
         }
 
         let normalizedDays: [Day] = orderedWeekdays.map { weekday in
-            if let existing = buckets[weekday] {
-                return Day(
-                    title: weekdayLabel(for: weekday, calendar: calendar),
-                    type: existing.type,
-                    items: deduplicatedItems(existing.items)
-                )
-            }
-            return Day(
+            buckets[weekday] ?? Day(
                 title: weekdayLabel(for: weekday, calendar: calendar),
                 type: .rest,
                 items: []
@@ -1169,36 +850,11 @@ final class WorkoutPlanGenerator {
         )
     }
 
-    private static func mergeDays(_ primary: Day,
-                                  _ secondary: Day,
-                                  weekday: Int,
-                                  calendar: Calendar) -> Day {
+    private static func mergeDays(_ primary: Day, _ secondary: Day) -> Day {
         let mergedItems = deduplicatedItems(primary.items + secondary.items)
-        var mergedType = preferredDayType(primary: primary.type, secondary: secondary.type)
-        if !mergedItems.isEmpty && (mergedType == .rest || mergedType == .activeRecovery) {
-            mergedType = firstTrainingType(from: [primary.type, secondary.type]) ?? .fullBodyStrength
-        }
-        return Day(
-            title: weekdayLabel(for: weekday, calendar: calendar),
-            type: mergedType,
-            items: mergedItems
-        )
-    }
-
-    private static func preferredDayType(primary: DayType, secondary: DayType) -> DayType {
-        if primary == .rest || primary == .activeRecovery {
-            if secondary != .rest && secondary != .activeRecovery {
-                return secondary
-            }
-        }
-        if secondary == .rest || secondary == .activeRecovery {
-            return primary
-        }
-        return primary
-    }
-
-    private static func firstTrainingType(from values: [DayType]) -> DayType? {
-        values.first(where: { $0 != .rest && $0 != .activeRecovery })
+        let trainingType = [primary.type, secondary.type].first { $0 != .rest && $0 != .activeRecovery }
+        let type = trainingType ?? (mergedItems.isEmpty ? primary.type : .fullBodyStrength)
+        return Day(title: primary.title, type: type, items: mergedItems)
     }
 
     private static func deduplicatedItems(_ items: [Item]) -> [Item] {
@@ -1275,44 +931,27 @@ final class WorkoutPlanGenerator {
     private static func normalizedDayToken(_ value: String) -> String {
         value.lowercased().replacingOccurrences(of: "[^a-z]", with: "", options: .regularExpression)
     }
+    #endif
+}
 
-    private static func dictionaryValue(_ value: Any?) -> [String: Any]? {
-        value as? [String: Any]
-    }
-
-    private static func arrayValue(_ value: Any?) -> [Any]? {
-        value as? [Any]
-    }
-
-    private static func stringValue(_ value: Any?) -> String {
+enum PlanPreviewValue {
+    static func string(_ value: Any?) -> String {
         if let text = value as? String { return text }
         if let number = value as? NSNumber { return number.stringValue }
         return ""
     }
 
-    private static func intValue(_ value: Any?) -> Int? {
+    static func int(_ value: Any?) -> Int? {
         if let int = value as? Int { return int }
         if let number = value as? NSNumber { return number.intValue }
         if let string = value as? String, let int = Int(string) { return int }
         return nil
     }
 
-    private static func doubleValue(_ value: Any?) -> Double? {
+    static func double(_ value: Any?) -> Double? {
         if let double = value as? Double { return double }
         if let number = value as? NSNumber { return number.doubleValue }
         if let string = value as? String, let double = Double(string) { return double }
         return nil
     }
-    #endif
-    
-    private static func calculatePace(distance: Double, duration: TimeInterval, unit: String) -> String {
-        guard distance > 0 else { return "N/A" }
-        // duration is in seconds, so convert to minutes per unit
-        let paceMinutesPerUnit = (duration / 60.0) / distance
-        let mins = Int(paceMinutesPerUnit)
-        let secs = Int((paceMinutesPerUnit - Double(mins)) * 60)
-        return String(format: "%d:%02d per %@", mins, secs, unit)
-    }
-
-    // Tool calling removed
 }

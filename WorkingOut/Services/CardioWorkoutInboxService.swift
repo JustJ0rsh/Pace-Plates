@@ -59,6 +59,9 @@ enum CardioWorkoutInboxService {
     private static let initialLookbackDays = 30
     private static let firstScanDateKey = "healthKit.cardioInboxFirstScanCutoff"
     private static var syncInProgress = false
+    // An isolated refresh page may be suspended while the user reviews the inbox.
+    // Never commit that stale page or advance its anchor past the user's decision.
+    private static var reviewRevision = 0
 
     private struct SyncDependencies {
         var authorize: (@MainActor () async throws -> Void)?
@@ -166,6 +169,7 @@ enum CardioWorkoutInboxService {
         dependencies: SyncDependencies
     ) async -> PageResult {
         // A suspended page must not leave partial edits in an autosaving view context.
+        let revision = reviewRevision
         let pageContext = ModelContext(context.container)
         pageContext.autosaveEnabled = false
         var committed = false
@@ -213,9 +217,9 @@ enum CardioWorkoutInboxService {
             }
             let uuid = workout.uuid.uuidString
 
-            if let exactSession = sessions.first(where: {
-                knownHealthUUIDs(for: $0).contains(uuid)
-            }) {
+            let exact = sessions.filter { knownHealthUUIDs(for: $0).contains(uuid) }
+            if let exactSession = exact.first {
+                guard exact.count == 1 else { continue }
                 // The app already knows this exact Health representation.
                 if exactSession.healthWorkoutUUID == nil,
                    workout.sourceRevision.source.bundleIdentifier == Bundle.main.bundleIdentifier {
@@ -239,7 +243,7 @@ enum CardioWorkoutInboxService {
                     workout.metadata?[HKMetadataKeyExternalUUID]
                ),
                let localID = UUID(uuidString: externalID),
-               let localSession = sessions.first(where: { $0.id == localID }) {
+               let localSession = uniqueSession(id: localID, in: sessions) {
                 localSession.healthWorkoutUUID = uuid
                 addHealthUUID(uuid, to: localSession)
                 continue
@@ -296,22 +300,7 @@ enum CardioWorkoutInboxService {
                 guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
                     return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil)
                 }
-                if let details {
-                    apply(details, to: existing)
-                }
-                if existing.status == .linked,
-                   let sessionID = existing.linkedRunningSessionID,
-                   let linkedSession = sessions.first(where: { $0.id == sessionID }) {
-                    if let details {
-                        apply(details, to: linkedSession)
-                    }
-                    applySummary(from: existing, to: linkedSession)
-                    repairImportedDistance(from: existing, on: linkedSession)
-                    // Use only identifiers retained by merge. In particular, a
-                    // rejected lower sync version must never be promoted to the
-                    // linked session as a replacement.
-                    applyHealthIdentity(from: existing, to: linkedSession)
-                }
+                applySyncDetails(details, to: existing, sessions: sessions)
             } else {
                 // The page refresh computes suggestions after all metrics and identities settle.
                 pageContext.insert(candidate)
@@ -323,8 +312,7 @@ enum CardioWorkoutInboxService {
         reconcileDeletions(
             changes.deletedUUIDs.filter { !addedUUIDs.contains($0) },
             items: items,
-            sessions: sessions,
-            context: pageContext
+            sessions: sessions
         )
         await refreshMissingMetrics(
             items: items,
@@ -357,6 +345,9 @@ enum CardioWorkoutInboxService {
 
         guard WearableWorkoutInboxService
             .isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
+            return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil)
+        }
+        guard revision == reviewRevision else {
             return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil)
         }
         guard PersistenceSave.commit(pageContext, action: "sync cardio inbox") else {
@@ -433,16 +424,7 @@ enum CardioWorkoutInboxService {
             guard item.healthDeletionObservedAt == nil,
                   item.status != .dismissed,
                   let details else { continue }
-            apply(details, to: item)
-
-            if item.status == .linked,
-               let linkedID = item.linkedRunningSessionID,
-               let session = sessions.first(where: { $0.id == linkedID }) {
-                apply(details, to: session)
-                applySummary(from: item, to: session)
-                repairImportedDistance(from: item, on: session)
-                applyHealthIdentity(from: item, to: session)
-            }
+            applySyncDetails(details, to: item, sessions: sessions)
         }
     }
 
@@ -497,7 +479,7 @@ enum CardioWorkoutInboxService {
                 .map { HealthKitManager.recordedDistanceMeters(for: $0) }.max() ?? 0
             if meters > 0 { item.distanceMeters = meters }
             if let linkedID = item.linkedRunningSessionID,
-               let session = sessions.first(where: { $0.id == linkedID }) {
+               let session = uniqueSession(id: linkedID, in: sessions) {
                 repairImportedDistance(from: item, on: session)
             }
         }
@@ -543,7 +525,9 @@ enum CardioWorkoutInboxService {
             floor(date.timeIntervalSinceReferenceDate / candidateWindow)
         }
         var offsets: [Double: [Int]] = [:]
+        var idCounts: [UUID: Int] = [:]
         for (index, session) in sessions.enumerated() {
+            idCounts[session.id, default: 0] += 1
             let key = bucket(session.date)
             if key.isFinite { offsets[key, default: []].append(index) }
         }
@@ -555,8 +539,25 @@ enum CardioWorkoutInboxService {
             }
             let keys = Set([key - 1, key, key + 1])
             let nearby = keys.flatMap { offsets[$0] ?? [] }.sorted().map { sessions[$0] }
-            item.suggestedRunningSessionID = suggestedSession(for: item, in: nearby)?.id
+            let suggestion = suggestedSession(for: item, in: nearby)
+            item.suggestedRunningSessionID = suggestion.flatMap { idCounts[$0.id] == 1 ? $0.id : nil }
         }
+    }
+
+    private static func sameActivity(_ a: String, _ b: String) -> Bool {
+        a == b || (a == "stairStepper" && b == "stairClimbing") ||
+            (a == "stairClimbing" && b == "stairStepper")
+    }
+
+    // Inbox links persist only a UUID, so a duplicated UUID cannot identify one physical row.
+    static func uniqueSession(id: UUID?, in sessions: [RunningSession]) -> RunningSession? {
+        guard let id else { return nil }
+        var match: RunningSession?
+        for session in sessions where session.id == id {
+            guard match == nil else { return nil }
+            match = session
+        }
+        return match
     }
 
     static func suggestedSession(
@@ -571,7 +572,7 @@ enum CardioWorkoutInboxService {
             let secondScore = matchScore(item, candidates[1])
             guard secondScore - firstScore >= 1.5 else { return nil }
         }
-        return first
+        return uniqueSession(id: first.id, in: sessions)
     }
 
     static func rankedCandidates(
@@ -580,7 +581,7 @@ enum CardioWorkoutInboxService {
     ) -> [RunningSession] {
         sessions
             .filter { session in
-                guard session.activityType == item.activityType else { return false }
+                guard sameActivity(session.activityType, item.activityType) else { return false }
                 guard abs(session.date.timeIntervalSince(item.endDate)) <= candidateWindow else {
                     return false
                 }
@@ -600,96 +601,94 @@ enum CardioWorkoutInboxService {
         to session: RunningSession,
         context: ModelContext
     ) async -> Bool {
-        let generation = WearableWorkoutInboxService.localDataPurgeGeneration
-        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context),
-              item.healthDeletionObservedAt == nil else { return false }
-        let details = await loadDetails(for: item)
-        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context),
-              item.healthDeletionObservedAt == nil else { return false }
-        if let details {
-            apply(details, to: item)
-            apply(details, to: session)
-        }
-        applySummary(from: item, to: session)
-        repairImportedDistance(from: item, on: session)
-        applyHealthIdentity(from: item, to: session)
-        item.status = .linked
-        item.linkedRunningSessionID = session.id
-        item.suggestedRunningSessionID = session.id
-        return PersistenceSave.commit(context, action: "link cardio Health activity")
+        await review(item, selected: session, context: context, details: { await loadDetails(for: item) }) != nil
     }
 
     static func createSession(
         from item: CardioWorkoutInboxItem,
         context: ModelContext
     ) async -> RunningSession? {
-        let generation = WearableWorkoutInboxService.localDataPurgeGeneration
-        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context) else { return nil }
-        let sessions = (try? context.fetch(FetchDescriptor<RunningSession>())) ?? []
-        if let linkedID = item.linkedRunningSessionID,
-           let existing = sessions.first(where: { $0.id == linkedID }) {
-            guard await link(item, to: existing, context: context),
-                  WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context) else { return nil }
-            return existing
-        }
-        let itemUUIDs = knownHealthUUIDs(for: item)
-        if let existing = sessions.first(where: {
-            !knownHealthUUIDs(for: $0).isDisjoint(with: itemUUIDs)
-        }) {
-            guard await link(item, to: existing, context: context),
-                  WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context) else { return nil }
-            return existing
-        }
-
-        let details = await loadDetails(for: item)
-        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context) else { return nil }
-        if let details {
-            apply(details, to: item)
-        }
-
-        let unit = UserDefaults.standard.string(forKey: "distanceUnit") ?? "mi"
-        let distance = unit == "mi"
-            ? item.distanceMeters / 1609.34
-            : item.distanceMeters / 1000
-        let session = RunningSession(
-            date: item.endDate,
-            distance: distance,
-            distanceUnit: unit,
-            duration: item.duration,
-            calories: item.calories,
-            healthWorkoutUUID: item.healthWorkoutUUID,
-            metricSourceHealthWorkoutUUID:
-                item.metricSourceHealthWorkoutUUID ?? item.healthWorkoutUUID,
-            healthMetricSourceName: item.metricSourceName ?? item.sourceName,
-            activityType: item.activityType,
-            avgHeartRate: item.avgHeartRate,
-            maxHeartRate: item.maxHeartRate,
-            minHeartRate: item.minHeartRate
-        )
-        context.insert(session)
-        for uuid in itemUUIDs { addHealthUUID(uuid, to: session) }
-        if let details {
-            apply(details, to: session)
-        }
-        applySummary(from: item, to: session)
-        applyHealthIdentity(from: item, to: session)
-        item.status = .linked
-        item.linkedRunningSessionID = session.id
-        item.suggestedRunningSessionID = session.id
-
-        guard PersistenceSave.commit(context, action: "create activity from cardio inbox") else {
-            return nil
-        }
-        return session
+        await review(item, selected: nil, context: context, details: { await loadDetails(for: item) })
     }
 
-    static func dismiss(
+    private static func canReview(_ item: CardioWorkoutInboxItem, in context: ModelContext) -> Bool {
+        item.modelContext === context && !item.isDeleted &&
+            item.statusRaw == CardioWorkoutInboxItem.Status.pending.rawValue && item.healthDeletionObservedAt == nil
+    }
+
+    private static func review(
         _ item: CardioWorkoutInboxItem,
-        context: ModelContext
-    ) {
-        item.status = .dismissed
-        item.suggestedRunningSessionID = nil
-        _ = PersistenceSave.commit(context, action: "dismiss cardio Health activity")
+        selected: RunningSession?,
+        context: ModelContext,
+        details: () async -> WorkoutDetails?,
+        fetchSessions: (ModelContext) throws -> [RunningSession] = { try $0.fetch(FetchDescriptor<RunningSession>()) },
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) async -> RunningSession? {
+        let generation = WearableWorkoutInboxService.localDataPurgeGeneration
+        guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context),
+              canReview(item, in: context) else { return nil }
+        let identifiers = knownHealthUUIDs(for: item)
+        let metrics = await details()
+        guard !Task.isCancelled,
+              WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context),
+              canReview(item, in: context), knownHealthUUIDs(for: item) == identifiers,
+              let sessions = try? fetchSessions(context) else { return nil }
+
+        // Resolve all identities after the final suspension. Never pick the first restored copy.
+        let existing = sessions.filter {
+            $0.id == item.linkedRunningSessionID || !knownHealthUUIDs(for: $0).isDisjoint(with: identifiers)
+        }
+        guard existing.count <= 1, item.linkedRunningSessionID == nil || existing.first?.id == item.linkedRunningSessionID else { return nil }
+        if let selected {
+            guard selected.modelContext === context, !selected.isDeleted,
+                  existing.isEmpty || existing.first === selected,
+                  !rankedCandidates(for: item, in: [selected]).isEmpty else { return nil }
+        }
+        let target = selected ?? existing.first
+        if let target {
+            guard uniqueSession(id: target.id, in: sessions) === target else { return nil }
+        }
+
+        do {
+            let session = try PersistenceSave.transaction(context, save: save) {
+                if let metrics { apply(metrics, to: item) }
+                let session: RunningSession
+                if let target {
+                    session = target
+                    repairImportedDistance(from: item, on: session)
+                } else {
+                    let unit = UserDefaults.standard.string(forKey: "distanceUnit") ?? "mi"
+                    session = RunningSession(
+                        date: item.endDate,
+                        distance: UnitConverter.distance(item.distanceMeters, from: "m", to: unit),
+                        distanceUnit: unit,
+                        duration: item.duration,
+                        healthWorkoutUUID: item.healthWorkoutUUID,
+                        activityType: item.activityType
+                    )
+                    context.insert(session)
+                }
+                applyHealthMetrics(from: item, details: metrics, to: session)
+                item.status = .linked
+                item.linkedRunningSessionID = session.id
+                item.suggestedRunningSessionID = session.id
+                return session
+            }
+            reviewRevision &+= 1
+            return session
+        } catch { return nil }
+    }
+
+    static func dismiss(_ item: CardioWorkoutInboxItem, context: ModelContext) -> Bool {
+        guard canReview(item, in: context) else { return false }
+        do {
+            try PersistenceSave.transaction(context) {
+                item.status = .dismissed
+                item.suggestedRunningSessionID = nil
+            }
+            reviewRevision &+= 1
+            return true
+        } catch { return false }
     }
 
     /// Evaluates every Health representation before selecting the one with the
@@ -698,6 +697,8 @@ enum CardioWorkoutInboxService {
     private static func loadDetails(
         for item: CardioWorkoutInboxItem
     ) async -> WorkoutDetails? {
+        let preferredUUID = item.metricSourceHealthWorkoutUUID
+        let primaryUUID = item.healthWorkoutUUID
         var representations: [WorkoutRepresentation] = []
         for uuid in knownHealthUUIDs(for: item).sorted() {
             if let representation = await loadRepresentation(for: uuid) {
@@ -706,8 +707,8 @@ enum CardioWorkoutInboxService {
         }
         guard let selected = richestRepresentation(
             in: representations,
-            preferredUUID: item.metricSourceHealthWorkoutUUID,
-            primaryUUID: item.healthWorkoutUUID
+            preferredUUID: preferredUUID,
+            primaryUUID: primaryUUID
         ) else { return nil }
         let distanceMeters = representations
             .map(\.distanceMeters)
@@ -804,8 +805,7 @@ enum CardioWorkoutInboxService {
     ) -> Bool {
         let bundle = normalized(bundleIdentifier)
         let name = normalized(name)
-        return bundle == "com.ouraring.oura" ||
-            bundle.hasPrefix("com.ouraring.") ||
+        return bundle.hasPrefix("com.ouraring.") ||
             name == "oura" || name == "oura ring"
     }
 
@@ -833,7 +833,7 @@ enum CardioWorkoutInboxService {
         var elevation: (ascent: Double, descent: Double, min: Double, max: Double)?
         if let locations = try? await HealthKitManager.shared.routeLocations(for: workout),
            !locations.isEmpty {
-            let reduced = downsample(locations)
+            let reduced = RunTracker.downsampleRouteForStorage(locations, maxPoints: 1_200, minDistance: 0)
             let coordinates = reduced.map {
                 RunCoordinate(
                     latitude: $0.coordinate.latitude,
@@ -865,14 +865,30 @@ enum CardioWorkoutInboxService {
         )
     }
 
-    private static func applySummary(
+    private static func applySyncDetails(
+        _ details: WorkoutDetails?,
+        to item: CardioWorkoutInboxItem,
+        sessions: [RunningSession]
+    ) {
+        if let details { apply(details, to: item) }
+        guard item.status == .linked,
+              let session = uniqueSession(id: item.linkedRunningSessionID, in: sessions) else { return }
+        repairImportedDistance(from: item, on: session)
+        applyHealthMetrics(from: item, details: details, to: session)
+    }
+
+    private static func applyHealthMetrics(
         from item: CardioWorkoutInboxItem,
+        details: WorkoutDetails?,
         to session: RunningSession
     ) {
+        if let details { apply(details, to: session) }
         if let calories = positive(item.calories) { session.calories = calories }
         if let value = item.avgHeartRate { session.avgHeartRate = value }
         if let value = item.maxHeartRate { session.maxHeartRate = value }
         if let value = item.minHeartRate { session.minHeartRate = value }
+        // Exclude UUIDs that merge rejected, including stale sync versions.
+        applyHealthIdentity(from: item, to: session)
     }
 
     /// Correct only sessions whose canonical workout is one of this inbox
@@ -900,9 +916,7 @@ enum CardioWorkoutInboxService {
             unit: session.distanceUnit
         )
         guard distanceMeters > currentMeters else { return }
-        session.distance = session.distanceUnit == "mi"
-            ? distanceMeters / 1609.34
-            : distanceMeters / 1000
+        session.distance = UnitConverter.distance(distanceMeters, from: "m", to: session.distanceUnit)
     }
 
     /// Copies wearable identities without changing `healthWorkoutUUID`, which
@@ -911,10 +925,8 @@ enum CardioWorkoutInboxService {
         from item: CardioWorkoutInboxItem,
         to session: RunningSession
     ) {
-        for uuid in knownHealthUUIDs(for: item) {
-            addHealthUUID(uuid, to: session)
-        }
         let known = knownHealthUUIDs(for: item)
+        for uuid in known { addHealthUUID(uuid, to: session) }
         let metricUUID = item.metricSourceHealthWorkoutUUID.flatMap {
             known.contains($0) ? $0 : nil
         } ?? item.healthWorkoutUUID
@@ -970,8 +982,7 @@ enum CardioWorkoutInboxService {
     private static func reconcileDeletions(
         _ deletedUUIDs: [String],
         items: [CardioWorkoutInboxItem],
-        sessions: [RunningSession],
-        context: ModelContext
+        sessions: [RunningSession]
     ) {
         let deletedSet = Set(deletedUUIDs)
         guard !deletedSet.isEmpty else { return }
@@ -1001,7 +1012,7 @@ enum CardioWorkoutInboxService {
         for item in items where item.healthDeletionObservedAt == nil {
             guard item.status == .linked,
                   let linkedID = item.linkedRunningSessionID,
-                  let session = sessions.first(where: { $0.id == linkedID }) else {
+                  let session = uniqueSession(id: linkedID, in: sessions) else {
                 continue
             }
             applyHealthIdentity(from: item, to: session)
@@ -1031,7 +1042,7 @@ enum CardioWorkoutInboxService {
             guard let deletedAt = item.healthDeletionObservedAt,
                   deletedAt <= cutoff else { continue }
             if let linkedID = item.linkedRunningSessionID,
-               let session = sessions.first(where: { $0.id == linkedID }),
+               let session = uniqueSession(id: linkedID, in: sessions),
                session.metricSourceHealthWorkoutUUID == item.healthWorkoutUUID {
                 session.metricSourceHealthWorkoutUUID = nil
             }
@@ -1072,7 +1083,7 @@ enum CardioWorkoutInboxService {
             }
         }
 
-        return first.activityType == second.activityType &&
+        return sameActivity(first.activityType, second.activityType) &&
             abs(first.startDate.timeIntervalSince(second.startDate)) <= fingerprintDateTolerance &&
             abs(first.endDate.timeIntervalSince(second.endDate)) <= fingerprintDateTolerance &&
             abs(first.duration - second.duration) <= fingerprintDurationTolerance &&
@@ -1084,27 +1095,10 @@ enum CardioWorkoutInboxService {
         _ candidate: CardioWorkoutInboxItem,
         into item: CardioWorkoutInboxItem
     ) {
-        var versionLedger = syncVersionLedger(for: item)
-        recordSyncVersion(
-            sourceName: item.sourceName,
-            sourceBundleIdentifier: item.sourceBundleIdentifier,
-            syncIdentifier: item.healthSyncIdentifier,
-            externalUUID: item.healthExternalUUID,
-            version: item.healthSyncVersion,
-            in: &versionLedger
-        )
-        let itemIdentityKeys = syncVersionIdentityKeys(
-            sourceName: item.sourceName,
-            sourceBundleIdentifier: item.sourceBundleIdentifier,
-            syncIdentifier: item.healthSyncIdentifier,
-            externalUUID: item.healthExternalUUID
-        )
-        let candidateIdentityKeys = syncVersionIdentityKeys(
-            sourceName: candidate.sourceName,
-            sourceBundleIdentifier: candidate.sourceBundleIdentifier,
-            syncIdentifier: candidate.healthSyncIdentifier,
-            externalUUID: candidate.healthExternalUUID
-        )
+        var versionLedger = syncVersionLedger(item.healthSyncVersionsByStableIdentityRaw)
+        let itemIdentityKeys = syncVersionIdentityKeys(for: item)
+        recordSyncVersion(item.healthSyncVersion, keys: itemIdentityKeys, in: &versionLedger)
+        let candidateIdentityKeys = syncVersionIdentityKeys(for: candidate)
         let previousMaximum = candidateIdentityKeys.compactMap {
             versionLedger[$0]
         }.max()
@@ -1125,14 +1119,7 @@ enum CardioWorkoutInboxService {
             candidate.healthSyncVersion != nil &&
             (item.healthSyncVersion == nil ||
                 candidate.healthSyncVersion! > item.healthSyncVersion!)
-        recordSyncVersion(
-            sourceName: candidate.sourceName,
-            sourceBundleIdentifier: candidate.sourceBundleIdentifier,
-            syncIdentifier: candidate.healthSyncIdentifier,
-            externalUUID: candidate.healthExternalUUID,
-            version: candidate.healthSyncVersion,
-            in: &versionLedger
-        )
+        recordSyncVersion(candidate.healthSyncVersion, keys: candidateIdentityKeys, in: &versionLedger)
         item.healthSyncVersionsByStableIdentityRaw =
             encodedSyncVersionLedger(versionLedger)
         var identifiers = knownHealthUUIDs(for: item)
@@ -1185,57 +1172,29 @@ enum CardioWorkoutInboxService {
     private static func recordCurrentSyncVersion(
         on item: CardioWorkoutInboxItem
     ) {
-        var ledger = syncVersionLedger(for: item)
-        recordSyncVersion(
-            sourceName: item.sourceName,
-            sourceBundleIdentifier: item.sourceBundleIdentifier,
-            syncIdentifier: item.healthSyncIdentifier,
-            externalUUID: item.healthExternalUUID,
-            version: item.healthSyncVersion,
-            in: &ledger
-        )
+        var ledger = syncVersionLedger(item.healthSyncVersionsByStableIdentityRaw)
+        recordSyncVersion(item.healthSyncVersion, keys: syncVersionIdentityKeys(for: item), in: &ledger)
         item.healthSyncVersionsByStableIdentityRaw =
             encodedSyncVersionLedger(ledger)
     }
 
-    private static func recordSyncVersion(
-        sourceName: String?,
-        sourceBundleIdentifier: String?,
-        syncIdentifier: String?,
-        externalUUID: String?,
-        version: Int?,
-        in ledger: inout [String: Int]
-    ) {
+    private static func recordSyncVersion(_ version: Int?, keys: Set<String>, in ledger: inout [String: Int]) {
         guard let version else { return }
-        let keys = syncVersionIdentityKeys(
-            sourceName: sourceName,
-            sourceBundleIdentifier: sourceBundleIdentifier,
-            syncIdentifier: syncIdentifier,
-            externalUUID: externalUUID
-        )
         for key in keys {
             ledger[key] = max(ledger[key] ?? Int.min, version)
         }
     }
 
-    private static func syncVersionIdentityKeys(
-        sourceName: String?,
-        sourceBundleIdentifier: String?,
-        syncIdentifier: String?,
-        externalUUID: String?
-    ) -> Set<String> {
-        let source = stableSourceIdentity(
-            name: sourceName,
-            bundleIdentifier: sourceBundleIdentifier
-        )
+    private static func syncVersionIdentityKeys(for item: CardioWorkoutInboxItem) -> Set<String> {
+        let source = stableSourceIdentity(name: item.sourceName, bundleIdentifier: item.sourceBundleIdentifier)
         guard !source.isEmpty else { return [] }
 
         var keys = Set<String>()
-        let sync = normalized(syncIdentifier)
+        let sync = normalized(item.healthSyncIdentifier)
         if !sync.isEmpty {
             keys.insert(stableIdentityKey(source: source, kind: "sync", value: sync))
         }
-        let external = normalized(externalUUID)
+        let external = normalized(item.healthExternalUUID)
         if !external.isEmpty {
             keys.insert(
                 stableIdentityKey(
@@ -1266,16 +1225,12 @@ enum CardioWorkoutInboxService {
             .joined()
     }
 
-    private static func syncVersionLedger(
-        for item: CardioWorkoutInboxItem
-    ) -> [String: Int] {
-        guard let data = item.healthSyncVersionsByStableIdentityRaw
-            .data(using: .utf8),
-              !data.isEmpty else { return [:] }
+    static func syncVersionLedger(_ raw: String?) -> [String: Int] {
+        guard let data = raw?.data(using: .utf8), !data.isEmpty else { return [:] }
         return (try? JSONDecoder().decode([String: Int].self, from: data)) ?? [:]
     }
 
-    private static func encodedSyncVersionLedger(
+    static func encodedSyncVersionLedger(
         _ ledger: [String: Int]
     ) -> String {
         guard !ledger.isEmpty else { return "" }
@@ -1289,7 +1244,6 @@ enum CardioWorkoutInboxService {
         _ item: CardioWorkoutInboxItem,
         _ session: RunningSession
     ) -> Bool {
-        guard item.activityType == session.activityType else { return false }
         let endDifference = abs(session.date.timeIntervalSince(item.endDate))
         let durationDifference = abs(session.duration - item.duration)
         let start = session.date.addingTimeInterval(-session.duration)
@@ -1330,7 +1284,6 @@ enum CardioWorkoutInboxService {
             item.alternateHealthWorkoutUUIDsRaw
                 .split(whereSeparator: \.isNewline)
                 .map(String.init)
-                .filter { !$0.isEmpty }
         )
         if !item.healthWorkoutUUID.isEmpty {
             identifiers.insert(item.healthWorkoutUUID)
@@ -1343,7 +1296,6 @@ enum CardioWorkoutInboxService {
             session.linkedHealthWorkoutUUIDsRaw
                 .split(whereSeparator: \.isNewline)
                 .map(String.init)
-                .filter { !$0.isEmpty }
         )
         if let uuid = session.healthWorkoutUUID, !uuid.isEmpty {
             identifiers.insert(uuid)
@@ -1354,7 +1306,7 @@ enum CardioWorkoutInboxService {
         return identifiers
     }
 
-    private static func setKnownHealthUUIDs(
+    static func setKnownHealthUUIDs(
         _ identifiers: Set<String>,
         on item: CardioWorkoutInboxItem,
         preferredPrimary: String? = nil
@@ -1444,22 +1396,68 @@ enum CardioWorkoutInboxService {
         if let number = value as? NSNumber { return number.intValue }
         return value as? Int
     }
+}
 
-    private static func downsample(
-        _ locations: [CLLocation],
-        maxPoints: Int = 1_200
-    ) -> [CLLocation] {
-        guard locations.count > maxPoints else { return locations }
-        let strideLength = max(1, locations.count / maxPoints)
-        var reduced = Swift.stride(
-            from: 0,
-            to: locations.count,
-            by: strideLength
-        ).map { locations[$0] }
-        if let last = locations.last,
-           reduced.last?.timestamp != last.timestamp {
-            reduced.append(last)
+#if DEBUG
+extension CardioWorkoutInboxService {
+    static func checkReviewTransactions() async throws {
+        func require(_ condition: Bool, _ description: String) throws {
+            if !condition {
+                throw NSError(domain: "CardioReview", code: 1, userInfo: [NSLocalizedDescriptionKey: description])
+            }
         }
-        return reduced
+        let store = try ModelContainer(for: RunningSession.self, CardioWorkoutInboxItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let context = store.mainContext
+        let end = Date()
+        let item = CardioWorkoutInboxItem(
+            healthWorkoutUUID: UUID().uuidString, startDate: end.addingTimeInterval(-300),
+            endDate: end, activityType: "stairClimbing", distanceMeters: 300, duration: 300, calories: 80
+        )
+        context.insert(item)
+        try context.save()
+        let readFailure = await review(item, selected: nil, context: context, details: { nil },
+                                       fetchSessions: { _ in throw CocoaError(.fileReadUnknown) })
+        try require(readFailure == nil && !context.hasChanges, "a failed duplicate lookup must not insert")
+        let writeFailure = await review(item, selected: nil, context: context, details: { nil },
+                                        save: { _ in throw CocoaError(.fileWriteUnknown) })
+        try require(writeFailure == nil && !context.hasChanges && item.status == .pending &&
+                    item.linkedRunningSessionID == nil && item.suggestedRunningSessionID == nil,
+                    "a failed import must roll back stored and displayed links")
+        let run = RunningSession(date: end, distance: 250, distanceUnit: "m", duration: 300,
+                                 healthWorkoutUUID: item.healthWorkoutUUID, activityType: "stairStepper")
+        context.insert(run)
+        try context.save()
+        let reopened = ModelContext(store)
+        let saved = try reopened.fetch(FetchDescriptor<RunningSession>())
+        let inbox = try reopened.fetch(FetchDescriptor<CardioWorkoutInboxItem>())
+        try require(saved.count == 1 && saved.first?.id == run.id && inbox.first?.status == .pending,
+                    "unrelated save must not commit a failed import")
+        try require(suggestedSession(for: item, in: [run]) === run, "stair alias and meter distance match")
+        let other = RunningSession(id: run.id, date: end, distance: 5, duration: 60, activityType: "walking")
+        context.insert(other)
+        try context.save()
+        try require(suggestedSession(for: item, in: [run, other]) == nil, "ambiguous suggestion is hidden")
+        let ambiguous = await review(item, selected: run, context: context, details: { nil })
+        try require(ambiguous == nil && item.status == .pending, "ambiguous link rejected")
+        context.delete(other)
+        try context.save()
+        let failedLink = await review(item, selected: run, context: context, details: { nil },
+                                      save: { _ in throw CocoaError(.fileWriteUnknown) })
+        try require(failedLink == nil && run.distance == 250 && run.calories == nil && item.status == .pending,
+                    "failed link leaves both records unchanged")
+        let linked = await review(item, selected: nil, context: context, details: { nil })
+        try require(linked === run && run.distance == 300 && run.distanceUnit == "m" && item.status == .linked,
+                    "reusing a Health session repairs distance in its original unit")
+        let lateItem = CardioWorkoutInboxItem(healthWorkoutUUID: UUID().uuidString,
+            startDate: end.addingTimeInterval(-300), endDate: end, activityType: "running", distanceMeters: 100, duration: 300)
+        context.insert(lateItem)
+        try context.save()
+        let late = await review(lateItem, selected: nil, context: context, details: {
+            _ = dismiss(lateItem, context: context)
+            return nil
+        })
+        try require(late == nil && lateItem.status == .dismissed, "a late Health result must not undo dismissal")
     }
 }
+#endif

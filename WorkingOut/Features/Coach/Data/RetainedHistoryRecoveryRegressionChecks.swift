@@ -80,6 +80,20 @@ enum RetainedHistoryRecoveryRegressionChecks {
                         "recovered history has durable on-disk storage")
         }
 
+        let previewLegacy = folder.appendingPathComponent("preview-history/default.store")
+        let previewRoot = folder.appendingPathComponent("preview-coach")
+        let previewCoach = previewRoot.appendingPathComponent("iCloudRestoration/coach.store")
+        try CoachLocalOwnership.prepareDirectory(previewLegacy.deletingLastPathComponent())
+        try CoachLocalOwnership.prepareDirectory(previewCoach.deletingLastPathComponent())
+        try autoreleasepool {
+            let preview = try CloudSyncRestoration.makeContainer(legacyURL: previewLegacy, coachURL: previewCoach, cloudKitMode: .none)
+            preview.mainContext.insert(CoachNutritionLog())
+            try preview.mainContext.save()
+        }
+        let previewCandidates = RetainedHistoryRecovery.candidates(legacy: previewLegacy, root: previewRoot)
+        try require(previewCandidates.first(where: { $0.url == previewLegacy })?.summary.contains("1 Coach records") == true,
+                    "preview includes Coach records from a separate app-group root")
+
         let (legacy, root) = try paths("unreadable-coach")
         let originalID = try seedLegacy(at: legacy)
         let corruptCoach = try brokenCoach(root)

@@ -5,10 +5,7 @@ final class CoachReadinessUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     override func record(_ issue: XCTIssue) {
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Coach readiness failure"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("Coach readiness failure")
         super.record(issue)
     }
 

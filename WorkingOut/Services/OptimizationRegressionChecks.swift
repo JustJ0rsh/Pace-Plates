@@ -24,10 +24,17 @@ struct OptimizationRegressionChecksView: View {
     }
 
     private func runChecks() async throws {
+        let markdown = MarkdownView(text: "```5 × 5```\n# Next\n````swift\n```\n````\n```\npartial").processedLines
+        try require(markdown.map(\.content) == ["```5 × 5```", "# Next", "```", "partial"],
+                    "inline code, nested backticks and streamed code retain their content")
+        try require(markdown.map(\.type) == [.regular, .heading(level: 1), .code, .code],
+                    "only fenced blocks should render as code")
         try checkWorkoutTemplateImport()
         try checkSharedWorkoutOrder()
         try checkCardioPresentation()
-        _ = try await RestoredRecordConsumerRegressionChecks.run()
+        try await CardioWorkoutInboxService.checkReviewTransactions()
+        try RunPlanRegressionChecks.run()
+        try await RestoredRecordConsumerRegressionChecks.run()
         let source = PersistenceController(inMemory: true, cloudKitMode: .none)
         let context = source.container.mainContext
         let now = Date()
@@ -53,10 +60,10 @@ struct OptimizationRegressionChecksView: View {
         let recent = try RunHistoryStore.fetch(context: context, search: "", range: .days30, activity: nil, limit: 100, now: now)
         try require(recent.matchingCount == 30, "date filter")
 
-        let week = RunHistoryStore.chartDomain(days: 7, today: today)
+        let week = HistoryChartRange.days7.domain(today: today)
         let weekly = try context.fetch(RunHistoryStore.chartDescriptor(domain: week, activity: nil))
         try require(weekly.count == 7 && weekly.last?.date == week.lowerBound, "chart includes first day at midnight")
-        let previous = RunHistoryStore.chartDomain(days: 7, today: calendar.date(byAdding: .day, value: -1, to: today)!)
+        let previous = HistoryChartRange.days7.domain(today: calendar.date(byAdding: .day, value: -1, to: today)!)
         let prior = try context.fetch(RunHistoryStore.chartDescriptor(domain: previous, activity: nil))
         try require(prior.count == 7 && prior.first?.date == weekly[1].date, "chart excludes next midnight")
         let stairs = try context.fetch(RunHistoryStore.chartDescriptor(domain: week, activity: "stairClimbing"))
@@ -81,11 +88,12 @@ struct OptimizationRegressionChecksView: View {
         ]
         let routeData = try JSONEncoder().encode(coordinates)
         for index in [3, 4, 5, 6, 32] { next.sessions[index].locations = routeData }
+        try context.save()
         let candidates = RunHistoryStore.locationCandidates(first.sessions[...], cached: [first.sessions[3].persistentModelID: "Cached"])
         try require(candidates.map(\.id) == first.sessions[4...6].map(\.id), "indoor and cached runs do not consume lookup slots")
         let added = RunHistoryStore.locationCandidates(next.sessions.dropFirst(30), cached: [:])
         try require(added.map(\.id) == [next.sessions[32].id], "expanded page finds the new outdoor run")
-        let route = RouteRenderPreparation.make(from: routeData, duration: 101)
+        let route = RouteRenderPreparation.make(from: routeData)
         try require(route.segments.map(\.pace) == [.high, .low], "route speed uses irregular timestamps")
         let cycling = RouteSpeedScale(activity: "cycling")
         try require(cycling.labels == ("≤10", "10–15", ">15 mph"), "imperial ride legend")
@@ -98,8 +106,11 @@ struct OptimizationRegressionChecksView: View {
         try require(RouteSpeedScale(activity: "rowing").labels.high == ">5 mph", "rowing legend")
         try require(RouteSpeedScale().labels == ("Walk", "Jog", "Run"), "running legend")
         let legacy = coordinates.map { RunCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
-        let neutral = RouteRenderPreparation.make(from: try JSONEncoder().encode(legacy), duration: 101)
-        try require(neutral.segments.allSatisfy { $0.pace == .unknown }, "legacy route does not invent pace")
+        let neutral = RouteRenderPreparation.make(from: try JSONEncoder().encode(legacy))
+        // Adjacent edges of the same pace are drawn as a single polyline.
+        try require(neutral.segments.map(\.pace) == [.unknown] &&
+                    neutral.segments.first?.points.map(\.longitude) == legacy.map(\.longitude),
+                    "legacy route keeps all three points without inventing pace")
 
         let recoveryURL = FileManager.default.temporaryDirectory.appendingPathComponent("RecoveryChecks-\(UUID())/run.json")
         defer { try? FileManager.default.removeItem(at: recoveryURL.deletingLastPathComponent()) }
@@ -114,9 +125,14 @@ struct OptimizationRegressionChecksView: View {
         try require(cleared == nil, "discard removes checkpoint")
 
         source.reconcileExerciseLibraryIfNeeded(force: true)
-        let definitions = try context.fetchCount(FetchDescriptor<ExerciseDefinition>())
+        func libraryIDs() throws -> Set<PersistentIdentifier> {
+            let reader = ModelContext(source.container)
+            return Set(try reader.fetch(FetchDescriptor<ExerciseDefinition>()).map(\.persistentModelID))
+        }
+        let definitions = try libraryIDs()
+        try require(!definitions.isEmpty, "maintenance populates the exercise library")
         source.reconcileExerciseLibraryIfNeeded()
-        let after = try context.fetchCount(FetchDescriptor<ExerciseDefinition>())
+        let after = try libraryIDs()
         try require(!context.hasChanges && after == definitions, "unchanged launch maintenance")
         try checkWeightWindowsAndBackupOrder(context: context)
         try checkPendingWorkoutCount(context: context)
@@ -181,12 +197,12 @@ struct OptimizationRegressionChecksView: View {
             return try require(false, "missing round-trip template")
         }
         let service = WorkoutTemplateService.shared
-        let restored = service.createWorkoutFromTemplate(template: imported, context: context)
+        let restored = try service.createWorkoutFromTemplate(template: imported, context: context)
         try require(restored.displayedExerciseGroups.map { $0.id.name } == names &&
                     restored.displayedExerciseGroups.map { $0.logs.map(\.reps) } == [[8, 8], [7], [6]], "template start order and reps")
-        let copy = service.createTemplateFromWorkout(session: restored, context: context)
+        let copy = try service.createTemplateFromWorkout(session: restored, context: context)
         try require(copy.exerciseCount == 3, "creating template retains repeated exercise")
-        service.updateTemplate(template: copy, from: restored, context: context)
+        try service.updateTemplate(template: copy, from: restored, context: context)
         try require(copy.exercises?.sorted { $0.order < $1.order }.map(\.name) == names, "updating template keeps position")
     }
 
@@ -273,6 +289,33 @@ struct OptimizationRegressionChecksView: View {
         let stored = try context.fetchCount(FetchDescriptor<HealthWorkoutInboxItem>())
         try require(stored == 3 && !context.hasChanges && earlier.healthSyncVersion == 1 &&
                     replacement.alternateHealthWorkoutUUIDsRaw.isEmpty, "badge preview leaves physical rows untouched")
+
+        let linked = WorkoutSession(title: "Matched")
+        let unrelated = WorkoutSession(id: linked.id, title: "Separate")
+        context.insert(linked)
+        context.insert(unrelated)
+        unrelated.healthWorkoutUUID = UUID().uuidString
+        let unrelatedHealthID = unrelated.healthWorkoutUUID
+        linked.healthWorkoutUUID = earlier.healthWorkoutUUID
+        earlier.status = .linked
+        earlier.linkedWorkoutSessionID = linked.id
+        try context.save()
+        let matched = WearableWorkoutInboxService.createSession(from: earlier, context: context)
+        try require(matched === linked && unrelated.healthDuration == nil,
+                    "Health identity disambiguates restored sessions before attaching metrics")
+
+        distinct.linkedWorkoutSessionID = linked.id
+        try context.save()
+        try require(WearableWorkoutInboxService.createSession(from: distinct, context: context) == nil &&
+                    distinct.status == .pending, "ambiguous session UUID cannot select an unrelated workout")
+
+        earlier.healthDeletionObservedAt = start.addingTimeInterval(-25 * 3600)
+        try context.save()
+        let expired = WearableWorkoutInboxService.reconcileForUITesting(
+            importedWorkouts: [], deleted: [], observedAt: start, context: context
+        )
+        try require(expired && linked.healthWorkoutUUID == nil && unrelated.healthWorkoutUUID == unrelatedHealthID,
+                    "expiring a wearable link leaves the sibling session intact")
     }
 
     private func checkCardioSuggestions(context: ModelContext) throws {
@@ -328,6 +371,12 @@ struct OptimizationRegressionChecksView: View {
         try require(ambiguous.suggestedRunningSessionID == nil && unmatched.suggestedRunningSessionID == nil,
                     "ambiguous and missing matches clear stale suggestions")
         try require(deleted.suggestedRunningSessionID == retained, "deleted activity suggestion left alone")
+
+        run(30 * 86_400).id = later.id
+        try context.save()
+        CardioWorkoutInboxService.refreshSuggestedMatches(context: context)
+        try require(first.suggestedRunningSessionID == nil && second.suggestedRunningSessionID == earlier.id,
+                    "a duplicate session ID outside the search window invalidates only its own suggestion")
     }
 }
 #endif

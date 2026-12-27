@@ -301,7 +301,6 @@ private struct ExerciseAnimationLayer: UIViewRepresentable {
             imageLayer.removeAnimation(forKey: "exerciseAnimation")
             imageLayer.contents = animation.frames.first
 
-            guard animation.frames.count > 1 else { return }
             let keyframe = CAKeyframeAnimation(keyPath: "contents")
             keyframe.values = animation.frames
             keyframe.keyTimes = animation.keyTimes
@@ -572,7 +571,7 @@ private struct ExerciseArtwork {
         }
     }
 
-    private func leg(_ hip: Landmark, _ leg: JointPair, near: Bool, toe: CGFloat = 1) {
+    private func leg(_ hip: Landmark, _ leg: JointPair, near: Bool) {
         let skin: Finish = near ? .skin : .farSkin
         muscle(hip, leg.bend, root: 4.8, belly: 4.9, tip: 2.8, skin)
         muscle(leg.bend, leg.end, root: 2.7, belly: 3.4, tip: 1.65, skin)
@@ -590,7 +589,6 @@ private struct ExerciseArtwork {
         }
         let ankle = leg.end
         aligned(ankle, offset(ankle, 0, 5)) { _ in
-            context.scaleBy(x: toe, y: 1)
             let shoe = CGMutablePath()
             shoe.move(to: CGPoint(x: -2.6, y: -1.4))
             shoe.addQuadCurve(to: CGPoint(x: 2, y: -1.1), control: CGPoint(x: 0, y: 0.5))
@@ -612,15 +610,14 @@ private struct ExerciseArtwork {
     }
 
     private func athlete(shoulder: Landmark, hip: Landmark, leg nearLeg: JointPair, arm nearArm: JointPair,
-                         farLeg: JointPair? = nil, farArm: JointPair? = nil, front: Bool = false,
-                         headTilt: CGFloat = 0, toe: CGFloat = 1) {
-        let farHip = offset(hip, front ? 4 : 3, -1)
-        let farShoulder = offset(shoulder, front ? 6 : 3, -1)
-        leg(farHip, farLeg ?? (offset(nearLeg.bend, 6, -2), offset(nearLeg.end, 7, -2)), near: false)
-        arm(farShoulder, farArm ?? (offset(nearArm.bend, 6, -2), offset(nearArm.end, 6, -2)), near: false)
-        leg(offset(hip, -1.8, 0), nearLeg, near: true, toe: toe)
+                         farLeg: JointPair, farArm: JointPair) {
+        let farHip = offset(hip, 4, -1)
+        let farShoulder = offset(shoulder, 6, -1)
+        leg(farHip, farLeg, near: false)
+        arm(farShoulder, farArm, near: false)
+        leg(offset(hip, -1.8, 0), nearLeg, near: true)
         aligned(shoulder, hip) { length in
-            context.scaleBy(x: front ? 1.23 : 1, y: 1)
+            context.scaleBy(x: 1.23, y: 1)
             let shirt = CGMutablePath()
             shirt.move(to: CGPoint(x: -7.8, y: 0))
             shirt.addQuadCurve(to: CGPoint(x: 5.7, y: -2), control: CGPoint(x: -2, y: -5))
@@ -635,7 +632,6 @@ private struct ExerciseArtwork {
             rail((-5.7, length*0.42), (-4.9, length-3), 1.5, .shorts)
             rail((-5.3, length-0.3), (4.4, length-0.8), 2.4, .shorts)
             context.translateBy(x: 0.7, y: -2.2)
-            context.rotate(by: headTilt)
             muscle((0, -5), (0, 0.3), root: 2.1, belly: 2.8, tip: 2.8, .farSkin)
             let face = CGMutablePath()
             face.move(to: CGPoint(x: -4.7, y: -9))
@@ -654,7 +650,7 @@ private struct ExerciseArtwork {
             surface(hair, .shorts)
             oval((-1.8, -8.1), 0.9, 1.25, .farSkin)
         }
-        let nearShoulder = offset(shoulder, front ? -6 : -2.2, 0.7)
+        let nearShoulder = offset(shoulder, -6, 0.7)
         arm(nearShoulder, nearArm, near: true)
         aligned(nearShoulder, nearArm.bend) { length in
             let sleeve = CGMutablePath()
@@ -764,7 +760,7 @@ private struct ExerciseArtwork {
             default:
                 athlete(shoulder: (50, 30), hip: (49, 53), leg: ((41, 70), (37, 87)),
                         arm: ((37, 40), (33, 53)), farLeg: ((57, 69), (61, 85)),
-                        farArm: ((64, 39), (68, 49)), front: true)
+                        farArm: ((64, 39), (68, 49)))
             }
         }
     }

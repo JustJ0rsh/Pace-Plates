@@ -83,6 +83,7 @@ final class CloudHistoryStatusUITests: XCTestCase {
             if control.exists && control.isHittable { return }
             app.swipeUp()
         }
+        if control.exists && control.isHittable { return }
         XCTFail("Recovery control was unreachable: \(control)")
     }
 }

@@ -22,6 +22,7 @@ struct WearableInboxView: View {
     @State private var itemPendingDismissal: HealthWorkoutInboxItem? = nil
     @State private var createdSession: WorkoutSession? = nil
     @State private var isSyncing: Bool = false
+    @State private var saveFailed = false
 
     var body: some View {
         ScrollView {
@@ -34,7 +35,7 @@ struct WearableInboxView: View {
                     )
                     .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
-                    ForEach(pendingItems) { item in
+                    ForEach(pendingItems, id: \.persistentModelID) { item in
                         WearableInboxRow(
                             item: item,
                             onLink: { linkingItem = item },
@@ -53,7 +54,7 @@ struct WearableInboxView: View {
         .foregroundColor(AppTheme.textColor)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .tint(AppTheme.accentColor)
         .refreshable { await syncNow() }
         .task { await syncNow() }
@@ -61,7 +62,10 @@ struct WearableInboxView: View {
             NavigationStack {
                 WearableLinkPickerView(item: item) { session in
                     linkingItem = nil
-                    _ = WearableWorkoutInboxService.link(item, to: session, context: modelContext)
+                    guard WearableWorkoutInboxService.link(item, to: session, context: modelContext) else {
+                        saveFailed = true
+                        return
+                    }
                     Haptics.notify(.success)
                 }
             }
@@ -87,6 +91,11 @@ struct WearableInboxView: View {
         } message: { _ in
             Text("It stays in Apple Health, but Pace & Plates won't offer it in this inbox again.")
         }
+        .alert("Couldn’t Update Workout Inbox", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The workout could not be uniquely matched or saved. Check your workout history and try again.")
+        }
         .id(appTheme)
     }
 
@@ -98,14 +107,17 @@ struct WearableInboxView: View {
     }
 
     private func createWorkout(from item: HealthWorkoutInboxItem) {
-        guard let session = WearableWorkoutInboxService.createSession(from: item, context: modelContext) else { return }
+        guard let session = WearableWorkoutInboxService.createSession(from: item, context: modelContext) else {
+            saveFailed = true
+            return
+        }
         Haptics.notify(.success)
         createdSession = session
     }
 
     private func dismissItem(_ item: HealthWorkoutInboxItem) {
         withAnimation {
-            WearableWorkoutInboxService.dismiss(item, context: modelContext)
+            saveFailed = !WearableWorkoutInboxService.dismiss(item, context: modelContext)
         }
     }
 }
@@ -150,7 +162,7 @@ private struct WearableInboxRow: View {
             }
 
             HStack(spacing: 14) {
-                metric(icon: "clock", text: formattedDuration(item.duration))
+                metric(icon: "clock", text: wearableDurationText(item.duration))
                 if let calories = item.calories {
                     metric(icon: "flame", text: "\(Int(calories.rounded())) kcal")
                 }
@@ -234,7 +246,7 @@ private struct WearableLinkPickerView: View {
                 .listRowBackground(Color.clear)
             } else {
                 Section {
-                    ForEach(candidates) { session in
+                    ForEach(candidates, id: \.persistentModelID) { session in
                         Button {
                             onSelect(session)
                         } label: {
@@ -276,7 +288,7 @@ private struct WearableLinkPickerView: View {
 
 // MARK: - Helpers
 
-fileprivate func formattedDuration(_ duration: TimeInterval) -> String {
+func wearableDurationText(_ duration: TimeInterval) -> String {
     let totalMinutes = Int(duration / 60)
     let hours = totalMinutes / 60
     let minutes = totalMinutes % 60

@@ -3,32 +3,11 @@ import CoreLocation
 import MapKit
 import SwiftData
 
-// Simple Codable wrapper for CLLocationCoordinate2D with altitude and timestamp
-struct Coordinate: Codable, Identifiable {
-    var id = UUID()
-    var latitude: Double
-    var longitude: Double
-    var altitude: Double? = nil // meters above sea level
-    var timestamp: Date? = nil // When this coordinate was recorded
-
-    private enum CodingKeys: String, CodingKey {
-        case latitude
-        case longitude
-        case altitude
-        case timestamp
-    }
-
-    var clCoordinate: CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
-    }
-}
-
 // Observable class to manage location updates and run state
 @Observable
 class RunTracker: NSObject, CLLocationManagerDelegate {
     static let shared = RunTracker()
     private var activeSessionID = UUID()
-    @ObservationIgnored private var preparedSession: RunningSession?
     private var lastCheckpointAt: Date?
     private var attemptedRecovery = false
     private var recoveryIdentityKey: String {
@@ -61,17 +40,8 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         let now = Date()
         guard force || lastCheckpointAt.map({ now.timeIntervalSince($0) >= 15 }) != false else { return }
         lastCheckpointAt = now
-        let activeDuration = max(0, (pausedAt ?? now).timeIntervalSince(startDate) - pausedDuration)
-        let points = downsampleRouteForStorage(route, maxPoints: routePersistMaxPoints, minDistance: routePersistMinDistanceMeters)
+        let snapshot = checkpointSnapshot(startDate: startDate, now: now)
         UserDefaults.standard.set(activeSessionID.uuidString, forKey: recoveryIdentityKey)
-        let snapshot = RunRecoverySnapshot(
-            sessionID: activeSessionID, startDate: startDate, duration: activeDuration,
-            distanceMeters: distance, distanceUnit: distanceUnit, activityType: activityType,
-            plannedTarget: plannedTarget, points: points.map {
-                .init(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
-                      altitude: $0.altitude, timestamp: $0.timestamp)
-            }, intervalState: intervalState, recordedAt: pausedAt ?? now, completedPauses: completedPauses
-        )
         recoveryStore.save(snapshot)
         if plannedTarget?.canonicalOccurrenceID != nil {
             Task { @MainActor in
@@ -82,16 +52,23 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    private func checkpointSnapshot(startDate: Date, now: Date) -> RunRecoverySnapshot {
+        let activeDuration = max(0, (pausedAt ?? now).timeIntervalSince(startDate) - pausedDuration)
+        let points = Self.downsampleRouteForStorage(route, maxPoints: routePersistMaxPoints, minDistance: routePersistMinDistanceMeters)
+        return RunRecoverySnapshot(
+            sessionID: activeSessionID, startDate: startDate, duration: activeDuration,
+            distanceMeters: distance, distanceUnit: distanceUnit, activityType: activityType,
+            plannedTarget: plannedTarget, points: points.map {
+                .init(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
+                      altitude: $0.altitude, timestamp: $0.timestamp)
+            }, intervalState: intervalState, recordedAt: pausedAt ?? now, completedPauses: completedPauses
+        )
+    }
+
     @MainActor
     func checkpointForBackup(context: ModelContext) throws {
         guard let startDate, plannedTarget?.canonicalOccurrenceID != nil else { return }
-        let now = Date()
-        let activeDuration = max(0, (pausedAt ?? now).timeIntervalSince(startDate) - pausedDuration)
-        let points = downsampleRouteForStorage(route, maxPoints: routePersistMaxPoints, minDistance: routePersistMinDistanceMeters)
-        let checkpoint = RunRecoverySnapshot(sessionID: activeSessionID, startDate: startDate, duration: activeDuration,
-            distanceMeters: distance, distanceUnit: distanceUnit, activityType: activityType, plannedTarget: plannedTarget,
-            points: points.map { .init(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, altitude: $0.altitude, timestamp: $0.timestamp) },
-            intervalState: intervalState, recordedAt: pausedAt ?? now, completedPauses: completedPauses)
+        let checkpoint = checkpointSnapshot(startDate: startDate, now: Date())
         try CoachExecutionCoordinator.mirrorRunCheckpoint(checkpoint, context: context)
     }
 
@@ -293,7 +270,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         UserDefaults.standard.removeObject(forKey: recoveryIdentityKey)
         recoveryStore?.clear()
         activeSessionID = UUID()
-        preparedSession = nil
         intervalState = nil
         lastCheckpointAt = nil
         route.removeAll()
@@ -339,8 +315,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         checkpointRun(force: true)
         // Start Live Activity (if available)
         LiveActivityManager.shared.start(startDate: startDate ?? Date(),
-                                         distanceMeters: 0,
-                                         paceSecondsPerUnit: nil,
                                          distanceUnit: distanceUnit,
                                          activityType: activityType)
     }
@@ -360,10 +334,9 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
 
         // Push immediate update so the widget freezes the timer
         if let s = startDate {
-            let currentDuration = max(0, Date().timeIntervalSince(s) - pausedDuration)
             lastLiveActivityUpdateAt = nil
             LiveActivityManager.shared.update(startDate: s,
-                                              duration: currentDuration,
+                                              duration: duration,
                                               distanceMeters: distance,
                                               paceSecondsPerUnit: smoothedPaceSecondsPerUnit,
                                               distanceUnit: distanceUnit,
@@ -399,7 +372,8 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
                                               distanceMeters: distance,
                                               paceSecondsPerUnit: smoothedPaceSecondsPerUnit,
                                               distanceUnit: distanceUnit,
-                                              isPaused: false)
+                                              isPaused: false,
+                                              resumeActivityType: activityType)
         }
     }
     
@@ -411,20 +385,16 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
 
     func stopRun() -> RunningSession? {
         pauseRun()
-        if let startDate {
-            duration = max(0, (pausedAt ?? Date()).timeIntervalSince(startDate) - pausedDuration)
-        }
-        checkpointRun(force: true)
 
         // Downsample route for persisted payload size while preserving start/end.
-        let persistedRoute = downsampleRouteForStorage(
+        let persistedRoute = Self.downsampleRouteForStorage(
             route,
             maxPoints: routePersistMaxPoints,
             minDistance: routePersistMinDistanceMeters
         )
         // Encode route data with altitude and timestamp
         let coordinates = persistedRoute.map {
-            Coordinate(latitude: $0.coordinate.latitude, 
+            RunCoordinate(latitude: $0.coordinate.latitude,
                       longitude: $0.coordinate.longitude,
                       altitude: $0.altitude,
                       timestamp: $0.timestamp) 
@@ -435,11 +405,10 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         }
         
         // Calculate elevation metrics from route
-        let elevationMetrics = calculateElevationMetrics(from: route)
+        let elevationMetrics = ElevationCalculator.calculateElevationMetrics(altitudes: route.map(\.altitude))
         
-        // Reuse the same object after a failed save; retrying must not insert
-        // a second SwiftData row for the same active activity.
-        let session = preparedSession ?? RunningSession(id: activeSessionID, distance: 0, duration: 0)
+        // Rollback invalidates newly inserted models. Retries reuse only the stable run identity.
+        let session = RunningSession(id: activeSessionID, distance: 0, duration: 0)
         session.distance = distance / (distanceUnit == "km" ? 1000 : 1609.34)
         session.distanceUnit = distanceUnit
         session.duration = duration
@@ -454,11 +423,23 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         session.totalDescent = elevationMetrics?.descent
         session.minElevation = elevationMetrics?.min
         session.maxElevation = elevationMetrics?.max
-        preparedSession = session
         return session
     }
 
-    private func downsampleRouteForStorage(_ route: [CLLocation], maxPoints: Int, minDistance: Double) -> [CLLocation] {
+    @MainActor
+    static func persistRun(_ session: RunningSession, target: ScheduledRunTarget?, intervals: CoachRunIntervalState?, context: ModelContext) throws {
+        // Coach finishes its occurrence and actual run in the same save.
+        try PersistenceSave.transaction(context, save: { if $0.hasChanges { try $0.save() } }) {
+            context.insert(session)
+            if let target, target.canonicalOccurrenceID != nil {
+                try CoachExecutionCoordinator.saveRun(session, target: target, intervalState: intervals, context: context)
+            } else if let legacyID = target?.legacySessionID {
+                _ = RunAssistantService.shared.completeScheduledSession(legacyID, with: session, context: context)
+            }
+        }
+    }
+
+    nonisolated static func downsampleRouteForStorage(_ route: [CLLocation], maxPoints: Int, minDistance: Double) -> [CLLocation] {
         guard route.count > 2 else { return route }
 
         var filtered: [CLLocation] = []
@@ -474,9 +455,7 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         }
 
         let finalPoint = route[route.count - 1]
-        if filtered.last?.timestamp != finalPoint.timestamp {
-            filtered.append(finalPoint)
-        }
+        filtered.append(finalPoint)
 
         guard filtered.count > maxPoints, maxPoints > 2 else { return filtered }
 
@@ -484,7 +463,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         let last = filtered[filtered.count - 1]
         let interiorLimit = maxPoints - 2
         let interiorCount = filtered.count - 2
-        if interiorCount <= interiorLimit { return filtered }
 
         var downsampled: [CLLocation] = [first]
         downsampled.reserveCapacity(maxPoints)
@@ -500,34 +478,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         }
         downsampled.append(last)
         return downsampled
-    }
-    
-    private func calculateElevationMetrics(from locations: [CLLocation]) -> (ascent: Double, descent: Double, min: Double, max: Double)? {
-        let altitudes = locations.map { $0.altitude }
-        guard altitudes.count >= 2 else { return nil }
-        
-        var totalAscent: Double = 0
-        var totalDescent: Double = 0
-        var minAlt = altitudes.first!
-        var maxAlt = altitudes.first!
-        
-        // Calculate ascent/descent with smoothing to avoid GPS noise
-        let smoothingThreshold: Double = 1.0 // Only count changes > 1m
-        
-        for i in 1..<altitudes.count {
-            let diff = altitudes[i] - altitudes[i-1]
-            
-            if diff > smoothingThreshold {
-                totalAscent += diff
-            } else if diff < -smoothingThreshold {
-                totalDescent += abs(diff)
-            }
-            
-            minAlt = min(minAlt, altitudes[i])
-            maxAlt = max(maxAlt, altitudes[i])
-        }
-        
-        return (ascent: totalAscent, descent: totalDescent, min: minAlt, max: maxAlt)
     }
     
     private func startTimer() {
@@ -609,13 +559,6 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         // Always update last known location so the UI can center even when not running
         self.location = latestLocation
         
-        // Removed clock drift bug: do not mutate startDate from location timestamps
-        /*
-        if isRunning && startDate == nil {
-            startDate = newLocation.timestamp
-        }
-        */
-        
         // A queued callback after permission revocation must not extend the route.
         guard isRunning,
               authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse else { return }
@@ -671,10 +614,8 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         
-        // Handle error appropriately (e.g., show alert to user)
         if let clError = error as? CLError, clError.code == .denied {
              if plannedTarget?.canonicalOccurrenceID == nil { pauseRun() } // Structured time/manual intervals remain available.
-             // Maybe show an alert directing user to settings?
         }
     }
     
@@ -719,11 +660,9 @@ struct RunTrackingProView: View {
     @State private var intervalEffort: Double?
     @State private var showingAlert = false
     @State private var alertMessage = ""
-    @State private var showingSettingsPrompt = false
     @State private var showingDiscardConfirmation = false
     
     @State private var isSavingRun: Bool = false
-    @AppStorage("weightUnit") private var weightUnit: String = "lbs"
     
     // NEW: Map camera / region state
     @State private var cameraPosition: MapCameraPosition = .automatic
@@ -768,13 +707,6 @@ struct RunTrackingProView: View {
         let distanceInUnit = runTracker.distance / (runTracker.distanceUnit == "km" ? 1000 : 1609.34)
         let paceSeconds = runTracker.duration / max(distanceInUnit, 0.0001)
         return formatDuration(paceSeconds)
-    }
-    
-    // Build a MKPolyline from route points
-    private var routePolyline: MKPolyline? {
-        guard !runTracker.route.isEmpty else { return nil }
-        let coords = runTracker.route.map { $0.coordinate }
-        return MKPolyline(coordinates: coords, count: coords.count)
     }
     
     // Helper to recenter on current location if available or request location if missing
@@ -972,6 +904,24 @@ struct RunTrackingProView: View {
     }
 
     @ViewBuilder
+    private var trackingStats: some View {
+        let distanceInUnit = runTracker.distance / metersPerDistanceUnit
+        trackingStat(
+            label: "Duration",
+            value: formatDuration(runTracker.duration),
+            identifier: "run.tracking.duration"
+        )
+        trackingStat(
+            label: "Distance (\(runTracker.distanceUnit))",
+            value: runTracker.plannedTarget?.canonicalOccurrenceID != nil && runTracker.measuredDistance == nil ? "Not available" : formattedDistance(distanceInUnit)
+        )
+        trackingStat(
+            label: "Pace per \(runTracker.distanceUnit)",
+            value: pace
+        )
+    }
+
+    @ViewBuilder
     private func trackingStat(label: String, value: String, identifier: String = "") -> some View {
         VStack(spacing: 3) {
             Text(value)
@@ -1019,11 +969,9 @@ struct RunTrackingProView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             Button("Open Settings") {
-                                #if os(iOS)
                                 if let url = URL(string: UIApplication.openSettingsURLString) {
                                     UIApplication.shared.open(url)
                                 }
-                                #endif
                             }
                             .buttonStyle(.bordered)
                         }
@@ -1080,15 +1028,9 @@ struct RunTrackingProView: View {
                         return
                     }
                     // Only recenter if we've moved a meaningful distance (~15m)
-                    let shouldRecentre: Bool
-                    if let center = region.center as CLLocationCoordinate2D? {
-                        let prev = CLLocation(latitude: center.latitude, longitude: center.longitude)
-                        let dist = newLoc.distance(from: prev)
-                        shouldRecentre = dist > 15
-                    } else {
-                        shouldRecentre = true
-                    }
-                    if shouldRecentre {
+                    let center = region.center
+                    let previous = CLLocation(latitude: center.latitude, longitude: center.longitude)
+                    if newLoc.distance(from: previous) > 15 {
                         let newRegion = MKCoordinateRegion(center: newLoc.coordinate,
                                                            span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005))
                         withAnimation(.easeInOut(duration: 0.25)) {
@@ -1131,39 +1073,9 @@ struct RunTrackingProView: View {
                         intervalCard(intervals).padding(.horizontal)
                     }
 
-                    // Stats Display
-                    let distanceInUnit = runTracker.distance / metersPerDistanceUnit
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 20) {
-                            trackingStat(
-                                label: "Duration",
-                                value: formatDuration(runTracker.duration),
-                                identifier: "run.tracking.duration"
-                            )
-                            trackingStat(
-                                label: "Distance (\(runTracker.distanceUnit))",
-                                value: runTracker.plannedTarget?.canonicalOccurrenceID != nil && runTracker.measuredDistance == nil ? "Not available" : formattedDistance(distanceInUnit)
-                            )
-                            trackingStat(
-                                label: "Pace per \(runTracker.distanceUnit)",
-                                value: pace
-                            )
-                        }
-                        VStack(spacing: 12) {
-                            trackingStat(
-                                label: "Duration",
-                                value: formatDuration(runTracker.duration),
-                                identifier: "run.tracking.duration"
-                            )
-                            trackingStat(
-                                label: "Distance (\(runTracker.distanceUnit))",
-                                value: runTracker.plannedTarget?.canonicalOccurrenceID != nil && runTracker.measuredDistance == nil ? "Not available" : formattedDistance(distanceInUnit)
-                            )
-                            trackingStat(
-                                label: "Pace per \(runTracker.distanceUnit)",
-                                value: pace
-                            )
-                        }
+                        HStack(spacing: 20) { trackingStats }
+                        VStack(spacing: 12) { trackingStats }
                     }
                     .padding()
                 }
@@ -1173,7 +1085,6 @@ struct RunTrackingProView: View {
             controlsLayout {
                 if !runTracker.isRunning {
                     Button {
-                        #if os(iOS)
                         if AppLaunchConfiguration.current.isUITest || effectivePlannedTarget?.canonicalOccurrenceID != nil {
                             if runTracker.duration == 0 { runTracker.startRun() } else { runTracker.resumeRun() }
                             shouldFollowUser = true
@@ -1194,12 +1105,6 @@ struct RunTrackingProView: View {
                                 runTracker.requestAuthorization(startAfterAuth: false)
                             }
                         }
-                        #else
-                        if runTracker.duration == 0 { runTracker.startRun() } else { runTracker.resumeRun() }
-                        shouldFollowUser = true
-                        recenterOnUser()
-                        runTracker.lastFollowUpdate = nil
-                        #endif
                     } label: {
                         Label(runTracker.duration == 0 ? "Start" : "Resume", systemImage: runTracker.duration == 0 ? "play.fill" : "arrow.clockwise")
                             .font(.headline)
@@ -1212,46 +1117,6 @@ struct RunTrackingProView: View {
                     .tint(.green)
                     .clipShape(Capsule())
                     .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 4)
-
-                    if runTracker.duration > 0 {
-                        Button {
-                            requestSaveRun()
-                        } label: {
-                            ZStack {
-                                Label("Stop & Save", systemImage: "stop.fill")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 48)
-                                    .padding(.vertical, 4)
-                                    .contentShape(Rectangle())
-                                if isSavingRun {
-                                    ProgressView()
-                                        .progressViewStyle(.circular)
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .clipShape(Capsule())
-                        .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 4)
-                        .disabled(isSavingRun)
-                        .opacity(isSavingRun ? 0.7 : 1)
-                    } else {
-                        // Maintain symmetry with a disabled placeholder button
-                        Button(action: {}) {
-                            Label("Stop & Save", systemImage: "stop.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 48)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red.opacity(0.5))
-                        .clipShape(Capsule())
-                        .disabled(true)
-                        .opacity(0.6)
-                    }
                 } else {
                     Button {
                         runTracker.pauseRun()
@@ -1267,30 +1132,31 @@ struct RunTrackingProView: View {
                     .tint(.orange)
                     .clipShape(Capsule())
                     .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 4)
+                }
 
-                    Button {
-                        requestSaveRun()
-                    } label: {
-                        ZStack {
-                            Label("Stop & Save", systemImage: "stop.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 48)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
-                            if isSavingRun {
-                                ProgressView()
-                                    .progressViewStyle(.circular)
-                            }
+                let canSave = runTracker.isRunning || runTracker.duration > 0
+                Button {
+                    requestSaveRun()
+                } label: {
+                    ZStack {
+                        Label("Stop & Save", systemImage: "stop.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 48)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        if canSave && isSavingRun {
+                            ProgressView()
+                                .progressViewStyle(.circular)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .clipShape(Capsule())
-                    .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 4)
-                    .disabled(isSavingRun)
-                    .opacity(isSavingRun ? 0.7 : 1)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.red.opacity(canSave ? 1 : 0.5))
+                .clipShape(Capsule())
+                .shadow(color: canSave ? .black.opacity(0.25) : .clear, radius: 6, x: 0, y: 4)
+                .disabled(!canSave || isSavingRun)
+                .opacity(canSave ? (isSavingRun ? 0.7 : 1) : 0.6)
             }
             .padding(.horizontal)
             .padding(.bottom)
@@ -1303,7 +1169,6 @@ struct RunTrackingProView: View {
         // Block interactive sheet swipe-down for the same states — it would bypass
         // handleDone() and leave an orphaned Live Activity on a paused run.
         .interactiveDismissDisabled(runTracker.isRunning || runTracker.duration > 0)
-        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !runTracker.isRunning && runTracker.duration > 0 {
@@ -1334,32 +1199,6 @@ struct RunTrackingProView: View {
                     .fontWeight(.semibold)
                 }
             }
-        }
-        #else
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 16) {
-                    Button {
-                        shouldFollowUser = true
-                        recenterOnUser()
-                        runTracker.lastFollowUpdate = nil
-                    } label: {
-                        Image(systemName: "location.fill")
-                    }
-                    .disabled(runTracker.authorizationStatus == .denied || runTracker.authorizationStatus == .restricted)
-                    .help("Center on current location")
-                    .accessibilityLabel("Center map on current location")
-                    
-                    Button("Done") {
-                        handleDone()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-        }
-        #endif
-        .onDisappear {
-            // Intentionally do not stop tracking on dismiss; tracking persists via shared RunTracker
         }
         .confirmationDialog("Finish before all intervals are completed?", isPresented: $showingPartialConfirmation, titleVisibility: .visible) {
             Button("Save Partial") { saveRun() }
@@ -1416,21 +1255,24 @@ struct RunTrackingProView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let step = state.current {
                 Text("Interval \(state.stepIndex + 1) of \(state.steps.count): \(step.label)").font(.headline)
-                Text(step.targetSeconds.map { "Target \(Int($0)) active seconds" } ?? step.targetMeters.map { "Target \(Int($0)) meters" } ?? "Manual")
+                Text(step.targetSeconds.map { "Target \($0.formatted(.number.precision(.fractionLength(0)))) active seconds" } ?? step.targetMeters.map { "Target \($0.formatted(.number.precision(.fractionLength(0)))) meters" } ?? "Manual")
                 Text("\(Int(max(0, runTracker.duration - state.baselineDuration))) active seconds so far")
                 if let guidance = step.guidance { Text(guidance).font(.caption) }
                 TextField("Optional measured interval distance, meters", value: $manualIntervalDistance, format: .number).keyboardType(.decimalPad)
                 TextField("Optional interval RPE (0–10)", value: $intervalEffort, format: .number).keyboardType(.decimalPad)
                 HStack {
                     Button("Complete Interval") {
+                        guard runTracker.intervalState?.current?.id == step.id else { return }
                         guard manualIntervalDistance.map({ $0.isFinite && $0 >= 0 }) ?? true,
                               intervalEffort.map({ $0.isFinite && (0...10).contains($0) }) ?? true else {
                             alertMessage = "Distance must be nonnegative and RPE must be from 0 to 10."; showingAlert = true; return
                         }
                         runTracker.advanceInterval(manualDistanceMeters: manualIntervalDistance, effort: intervalEffort)
-                        manualIntervalDistance = nil; intervalEffort = nil
                     }
-                    Button("Skip Interval") { runTracker.advanceInterval(skip: true) }
+                    Button("Skip Interval") {
+                        guard runTracker.intervalState?.current?.id == step.id else { return }
+                        runTracker.advanceInterval(skip: true)
+                    }
                 }.buttonStyle(.bordered).disabled(runTracker.startDate == nil)
             } else {
                 Text(state.completedAll ? "All intervals completed" : "Intervals resolved with skipped or partial work").font(.headline)
@@ -1451,6 +1293,10 @@ struct RunTrackingProView: View {
         }
         .padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .accessibilityIdentifier("coach.run.interval")
+        .onChange(of: state.current?.id) { _, _ in
+            manualIntervalDistance = nil
+            intervalEffort = nil
+        }
     }
 
     private func requestSaveRun() {
@@ -1463,10 +1309,7 @@ struct RunTrackingProView: View {
     private func saveRun() {
         guard !isSavingRun else { return }
         isSavingRun = true
-        
 
-        // Capture wall-clock boundaries and route data before stopRun clears the
-        // tracker's start date.
         let endTime = Date()
         let wallClockStartTime = runTracker.startDate
         let routeSnapshot: [CLLocation] = runTracker.route
@@ -1485,18 +1328,10 @@ struct RunTrackingProView: View {
         // Persist end time onto the session date
         session.date = endTime
 
-        if session.modelContext == nil { modelContext.insert(session) }
         do {
-            if let completedPlannedTarget {
-                if completedPlannedTarget.canonicalOccurrenceID != nil {
-                    var finalIntervals = runTracker.intervalState
-                    finalIntervals?.finishEarly(duration: session.duration, meters: runTracker.measuredDistance)
-                    try CoachExecutionCoordinator.saveRun(session, target: completedPlannedTarget, intervalState: finalIntervals, context: modelContext)
-                } else if let legacyID = completedPlannedTarget.legacySessionID {
-                    _ = RunAssistantService.shared.completeScheduledSession(legacyID, with: session, context: modelContext)
-                }
-            }
-            try modelContext.save()
+            var finalIntervals = runTracker.intervalState
+            finalIntervals?.finishEarly(duration: session.duration, meters: runTracker.measuredDistance)
+            try RunTracker.persistRun(session, target: completedPlannedTarget, intervals: finalIntervals, context: modelContext)
 
             // Active duration excludes pauses, so deriving the start from
             // `end - duration` shifts paused workouts forward and places early
@@ -1515,7 +1350,6 @@ struct RunTrackingProView: View {
                         start: startTime,
                         end: endTime,
                         distanceMeters: distanceMeters,
-                        energyBurned: nil,
                         activityType: activityType,
                         localSessionID: session.id,
                         pauseIntervals: pauses

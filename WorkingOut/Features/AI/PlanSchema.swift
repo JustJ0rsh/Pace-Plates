@@ -90,10 +90,4 @@ struct Item: Codable, Equatable {
     let effort: String?
 }
 
-@Generable
-struct CoachAnswer: Codable, Equatable {
-    @Guide(description: "Direct answer for the user's question. Keep it concise and practical.")
-    let answer: String
-}
-
 #endif

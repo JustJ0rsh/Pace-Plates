@@ -21,10 +21,7 @@ final class TextEntryUITests: XCTestCase {
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         // The grabbers extend past the line of text. Include that area in the field itself.
         XCTAssertGreaterThanOrEqual(title.frame.height, 48)
-        let selection = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        selection.name = "Workout title selection"
-        selection.lifetime = .keepAlways
-        add(selection)
+        attachScreenshot("Workout title selection")
         let longTitle = "Strength and conditioning with a long cooldown"
         title.typeText(longTitle)
         XCTAssertEqual(title.value as? String, longTitle)
@@ -43,8 +40,11 @@ final class TextEntryUITests: XCTestCase {
         defer { app.terminate() }
         let start = app.buttons["home.quickActions.startWorkout"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
-        start.press(forDuration: 1.1)
-        app.buttons["Choose Template"].tap()
+        XCTAssertTrue(start.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        start.press(forDuration: 2)
+        let choose = app.buttons["Choose Template"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        choose.tap()
         let search = app.textFields["Search templates..."]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
@@ -85,16 +85,21 @@ final class TextEntryUITests: XCTestCase {
         XCTAssertEqual(title.value as? String, "Upper Body")
 
         let notes = app.textViews.firstMatch
+        let clearTitle = app.buttons["Clear workout title"]
         notes.tap()
+        XCTAssertTrue(clearTitle.waitForNonExistence(timeout: 5))
         notes.typeText("First line\nSecond line")
         title.tap()
+        XCTAssertTrue(clearTitle.waitForExistence(timeout: 5))
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
         title.typeText("!")
         XCTAssertEqual(title.value as? String, "Upper Body!")
         notes.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.8)).tap()
+        XCTAssertTrue(clearTitle.waitForNonExistence(timeout: 5))
         notes.typeText("!")
         XCTAssertEqual(notes.value as? String, "First line\nSecond line!")
         title.tap()
+        XCTAssertTrue(clearTitle.waitForExistence(timeout: 5))
         title.typeText(XCUIKeyboardKey.delete.rawValue)
         XCTAssertEqual(title.value as? String, title.placeholderValue)
     }

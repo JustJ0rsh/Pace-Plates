@@ -1,63 +1,35 @@
 import SwiftUI
 import SwiftData
-import EventKit
 
 struct AIConversationSheet: View {
-    enum Mode: String { case plan, ask }
-
-    struct Citation: Identifiable {
-        let id = UUID()
-        let number: Int
-        let title: String
-        let url: String
-        let snippet: String
-    }
-
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
 
-    let mode: Mode
     let request: WorkoutPlanRequest
 
     @State private var content: String = ""
     @State private var isStreaming: Bool = true
+    @State private var finishedResponse = false
+    private var canUseResponse: Bool {
+        finishedResponse && !isStreaming && !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && structuredPlanJSON != nil
+    }
     @State private var errorText: String? = nil
     @State private var showShare: Bool = false
     @State private var showSaved: Bool = false
     @State private var streamTask: Task<Void, Never>? = nil
-    @State private var displayedText: String = ""
-    @State private var fullBufferedText: String = ""
     @State private var streamingOpacity: Double = 0.5
-    @State private var citations: [Citation] = []
-    @State private var showCalendarSuccess = false
-    @State private var calendarError: String? = nil
     @State private var showScheduleOptions = false
-    @State private var scheduleStartTime: Date = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: Date()) ?? Date()
-    @State private var scheduleDurationMin: Int = 60
     @State private var cachedBaselinePaceMinPerUnit: Double? = nil
     @State private var structuredPlanJSON: String? = nil
     @AppStorage("useStructuredPlanView") private var useStructuredPlanView: Bool = false
-    @AppStorage("selectedCalendarIdentifier") private var selectedCalendarIdentifier: String?
-    @State private var availableCalendars: [EKCalendar] = []
-    @State private var selectedCalendar: EKCalendar?
-    @State private var scrollOffset: CGFloat = 0
-    @State private var contentHeight: CGFloat = 0
-    @State private var scrollViewHeight: CGFloat = 0
-    @State private var autoFollow: Bool = true
-    @State private var userIsDragging: Bool = false
+    @State private var scroll = AIStreamScroll()
     @State private var showTemplateSuccess = false
     @State private var coachDraft: CoachLegacyDraftRequest?
     @State private var createdTemplatesCount = 0
     @State private var waitingForFirstChunk = true
     @State private var conversationID = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(mode: Mode, request: WorkoutPlanRequest) {
-        self.mode = mode
-        self.request = request
-        // Parse citations from existing content if available
-        _citations = State(initialValue: parseCitations(from: ""))
-    }
 
     var body: some View {
         NavigationStack {
@@ -67,30 +39,7 @@ struct AIConversationSheet: View {
                         if isStreaming && waitingForFirstChunk {
                             preStreamLoadingContent
                         } else {
-                            #if canImport(FoundationModels)
-                            if let json = structuredPlanJSON, useStructuredPlanView, let view = try? StructuredPlanCards(json: json) {
-                                view
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(16)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .fill(AppTheme.secondaryBackgroundColor.opacity(0.92))
-                                    )
-                                    .id("streamText")
-                                    .opacity(isStreaming ? streamingOpacity : 1.0)
-                            } else {
-                                MarkdownView(text: displayText)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(16)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            .fill(AppTheme.secondaryBackgroundColor.opacity(0.92))
-                                    )
-                                    .id("streamText")
-                                    .opacity(isStreaming ? streamingOpacity : 1.0)
-                            }
-                            #else
-                            MarkdownView(text: displayText)
+                            response
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(16)
                                 .background(
@@ -99,59 +48,23 @@ struct AIConversationSheet: View {
                                 )
                                 .id("streamText")
                                 .opacity(isStreaming ? streamingOpacity : 1.0)
-                            #endif
-                            
-                            // Citations section at the bottom
-                            if !citations.isEmpty {
-                                citationsSection
-                            }
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
                     .padding(.bottom, 16)
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: ConversationScrollOffsetPreferenceKey.self,
-                                value: geo.frame(in: .named("scroll")).minY
-                            )
-                            .onAppear {
-                                contentHeight = geo.size.height
-                            }
-                            .onChange(of: geo.size.height) { _, newHeight in
-                                contentHeight = newHeight
-                            }
-                        }
-                    )
-                    // Remove in-scroll overlays; we'll add Safari-like top/bottom overlays anchored to safe areas below
+                    .streamContent($scroll)
                 }
-                .coordinateSpace(name: "scroll")
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.onAppear {
-                            scrollViewHeight = geo.size.height
-                        }
-                        .onChange(of: geo.size.height) { _, newHeight in
-                            scrollViewHeight = newHeight
-                        }
-                    }
-                )
-                .onPreferenceChange(ConversationScrollOffsetPreferenceKey.self) { value in
-                    scrollOffset = value
-                    // While streaming, follow only when pinned and not actively dragging
-                    if isStreaming { autoFollow = isPinnedToBottom && !userIsDragging }
-                }
-                .onChange(of: displayedText) { _, _ in
-                    // Follow stream while autoFollow is active
-                    if isStreaming && autoFollow {
+                .streamViewport($scroll, isStreaming: $isStreaming)
+                .onChange(of: content) { _, _ in
+                    if isStreaming && scroll.autoFollow {
                         withAnimation(reduceMotion ? nil : .linear(duration: 0.12)) {
                             proxy.scrollTo("streamText", anchor: .bottom)
                         }
                     }
                 }
             }
-            .navigationTitle(mode == .plan ? "Weekly Training Plan" : "AI Assistant")
+            .navigationTitle("Weekly Training Plan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -164,15 +77,14 @@ struct AIConversationSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { save() } label: { Image(systemName: "tray.and.arrow.down") }
                         .accessibilityLabel("Save")
-                        .disabled(content.isEmpty)
+                        .disabled(!canUseResponse)
                 }
-                
-                // Actions moved to bottom bar
+
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { bottomActionBar }
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+            .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             .appBackground(AppTheme.gradientRuns)
             .foregroundColor(AppTheme.textColor)
             // Do not block scrolling: observe drag simultaneously
@@ -180,15 +92,15 @@ struct AIConversationSheet: View {
                 DragGesture(minimumDistance: 1)
                     .onChanged { _ in
                         if isStreaming {
-                            userIsDragging = true
-                            autoFollow = false
+                            scroll.userIsDragging = true
+                            scroll.autoFollow = false
                         }
                     }
                     .onEnded { _ in
                         // Small delay to avoid flicker, then re-evaluate pinned
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            userIsDragging = false
-                            if isStreaming { autoFollow = isPinnedToBottom }
+                            scroll.userIsDragging = false
+                            if isStreaming { scroll.autoFollow = scroll.isPinnedToBottom }
                         }
                 }
             )
@@ -202,111 +114,12 @@ struct AIConversationSheet: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { coachDraft = nil } } }
             }
         }
-        .sheet(isPresented: $showScheduleOptions) {
-            NavigationStack {
-                Form {
-                    Section {
-                        DatePicker("Start time", selection: $scheduleStartTime, displayedComponents: .hourAndMinute)
-                            .datePickerStyle(.compact)
-                        
-                        HStack {
-                            Text("Duration")
-                            Spacer()
-                            Stepper(value: $scheduleDurationMin, in: 15...180, step: 15) {
-                                Text("\(scheduleDurationMin) min")
-                            }
-                        }
-                    } header: {
-                        Text("Workout Time")
-                    }
-                    
-                    Section {
-                        if availableCalendars.isEmpty {
-                            Text("Loading calendars...")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Picker("Calendar", selection: $selectedCalendar) {
-                                ForEach(availableCalendars, id: \.calendarIdentifier) { calendar in
-                                    HStack {
-                                        Circle()
-                                            .fill(Color(cgColor: calendar.cgColor))
-                                            .frame(width: 12, height: 12)
-                                        Text(calendar.title)
-                                    }
-                                    .tag(calendar as EKCalendar?)
-                                }
-                            }
-                            .pickerStyle(.navigationLink)
-                        }
-                    } header: {
-                        Text("Calendar")
-                    } footer: {
-                        Text("Events will be added to the selected calendar")
-                    }
-                }
-                .navigationTitle("Schedule Options")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { showScheduleOptions = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Schedule") {
-                            // Save selected calendar
-                            if let selected = selectedCalendar {
-                                selectedCalendarIdentifier = selected.calendarIdentifier
-                            }
-                            showScheduleOptions = false
-                            scheduleToCalendar()
-                        }
-                        .disabled(content.isEmpty || selectedCalendar == nil)
-                    }
-                }
-                .onAppear {
-                    Task {
-                        do {
-                            try await WorkoutCalendarService.shared.requestAccess()
-                            let calendars = WorkoutCalendarService.shared.getWritableCalendars()
-                            await MainActor.run {
-                                availableCalendars = calendars
-                                // Set selected calendar from saved preference or default
-                                if let savedId = selectedCalendarIdentifier,
-                                   let saved = calendars.first(where: { $0.calendarIdentifier == savedId }) {
-                                    selectedCalendar = saved
-                                } else {
-                                    selectedCalendar = calendars.first
-                                }
-                            }
-                        } catch {
-                            await MainActor.run {
-                                calendarError = error.localizedDescription
-                                showScheduleOptions = false
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .alert("Added to Calendar", isPresented: $showCalendarSuccess) {
-            Button("OK") { }
-        } message: {
-            Text("Your workout plan has been added to your calendar with reminders.")
-        }
+        .modifier(PlanSchedule(isPresented: $showScheduleOptions, canSchedule: canUseResponse,
+                               loadingStyle: .secondary, conversation: makeConversation))
         .alert("Plan Ready", isPresented: $showTemplateSuccess) {
             Button("OK") { }
         } message: {
             Text("Coach activated this plan and created \(createdTemplatesCount) executable session\(createdTemplatesCount == 1 ? "" : "s").")
-        }
-        .alert("Calendar Access", isPresented: .constant(calendarError != nil)) {
-            Button("Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-                calendarError = nil
-            }
-            Button("Cancel", role: .cancel) { calendarError = nil }
-        } message: {
-            Text(calendarError ?? "Calendar access is required to add events. In Settings, enable Calendars for this app.")
         }
         .task { 
             // Pre-compute a baseline pace from recent local runs for sanity checks
@@ -328,15 +141,21 @@ struct AIConversationSheet: View {
         } message: { Text("Conversation saved") }
     }
 
-    private var displayText: String {
-        if displayedText.isEmpty && fullBufferedText.isEmpty {
-            // If streaming is done but we have no content, show error message
-            if !isStreaming {
-                return "No response generated. Please try again."
-            }
-            return ""
+    @ViewBuilder
+    private var response: some View {
+        #if canImport(FoundationModels)
+        if let json = structuredPlanJSON, useStructuredPlanView, let cards = try? StructuredPlanCards(json: json) {
+            cards
+        } else {
+            MarkdownView(text: displayText)
         }
-        return displayedText
+        #else
+        MarkdownView(text: displayText)
+        #endif
+    }
+
+    private var displayText: String {
+        content.isEmpty && !isStreaming ? "No response generated. Please try again." : content
     }
 
     @ViewBuilder
@@ -358,10 +177,7 @@ struct AIConversationSheet: View {
     private var loadingPromptText: String {
         let trimmed = request.extraContext.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        if mode == .plan {
-            return "Create a weekly training plan for my \(request.goal) goal."
-        }
-        return "Help with my training and fitness questions."
+        return "Create a weekly training plan for my \(request.goal) goal."
     }
 
     @ViewBuilder
@@ -399,71 +215,17 @@ struct AIConversationSheet: View {
         .opacity(isAssistant && isGeneratingBubble ? streamingOpacity : 1.0)
     }
     
-    // Subtle top/bottom fade overlays inside the chat tile to achieve a "liquid glass" edge blend
-    @ViewBuilder
-    private var tileFadeOverlays: some View {
-        VStack(spacing: 0) {
-            LinearGradient(
-                colors: [
-                    Color.white.opacity(0.22),
-                    Color.white.opacity(0.10),
-                    .clear
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 18)
-            .blendMode(.plusLighter)
-            .allowsHitTesting(false)
-            Spacer(minLength: 0)
-            LinearGradient(
-                colors: [
-                    .clear,
-                    Color.white.opacity(0.08),
-                    Color.white.opacity(0.18)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 22)
-            .blendMode(.plusLighter)
-            .allowsHitTesting(false)
-        }
-        .compositingGroup()
-        .opacity(0.9)
-    }
-    
-    private var citationsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Sources")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-            
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(citations) { citation in
-                        CitationTile(citation: citation)
-                    }
-                }
-                .padding(.horizontal, 20)
-            }
-        }
-        .padding(.vertical, 16)
-        .background(AppTheme.secondaryBackgroundColor.opacity(0.90))
-        .cornerRadius(16)
-        .padding(.horizontal, 20)
-        .padding(.top, 20)
-    }
-
     private func stream() async {
         do {
             // Start clear and gradually become visible
             await MainActor.run {
+                isStreaming = true
+                finishedResponse = false
+                structuredPlanJSON = nil
                 streamingOpacity = 0.2
-                displayedText = ""
-                fullBufferedText = ""
+                content = ""
                 waitingForFirstChunk = true
-                autoFollow = true
+                scroll.autoFollow = true
                 withAnimation(.easeInOut(duration: 0.25)) {
                     streamingOpacity = 1.0
                 }
@@ -483,39 +245,25 @@ struct AIConversationSheet: View {
                     if waitingForFirstChunk && !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         waitingForFirstChunk = false
                     }
-                    fullBufferedText += chunk
-                    displayedText = fullBufferedText
-                    content = fullBufferedText
+                    content += chunk
                 }
             }
 
+            try Task.checkCancellation()
             // Read (and remove) only this request's structured plan JSON.
             let producedPlanJSON = WorkoutPlanGenerator.takeStructuredPlanJSON(for: requestToken)
 
             await MainActor.run {
                 structuredPlanJSON = producedPlanJSON
 
-                var finalized = fullBufferedText
-                if mode == .plan,
-                   let structuredPlanJSON {
-                    #if canImport(FoundationModels)
-                    if let markdown = WorkoutPlanGenerator.markdownFromStructuredPlanJSON(
-                        structuredPlanJSON,
-                        weightUnit: request.weightUnit,
-                        distanceUnit: request.distanceUnit
-                    ) {
-                        finalized = markdown
-                    }
-                    #endif
+                var finalized = content
+                #if canImport(FoundationModels)
+                if let structuredPlanJSON, let markdown = WorkoutPlanGenerator.markdownFromStructuredPlanJSON(structuredPlanJSON) {
+                    finalized = markdown
                 }
-
-                finalized = sanitize(finalized)
-                finalized = fillPlaceholdersIfNeeded(in: finalized)
-
-                fullBufferedText = finalized
-                displayedText = finalized
-                content = finalized
-                citations = parseCitations(from: finalized)
+                #endif
+                content = fillPlaceholdersIfNeeded(in: sanitize(finalized))
+                finishedResponse = true
             }
         } catch is CancellationError {
             // Silently handle cancellation
@@ -527,7 +275,7 @@ struct AIConversationSheet: View {
             waitingForFirstChunk = false
             streamingOpacity = 1.0
             streamTask = nil
-            autoFollow = false
+            scroll.autoFollow = false
         }
     }
 
@@ -548,9 +296,9 @@ struct AIConversationSheet: View {
             let la = ExerciseRecommendationService.suggestedLoads(e1rm: a.e1rm, unit: unit, repTargets: [6])
             let lb = ExerciseRecommendationService.suggestedLoads(e1rm: b.e1rm, unit: unit, repTargets: [8])
             let lc = ExerciseRecommendationService.suggestedLoads(e1rm: c.e1rm, unit: unit, repTargets: [10])
-            let sa = la[6].map { "**\(a.name)** — 4x6 @ \(Int($0)) \(unit)" } ?? "**\(a.name)** — 4x6"
-            let sb = lb[8].map { "**\(b.name)** — 4x8 @ \(Int($0)) \(unit)" } ?? "**\(b.name)** — 4x8"
-            let sc = lc[10].map { "**\(c.name)** — 3x10 @ \(Int($0)) \(unit)" } ?? "**\(c.name)** — 3x10"
+            let sa = la[6].map { "**\(a.name)** — 4x6 @ \($0.formatted(.number.grouping(.never).precision(.fractionLength(0...1)))) \(unit)" } ?? "**\(a.name)** — 4x6"
+            let sb = lb[8].map { "**\(b.name)** — 4x8 @ \($0.formatted(.number.grouping(.never).precision(.fractionLength(0...1)))) \(unit)" } ?? "**\(b.name)** — 4x8"
+            let sc = lc[10].map { "**\(c.name)** — 3x10 @ \($0.formatted(.number.grouping(.never).precision(.fractionLength(0...1)))) \(unit)" } ?? "**\(c.name)** — 3x10"
             return "\(sa); \(sb); \(sc)"
         }
 
@@ -631,8 +379,8 @@ struct AIConversationSheet: View {
         base = formatWorkoutTypeLabels(in: base)
         // For plans, normalize rest/recovery lines so a day is either training or rest, not both,
         // and fix any obviously inconsistent run durations using baseline pace.
-        if mode == .plan { base = normalizeRestAndRecovery(in: base) }
-        if mode == .plan { base = fixRunDurations(in: base, baselineMinPerUnit: cachedBaselinePaceMinPerUnit) }
+        base = normalizeRestAndRecovery(in: base)
+        base = fixRunDurations(in: base, baselineMinPerUnit: cachedBaselinePaceMinPerUnit)
         return base
     }
 
@@ -779,15 +527,16 @@ struct AIConversationSheet: View {
         let start = calendar.date(byAdding: .day, value: -14, to: Date()) ?? Date()
         let descriptor = FetchDescriptor<RunningSession>()
         let runs: [RunningSession] = (try? request.modelContext.fetch(descriptor)) ?? []
-        let recent = runs.filter { $0.date >= start }
+        let now = Date()
+        let recent = runs.filter { $0.date >= start && $0.date <= now && ["running", "run"].contains($0.activityType.lowercased()) }
         var totalDuration: TimeInterval = 0
         var totalDistanceUnits: Double = 0
         for r in recent {
-            let isMi = r.distanceUnit.lowercased().contains("mi")
-            let inKm = isMi ? r.distance * 1.60934 : r.distance
-            let wantKm = request.distanceUnit.lowercased().contains("km")
-            let dist = wantKm ? inKm : inKm / 1.60934
-            if dist > 0, r.duration > 0 { totalDuration += r.duration; totalDistanceUnits += dist }
+            let dist = UnitConverter.distance(r.distance, from: r.distanceUnit, to: request.distanceUnit)
+            if dist.isFinite, dist > 0, r.duration.isFinite, r.duration > 0 {
+                totalDuration += r.duration
+                totalDistanceUnits += dist
+            }
         }
         guard totalDistanceUnits > 0 else { return nil }
         return (totalDuration / 60.0) / totalDistanceUnits
@@ -800,8 +549,8 @@ struct AIConversationSheet: View {
         var out: [String] = []
         let unit = request.distanceUnit.lowercased().contains("km") ? "km" : "mi"
 
-        func timeString(from totalMinutes: Double) -> String {
-            let secs = Int((totalMinutes * 60).rounded())
+        func timeString(from totalMinutes: Double) -> String? {
+            guard let secs = Int(exactly: (totalMinutes * 60).rounded()) else { return nil }
             let h = secs / 3600
             let m = (secs % 3600) / 60
             let s = secs % 60
@@ -834,11 +583,13 @@ struct AIConversationSheet: View {
                 let hours = Int(line[hRange]) ?? 0
                 let mins = Int(line[mRange]) ?? 0
                 let secs = sRange.flatMap { Int(line[$0]) } ?? 0
-                let totalMin = Double(hours * 60 + mins) + Double(secs) / 60.0
+                guard mins < 60, secs < 60 else { return line }
+                let totalMin = sRange == nil ? Double(hours) + Double(mins) / 60
+                    : Double(hours * 60 + mins) + Double(secs) / 60
                 let pace = totalMin / max(distanceInUserUnit, 0.0001)
                 if abs(pace - baseline) > 3.0 { // clamp outliers
                     let correctedMin = baseline * distanceInUserUnit
-                    let newTime = timeString(from: correctedMin)
+                    guard let newTime = timeString(from: correctedMin) else { return line }
                     let replRange = Range(m.range, in: line)!
                     return line.replacingCharacters(in: replRange, with: "in \(newTime)")
                 }
@@ -849,7 +600,7 @@ struct AIConversationSheet: View {
                 let pace = minsOnly / max(distanceInUserUnit, 0.0001)
                 if abs(pace - baseline) > 3.0 {
                     let correctedMin = baseline * distanceInUserUnit
-                    let newTime = timeString(from: correctedMin)
+                    guard let newTime = timeString(from: correctedMin) else { return line }
                     let replRange = Range(m.range, in: line)!
                     return line.replacingCharacters(in: replRange, with: "in \(newTime)")
                 }
@@ -862,136 +613,75 @@ struct AIConversationSheet: View {
         return out.joined(separator: "\n")
     }
 
+    private var promptText: String {
+        request.extraContext.isEmpty
+            ? "Weekly Training Plan (\(request.goal.capitalized) Goal)"
+            : "Weekly Plan: \(request.extraContext)"
+    }
+
+    private func makeConversation() -> AIConversation {
+        AIConversation(id: conversationID, mode: "plan", goal: request.goal, prompt: promptText,
+                       response: content, model: WorkoutPlanGenerator.shared.persistenceModelIdentifier(),
+                       structuredPlanJSON: structuredPlanJSON)
+    }
+
     private func save() {
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        
-        // Generate a meaningful title/prompt
-        let promptText: String
-        if mode == .plan {
-            // For workout plans, create a descriptive title
-            if !request.extraContext.isEmpty {
-                promptText = "Weekly Plan: \(request.extraContext)"
-            } else {
-                let goalText = request.goal.capitalized
-                promptText = "Weekly Training Plan (\(goalText) Goal)"
-            }
-        } else {
-            // For ask mode, use the actual question
-            promptText = request.extraContext.isEmpty ? "General Question" : request.extraContext
-        }
-        
+        guard canUseResponse else { return }
         let id = conversationID
         let descriptor = FetchDescriptor<AIConversation>(
             predicate: #Predicate { $0.id == id }
         )
-        let convo: AIConversation
-        if let existing = try? modelContext.fetch(descriptor).first {
-            convo = existing
-            convo.date = Date()
-            convo.mode = mode.rawValue
-            convo.goal = request.goal
-            convo.prompt = promptText
-            convo.response = content
-            convo.model = WorkoutPlanGenerator.shared.persistenceModelIdentifier()
-            convo.structuredPlanJSON = structuredPlanJSON
-        } else {
-            convo = AIConversation(
-                id: conversationID,
-                mode: mode.rawValue,
-                goal: request.goal,
-                prompt: promptText,
-                response: content,
-                model: WorkoutPlanGenerator.shared.persistenceModelIdentifier(),
-                structuredPlanJSON: structuredPlanJSON
-            )
-            modelContext.insert(convo)
-        }
-        do { try modelContext.save(); showSaved = true } catch { errorText = error.localizedDescription }
-    }
-    
-    private func scheduleToCalendar() {
-        Task {
-            // Save first if not already saved
-            if !content.isEmpty {
-                // Create a temporary conversation object to schedule
-                let promptText: String
-                if !request.extraContext.isEmpty {
-                    promptText = "Weekly Plan: \(request.extraContext)"
+        do {
+            try PersistenceSave.transaction(modelContext) {
+                let convo: AIConversation
+                let matches = try modelContext.fetch(descriptor)
+                guard matches.count <= 1 else { throw CoachRepositoryError.invalidValue("ambiguous conversation") }
+                if let existing = matches.first {
+                    convo = existing
+                    convo.date = Date()
+                    convo.mode = "plan"
+                    convo.goal = request.goal
+                    convo.prompt = promptText
+                    convo.response = content
+                    convo.model = WorkoutPlanGenerator.shared.persistenceModelIdentifier()
+                    convo.structuredPlanJSON = structuredPlanJSON
                 } else {
-                    let goalText = request.goal.capitalized
-                    promptText = "Weekly Training Plan (\(goalText) Goal)"
-                }
-                
-                let tempConvo = AIConversation(
-                    id: conversationID,
-                    mode: mode.rawValue,
-                    goal: request.goal,
-                    prompt: promptText,
-                    response: content,
-                    model: WorkoutPlanGenerator.shared.persistenceModelIdentifier(),
-                    structuredPlanJSON: structuredPlanJSON
-                )
-                
-                do {
-                    let hour = Calendar.current.component(.hour, from: scheduleStartTime)
-                    let minute = Calendar.current.component(.minute, from: scheduleStartTime)
-                    try await WorkoutCalendarService.shared.scheduleWorkoutPlan(
-                        tempConvo,
-                        startHour: hour,
-                        startMinute: minute,
-                        durationMinutes: scheduleDurationMin,
-                        calendarIdentifier: selectedCalendarIdentifier
-                    )
-                    await MainActor.run {
-                        showCalendarSuccess = true
-                        Haptics.notify(.success)
-                    }
-                } catch {
-                    await MainActor.run {
-                        calendarError = error.localizedDescription
-                        Haptics.notify(.error)
-                    }
+                    convo = makeConversation()
+                    modelContext.insert(convo)
                 }
             }
-        }
+            showSaved = true
+        } catch { errorText = "Couldn’t save this conversation. Please try again." }
     }
     
     private func saveAsTemplates() {
         if CoachPersistence.isLocal(modelContext) {
             do {
                 guard let structuredPlanJSON else {
-                    calendarError = "This response has no structured program. Copy its guidance into a manual Coach draft and review each prescription."
+                    errorText = "This response has no structured program. Copy its guidance into a manual Coach draft and review each prescription."
                     return
                 }
                 let document = try CoachLegacyPlanAdapter.draft(json: structuredPlanJSON, sourceID: conversationID, goal: request.goal)
                 coachDraft = CoachLegacyDraftRequest(document: document)
-            } catch { calendarError = "Review this legacy plan manually: \(error.localizedDescription)" }
+            } catch { errorText = "Review this legacy plan manually: \(error.localizedDescription)" }
             return
         }
-        // Create a temporary conversation object to parse
-        let promptText: String
-        if !request.extraContext.isEmpty {
-            promptText = "Weekly Plan: \(request.extraContext)"
-        } else {
-            let goalText = request.goal.capitalized
-            promptText = "Weekly Training Plan (\(goalText) Goal)"
-        }
-        
-        let tempConvo = AIConversation(
-            id: conversationID,
-            mode: mode.rawValue,
-            goal: request.goal,
-            prompt: promptText,
-            response: content,
-            model: WorkoutPlanGenerator.shared.persistenceModelIdentifier(),
-            structuredPlanJSON: structuredPlanJSON
-        )
-        
+        let tempConvo = makeConversation()
+
         // Create templates from the plan (structured JSON preferred; includes rest/recovery days)
-        let templates = WorkoutTemplateService.shared.createTemplatesFromPlan(
-            conversation: tempConvo,
-            context: modelContext
-        )
+        let templates: [WorkoutTemplate]
+        do {
+            templates = try WorkoutTemplateService.shared.createTemplatesFromPlan(
+                conversation: tempConvo, context: modelContext
+            )
+        } catch {
+            errorText = "Couldn’t save the workout templates. Please try again."
+            return
+        }
+        guard !templates.isEmpty else {
+            errorText = "This response doesn’t contain any workout days. Try generating a more specific plan."
+            return
+        }
 
         let trainingPlan = TrainingPlanService.shared.createOrUpdateAIPlan(
             conversation: tempConvo,
@@ -1001,59 +691,47 @@ struct AIConversationSheet: View {
         )
         
         createdTemplatesCount = templates.count
-        if createdTemplatesCount > 0, trainingPlan != nil {
+        if trainingPlan != nil {
             showTemplateSuccess = true
             Haptics.notify(.success)
         } else {
-            // No templates created (might be all rest days or parsing failed)
-            calendarError = "Coach couldn’t turn this response into an executable plan. Try generating a new plan with specific training days."
+            errorText = "The templates were saved, but the plan couldn’t be activated. Please try again."
             Haptics.notify(.warning)
         }
-    }
-    
-    private var isPinnedToBottom: Bool {
-        // Consider pinned if content fits or within ~12pt of bottom
-        if contentHeight <= scrollViewHeight + 1 { return true }
-        let scrolledDistance = abs(scrollOffset)
-        let maxScrollDistance = max(0, contentHeight - scrollViewHeight)
-        let distanceFromBottom = maxScrollDistance - scrolledDistance
-        return distanceFromBottom < 12
     }
 }
 
 // MARK: - Bottom Action Bar
 private extension AIConversationSheet {
     @ViewBuilder var bottomActionBar: some View {
-        if !content.isEmpty {
+        if canUseResponse {
             VStack(spacing: 0) {
                 Divider()
                     .opacity(0.15)
 
                 HStack(spacing: 12) {
-                    if mode == .plan && !isStreaming {
-                        Button { saveAsTemplates() } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "doc.text.fill")
-                                Text("Activate Plan")
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(AppTheme.accentColor))
+                    Button { saveAsTemplates() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.text.fill")
+                            Text("Activate Plan")
                         }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.accentColor))
+                    }
 
-                        Button { showScheduleOptions = true } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "calendar.badge.plus")
-                                Text("Schedule")
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.textColor)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(AppTheme.textColor.opacity(0.10)))
+                    Button { showScheduleOptions = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "calendar.badge.plus")
+                            Text("Schedule")
                         }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.textColor)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.textColor.opacity(0.10)))
                     }
 
                     Spacer()
@@ -1079,118 +757,7 @@ private extension AIConversationSheet {
     }
 }
 
-// MARK: - Scroll Offset Preference Key for Conversation
-struct ConversationScrollOffsetPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
-private func parseCitations(from content: String) -> [AIConversationSheet.Citation] {
-    // Web search disabled: do not resolve citations to sources
-    return []
-}
-
-private func extractCitationsFromContent(_ content: String) -> [AIConversationSheet.Citation] {
-    return parseCitations(from: content)
-}
-
-// MARK: - Citation Tile
-struct CitationTile: View {
-    let citation: AIConversationSheet.Citation
-    
-    var body: some View {
-        Link(destination: URL(string: citation.url) ?? URL(string: "https://duckduckgo.com")!) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle()
-                            .fill(sourceColor.gradient)
-                            .frame(width: 32, height: 32)
-                        
-                        Text("\(citation.number)")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 3) {
-                        // Infer source from URL if not available
-                        Text(inferredSource)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(sourceColor)
-                            .textCase(.uppercase)
-                        
-                        Text(citation.title)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    
-                    Spacer(minLength: 0)
-                    
-                    Image(systemName: "arrow.up.right.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(sourceColor.opacity(0.7))
-                }
-                
-                Text(citation.snippet)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-            }
-            .padding(14)
-            .frame(width: 290)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(.ultraThinMaterial)
-                    
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(
-                            LinearGradient(
-                                colors: [sourceColor.opacity(0.08), sourceColor.opacity(0.02)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(sourceColor.opacity(0.25), lineWidth: 1.5)
-                }
-            )
-            .shadow(color: sourceColor.opacity(0.15), radius: 10, x: 0, y: 5)
-        }
-        .buttonStyle(.plain)
-    }
-    
-    private var inferredSource: String {
-        let url = citation.url.lowercased()
-        if url.contains("reddit.com") || url.contains("redd.it") {
-            return "Reddit"
-        } else if url.contains("wikipedia.org") {
-            return "Wikipedia"
-        } else if url.contains("duckduckgo.com") || url.contains("ddg.") {
-            return "DuckDuckGo"
-        } else {
-            return "Web Source"
-        }
-    }
-    
-    private var sourceColor: Color {
-        let source = inferredSource.lowercased()
-        switch source {
-        case "reddit": return .orange
-        case "wikipedia": return .purple
-        case "duckduckgo": return .blue
-        default: return .gray
-        }
-    }
-}
-
 #Preview {
-    AIConversationSheet(mode: .plan, request: WorkoutPlanRequest(goal: "maintain", extraContext: "", weightUnit: "lbs", distanceUnit: "mi", modelContext: PersistenceController.preview.container.mainContext))
+    AIConversationSheet(request: WorkoutPlanRequest(goal: "maintain", extraContext: "", weightUnit: "lbs", distanceUnit: "mi", modelContext: PersistenceController.preview.container.mainContext))
         .modelContainer(PersistenceController.preview.container)
 }

@@ -10,6 +10,11 @@ struct WearableVitalsTestMain {
             "wearable preferences expose the expected choices"
         )
 
+        for device in [WearableDevicePreference.appleWatch, .fitbit] {
+            let metrics = VitalMetric.metrics(for: device, values: .init(heartRate: "74 bpm"))
+            expect(metrics.first { $0.value == "74 bpm" }?.title == "Heart Rate", "ordinary pulse must never be labeled as resting")
+        }
+
         let values = VitalMetricValues(
             restingHeartRate: "54 bpm",
             heartRate: "61 bpm",

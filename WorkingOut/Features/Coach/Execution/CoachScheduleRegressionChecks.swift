@@ -57,8 +57,11 @@ enum CoachScheduleRegressionChecks {
         do { _ = try await cancellation.value; throw CoachExecutionCoordinator.ExecutionError.invalid("Schedule regression accepted canceled import") }
         catch is CancellationError { checks += 1 }
         try require(try freshContext().fetchCount(FetchDescriptor<TrainingPlan>()) == 0, "canceled import commits no plan")
-        do { _ = try await repository.importPlan(document: document, startDate: anchor, activate: false) }
-        catch { checks += 1 }
+        do {
+            _ = try await repository.importPlan(document: document, startDate: anchor, activate: false)
+            throw CoachExecutionCoordinator.ExecutionError.invalid("Schedule accepted an unknown exercise without review")
+        } catch CoachRepositoryError.ambiguousExercise(let name) where name == exercise.exercise.name { checks += 1 }
+        try require(try freshContext().fetchCount(FetchDescriptor<TrainingPlan>()) == 0, "unreviewed exercise creates no plan")
         try require(try freshContext().fetchCount(FetchDescriptor<ExerciseDefinition>()) == 0, "unreviewed unknown exercise creates no library record")
 
         let planID = try await repository.importPlan(document: document, startDate: anchor, activate: false, allowCreatingExercises: true)
@@ -66,9 +69,12 @@ enum CoachScheduleRegressionChecks {
         let importedPlanCount = try freshContext().fetchCount(FetchDescriptor<TrainingPlan>())
         try require(planID == exactID && importedPlanCount == 1, "exact normalized reimport opens the same plan")
         var rows = try savedRows(planID)
-        let firstID = rows.first(where: { $0.sourceWeekID == "week_0" && $0.sourceSlotID == "morning" })!.id
-        let secondID = rows.first(where: { $0.sourceWeekID == "week_0" && $0.sourceSlotID == "evening" })!.id
-        let restID = rows.first(where: { $0.sourceWeekID == "week_0" && $0.activityType == "rest" })!.id
+        let draftWeek = rows.filter { $0.sourceWeekID == "week_0" }
+        guard let firstID = draftWeek.first(where: { $0.sourceSlotID == "morning" })?.id else {
+            throw CoachExecutionCoordinator.ExecutionError.invalid("Schedule regression: missing draft morning session")
+        }
+        try require(draftWeek.contains { $0.sourceSlotID == "evening" }, "draft includes the evening session")
+        try require(draftWeek.contains { $0.activityType == "rest" }, "draft includes a rest day")
         try rejects("start draft") { _ = try repository.beginExecution(occurrenceID: firstID) }
         let staleRevision = UUID()
         document.revision = 2; document.title = "Reviewed synthetic revision"
@@ -97,7 +103,7 @@ enum CoachScheduleRegressionChecks {
         try require(try repository.beginExecution(occurrenceID: morningID).id == firstExecution.id, "pausing a plan preserves an active execution")
         try rejects("new Start from paused plan") { _ = try repository.beginExecution(occurrenceID: eveningID) }
         try repository.activate(planID: planID)
-        try repository.finishExecution(executionID: firstExecution.id, status: .partial, notes: "Known partial activity", provenance: "recorded")
+        try repository.finishExecution(firstExecution, status: .partial, notes: "Known partial activity", provenance: "recorded")
         let originalPrescription = try savedRows(planID).first(where: { $0.id == morningID })!.prescriptionData
         let phaseTwoID = rows.first(where: { $0.sourceWeekID == "week_13" && $0.sourceSlotID == "morning" })!.id
         try rejects("later phase awaiting review") { _ = try repository.beginExecution(occurrenceID: phaseTwoID) }
@@ -152,8 +158,10 @@ enum CoachScheduleRegressionChecks {
         try require(revisedFuture.weekIndex == 2 && revisedFuture.dayIndex == 3 && revisedFuture.scheduleRevision > 0 && !revisedFuture.localScheduleOverride,
             "reviewed date change updates authored week/day indices without becoming a local override")
         try rejects("new prescription revision without readiness review") { _ = try repository.beginExecution(occurrenceID: selectedFuture.id) }
-        let summary = try CoachRepository(context: freshContext()).progress(planID: planID)
-        try require(summary.partial == 1 && summary.completed == 0 && summary.required < revisedRows.count, "rest and optional occurrences do not inflate required completion")
+        let summary = CoachRepository.progress(revisedRows, timeZone: zone)
+        let firstDay = CoachRepository.progress(revisedRows, timeZone: zone, from: anchor, through: anchor)
+        try require(firstDay.required == 1 && firstDay.partial == 1, "selected range excludes future sessions")
+        try require(summary.partial == 1 && summary.completed == 0 && summary.required == 28, "rest and optional occurrences do not inflate required completion")
         // Retained objects and a fresh context must agree on the durable outcome.
         let visible = try repository.occurrences(planID: planID).first { $0.id == morningID }
         let persisted = revisedRows.first { $0.id == morningID }
@@ -188,7 +196,6 @@ enum CoachScheduleRegressionChecks {
         let expectedRepeatedMorning = CoachSchedule.civilDate(calendar.date(byAdding: .day, value: 2, to: repeatAnchor)!, timeZone: zone)
         try require(repeatedRevisedRows.first(where: { $0.sourceSlotID == "morning" })?.currentCivilDate == expectedRepeatedMorning,
             "repeating a revised week uses its revised authored day index")
-        _ = [firstID, secondID, restID] // Original draft IDs were intentionally replaced before any execution existed.
         checks += try await CoachPlanRecoveryRegressionChecks.run()
         return checks
     }

@@ -3,27 +3,19 @@ import SwiftData
 
 /// A restored library may have several physical rows with the same synced UUID.
 /// The SwiftData identifier is used only during the pick, never stored or synced.
-struct ExerciseCatalogSelection: Hashable, Sendable, Identifiable {
+struct ExerciseCatalogSelection: Sendable {
     private let rowID: PersistentIdentifier
     let definitionID: UUID
     let name: String
-    let normalizedName: String
     let muscleGroup: String
     let equipment: ExerciseEquipment
-    let illustration: ExerciseIllustrationKey
-    let isUserDefined: Bool
 
-    var id: String { normalizedName }
-
-    init(definition: ExerciseDefinition, equipment: ExerciseEquipment, illustration: ExerciseIllustrationKey) {
+    init(definition: ExerciseDefinition, equipment: ExerciseEquipment) {
         rowID = definition.persistentModelID
         definitionID = definition.id
         name = definition.name
-        normalizedName = ExerciseCatalogMetadata.normalize(definition.name)
         muscleGroup = ExerciseCatalogMetadata.displayMuscleGroup(name: definition.name, storedGroup: definition.muscleGroup)
         self.equipment = equipment
-        self.illustration = illustration
-        isUserDefined = definition.isUserDefined
     }
 
     func resolve(in definitions: [ExerciseDefinition]) -> ExerciseDefinition? {

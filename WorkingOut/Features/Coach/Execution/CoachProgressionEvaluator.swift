@@ -1,6 +1,5 @@
 import Foundation
 import SwiftData
-import CryptoKit
 
 @MainActor
 enum CoachProgressionEvaluator {
@@ -35,7 +34,6 @@ enum CoachProgressionEvaluator {
                   let data = item.prescriptionData,
                   case let .strength(prescription) = try JSONDecoder().decode(CoachSessionTemplate.self, from: data) else { return nil }
             let snapshot = try CoachExecutionCoordinator.snapshot(item)
-            let revision = SHA256.hash(data: item.snapshotData ?? Data()).map { String(format: "%02x", $0) }.joined()
             let endedAt = item.endedAt ?? item.startedAt
             let planZone = occurrence.plan.map(CoachRepository.timeZone) ?? .current
             let check = checkIndices.compactMap { zone, days in
@@ -50,7 +48,7 @@ enum CoachProgressionEvaluator {
             }
             let readinessReviewed = phase.map { $0.advanceMode == .scheduled || gate?.statusRaw == "ready" } ?? false
             return CoachProgressionEvidence(executionID: item.id, endedAt: endedAt,
-                status: item.statusRaw, prescription: prescription, results: snapshot.setResults, revision: revision,
+                status: item.statusRaw, prescription: prescription, results: snapshot.setResults, revision: "",
                 painScore: check?.painScore, soreness: check?.soreness, readinessReviewed: readinessReviewed,
                 recoveryCheckInID: check?.id, phaseReviewID: gate?.id)
         }

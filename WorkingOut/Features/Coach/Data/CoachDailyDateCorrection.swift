@@ -14,6 +14,7 @@ struct CoachRecoveryMovePreview {
 extension CoachRepository {
     func nutritionMovePreview(id: UUID, to date: Date) throws -> CoachNutritionMovePreview {
         let rows = try nutritionLogs()
+        guard rows.filter({ $0.id == id }).count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
         guard let source = rows.first(where: { $0.id == id }) else { throw CoachRepositoryError.missingRecord }
         let destinations = rows.filter { $0.civilDate == Self.civilDate(date) && $0.id != id }
         guard destinations.count <= 1 else { throw CoachRepositoryError.dateCollision }
@@ -22,6 +23,7 @@ extension CoachRepository {
 
     func recoveryMovePreview(id: UUID, to date: Date) throws -> CoachRecoveryMovePreview {
         let rows = try recoveryLogs()
+        guard rows.filter({ $0.id == id }).count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
         guard let source = rows.first(where: { $0.id == id }) else { throw CoachRepositoryError.missingRecord }
         let destinations = rows.filter { $0.civilDate == Self.civilDate(date) && $0.id != id }
         guard destinations.count <= 1 else { throw CoachRepositoryError.dateCollision }
@@ -40,6 +42,7 @@ extension CoachRepository {
         let snapshot = try target.map { try JSONEncoder().encode(CoachNutritionTargets(caloriesKcal: $0.calories.map { Int($0.rounded()) }, proteinGrams: $0.protein, carbohydrateGrams: $0.carbs, fatGrams: $0.fat, notes: $0.notes)) }
         return try transaction { isolated in
             let rows = try isolated.fetch(FetchDescriptor<CoachNutritionLog>())
+            guard rows.filter({ $0.id == id }).count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
             guard let source = rows.first(where: { $0.id == id }) else { throw CoachRepositoryError.missingRecord }
             if let expectedSourceUpdatedAt, source.updatedAt != expectedSourceUpdatedAt { throw CoachRepositoryError.dateCollision }
             let key = Self.civilDate(date), matches = rows.filter { $0.civilDate == Self.civilDate(date) && $0.id != id }
@@ -64,6 +67,7 @@ extension CoachRepository {
         if let painScore, !(0...10).contains(painScore) { throw CoachRepositoryError.invalidValue("pain") }
         return try transaction { isolated in
             let rows = try isolated.fetch(FetchDescriptor<CoachRecoveryCheckIn>())
+            guard rows.filter({ $0.id == id }).count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
             guard let source = rows.first(where: { $0.id == id }) else { throw CoachRepositoryError.missingRecord }
             if let expectedSourceUpdatedAt, source.updatedAt != expectedSourceUpdatedAt { throw CoachRepositoryError.dateCollision }
             let key = Self.civilDate(date), matches = rows.filter { $0.civilDate == Self.civilDate(date) && $0.id != id }

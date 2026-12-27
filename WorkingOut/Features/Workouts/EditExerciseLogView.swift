@@ -8,12 +8,10 @@ struct EditExerciseLogView: View {
     let log: ExerciseLog
     let isNew: Bool
 
-    // Strength fields
     @State private var repsText: String
     @State private var weightText: String
     @State private var weightUnit: String
     
-    // Cardio fields
     @State private var durationMinutes: Int
     @State private var durationSeconds: Int
     @State private var distanceText: String
@@ -21,7 +19,6 @@ struct EditExerciseLogView: View {
     @State private var caloriesText: String
     @State private var heartRateText: String
     
-    // Notes field
     @State private var notesText: String
     // Isolation toggle for unilateral work
     @State private var isIsolated: Bool
@@ -42,7 +39,6 @@ struct EditExerciseLogView: View {
         _weightText = State(initialValue: log.weight > 0 ? WorkoutSetInput.editableDecimal(log.weight) : "")
         _weightUnit = State(initialValue: log.weightUnit)
         
-        // Initialize cardio fields
         let totalSeconds = log.durationSeconds ?? 0
         _durationMinutes = State(initialValue: totalSeconds / 60)
         _durationSeconds = State(initialValue: totalSeconds % 60)
@@ -51,7 +47,6 @@ struct EditExerciseLogView: View {
         _caloriesText = State(initialValue: WorkoutSetInput.positive(log.caloriesBurned).map(String.init) ?? "")
         _heartRateText = State(initialValue: WorkoutSetInput.positive(log.avgHeartRate).map(String.init) ?? "")
         
-        // Initialize notes field
         _notesText = State(initialValue: log.notes ?? "")
         _isIsolated = State(initialValue: log.isIsolated)
     }
@@ -99,10 +94,6 @@ struct EditExerciseLogView: View {
     
     private var isCardioExercise: Bool { WorkoutSetInput.isCardio(log) }
 
-    private var shouldShowIsolationControl: Bool {
-        !isCardioExercise
-    }
-
     // The floating iPad number pad covers the next field in the set editor.
     private var integerKeyboard: UIKeyboardType {
         UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .numberPad
@@ -127,7 +118,7 @@ struct EditExerciseLogView: View {
                         Spacer()
                         if let name = log.exerciseName, !name.isEmpty {
                             Button {
-                                showHistoryForExercise(name: name)
+                                historyExerciseName = name
                             } label: {
                                 Image(systemName: "clock.arrow.circlepath")
                             }
@@ -138,7 +129,6 @@ struct EditExerciseLogView: View {
                 }
 
                 if isCardioExercise {
-                    // Cardio fields
                     Section("Duration") {
                         HStack {
                             Text("Minutes")
@@ -199,7 +189,6 @@ struct EditExerciseLogView: View {
                         }
                     }
                 } else {
-                    // Strength fields
                     Section("Set Details") {
                         HStack {
                             Text("Reps")
@@ -226,43 +215,40 @@ struct EditExerciseLogView: View {
                             Text("kg").tag("kg")
                         }
 
-                        if shouldShowIsolationControl {
-                            Button {
-                                isIsolated.toggle()
-                            } label: {
-                                HStack(alignment: .center, spacing: 10) {
-                                    Image(systemName: isIsolated ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(isIsolated ? .green : .secondary)
-                                        .font(.title3)
+                        Button {
+                            isIsolated.toggle()
+                        } label: {
+                            HStack(alignment: .center, spacing: 10) {
+                                Image(systemName: isIsolated ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isIsolated ? .green : .secondary)
+                                    .font(.title3)
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(isIsolated ? "Double reps active (x2)" : "Double reps (x2)")
-                                            .foregroundColor(AppTheme.textColor)
-                                        Text("Use this for unilateral or alternating movements so each rep counts both sides (example: 10 reps logs as 20 total).")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-
-                                    Spacer()
-
-                                    if isIsolated {
-                                        Text("x2")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(AppTheme.secondaryBackgroundColor.opacity(0.8))
-                                            .clipShape(Capsule())
-                                    }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(isIsolated ? "Double reps active (x2)" : "Double reps (x2)")
+                                        .foregroundColor(AppTheme.textColor)
+                                    Text("Use this for unilateral or alternating movements so each rep counts both sides (example: 10 reps logs as 20 total).")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
-                                .padding(.vertical, 4)
+
+                                Spacer()
+
+                                if isIsolated {
+                                    Text("x2")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(AppTheme.secondaryBackgroundColor.opacity(0.8))
+                                        .clipShape(Capsule())
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.vertical, 4)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 
-                // Notes section (shared for both cardio and strength)
                 Section("Notes (Optional)") {
                     TextEditor(text: $notesText)
                         .frame(minHeight: 80)
@@ -283,12 +269,11 @@ struct EditExerciseLogView: View {
             }
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+            .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
             .background {
                 AppTheme.gradientWorkouts
                     .ignoresSafeArea()
             }
-            // Removed .ignoresSafeArea(.keyboard) to allow view to resize
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.immediately)
             .gesture(DragGesture().onChanged { _ in dismissKeyboard() })
@@ -322,9 +307,11 @@ struct EditExerciseLogView: View {
                             .padding(.top)
                         ScrollView {
                             VStack(spacing: 12) {
-                                let recent = WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext)
+                                let recent = try? WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext)
 
-                                if recent.isEmpty {
+                                if recent == nil {
+                                    ContentUnavailableView("Couldn’t Load History", systemImage: "exclamationmark.triangle", description: Text("Close this sheet and try again."))
+                                } else if let recent, recent.isEmpty {
                                     ContentUnavailableView(
                                         "No History recorded yet",
                                         systemImage: "clock.arrow.circlepath",
@@ -332,7 +319,7 @@ struct EditExerciseLogView: View {
                                     )
                                     .padding(.top, 20)
                                 } else {
-                                    ForEach(Array(recent.enumerated()), id: \.offset) { _, workout in
+                                    ForEach(Array((recent ?? []).enumerated()), id: \.offset) { _, workout in
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(workout.date, style: .date)
                                                 .font(.headline)
@@ -372,35 +359,20 @@ struct EditExerciseLogView: View {
                 Text(saveErrorMessage ?? "")
             }
             .onDisappear {
-                // Clear focus and dismiss keyboard before saving edits
                 focusedField = nil
                 dismissKeyboard()
-                if didCancelExplicitly {
-                    // Draft fields are local state. Explicit cancellation of an
-                    // existing set must leave the persisted model untouched.
-                    // A newly inserted set is removed via deleteDraftLogIfNeeded().
-                    if isNew && !didDeleteNewDraft {
-                        _ = removeLogFromSessionAndDelete(action: "cancel new set")
-                    }
-                } else if isNew && !didSaveExplicitly {
-                    // User dismissed without tapping Done; remove the newly created set.
+                guard !didSaveExplicitly else { return }
+                if isNew {
                     if !didDeleteNewDraft {
                         _ = removeLogFromSessionAndDelete(action: "cancel new set")
                     }
-                } else if !didSaveExplicitly {
-                    // Persist current edits when dismissed without tapping Done. Only a brand-new
-                    // empty draft is ever removed automatically; existing sets are always kept.
-                    guard validationError == nil else { return }
-                    if shouldRemoveEmptyDraft {
-                        _ = removeLogFromSessionAndDelete(action: isCardioExercise ? "remove empty cardio set" : "remove empty strength set")
-                        return
-                    }
-                    let snapshot = LogFieldSnapshot(log)
-                    applyDraftFields()
-                    if !PersistenceSave.commit(modelContext, action: "save changes") {
-                        // Never leave unsaved field edits queued on the shared context.
-                        snapshot.restore(to: log)
-                    }
+                    return
+                }
+                guard !didCancelExplicitly, validationError == nil else { return }
+                let snapshot = LogFieldSnapshot(log)
+                applyDraftFields()
+                if !PersistenceSave.commit(modelContext, action: "save changes") {
+                    snapshot.restore(to: log)
                 }
             }
         }
@@ -442,7 +414,6 @@ struct EditExerciseLogView: View {
             log.distanceUnit = log.distance == nil ? nil : distanceUnit
             log.caloriesBurned = WorkoutSetInput.positive(WorkoutSetInput.wholeNumber(caloriesText))
             log.avgHeartRate = WorkoutSetInput.positive(WorkoutSetInput.wholeNumber(heartRateText))
-            // Default values for strength fields
             log.reps = 1
             log.weight = 0
         } else {
@@ -579,8 +550,6 @@ struct EditExerciseLogView: View {
         dismissKeyboard()
         dismiss()
     }
-
-    private func showHistoryForExercise(name: String) { historyExerciseName = name }
 
     private func fetchLatestStrengthSet() -> WorkoutStatistics.LatestStrengthSet? {
         WorkoutStatistics.latestStrengthSet(

@@ -34,13 +34,11 @@ enum HistoryRange: String, CaseIterable, Identifiable {
     }
 
     private func window(relativeTo now: Date, calendar: Calendar) -> Range<Date>? {
-        guard self != .all else { return nil }
-
         let today = calendar.startOfDay(for: now)
         let cutoff: Date?
         switch self {
         case .all:
-            cutoff = nil
+            return nil
         case .days30:
             cutoff = calendar.date(byAdding: .day, value: -29, to: today)
         case .months3:
@@ -271,5 +269,68 @@ private struct HistoryFilterChip: View {
         .accessibilityLabel(title)
         .accessibilityValue(isSelected ? "Selected" : "Not selected")
         .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+enum HistoryChartRange: String, CaseIterable, Identifiable {
+    case days7 = "7 Days"
+    case month1 = "1 Month"
+    case months6 = "6 Months"
+    case year1 = "1 Year"
+    var id: String { rawValue }
+    var days: Int {
+        switch self {
+        case .days7: return 7
+        case .month1: return 30
+        case .months6: return 180
+        case .year1: return 365
+        }
+    }
+
+    func domain(today: Date = Date(), calendar: Calendar = .current) -> ClosedRange<Date> {
+        let midnight = calendar.startOfDay(for: today)
+        let start = calendar.date(byAdding: .day, value: 1 - days, to: midnight) ?? midnight
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight
+        return start...tomorrow
+    }
+}
+
+struct HistoryChartMenu: View {
+    @Binding var selectedRange: HistoryChartRange
+
+    var body: some View {
+        Menu {
+            ForEach(HistoryChartRange.allCases) { r in
+                Button(r.rawValue) { selectedRange = r }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "calendar")
+                Text(selectedRange.rawValue)
+            }
+            .padding(8)
+            .background(AppTheme.secondaryBackgroundColor)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+struct QuickMetric: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondaryTextColor)
+            Text(value)
+                .font(.headline)
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(AppTheme.secondaryBackgroundColor)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

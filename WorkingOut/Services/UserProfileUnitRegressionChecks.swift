@@ -66,6 +66,13 @@ enum UserProfileUnitRegressionChecks {
         try require(unknownStore.needsUnitReview && unknownStore.heightValue == 0 && unknownStore.targetWeight == 0, "newly selected preferences do not reinterpret quarantined measurements on relaunch")
         clear(); unknownStore = load(unknown)
         try require(unknownStore.needsUnitReview, "review requirement survives defaults erasure through its Keychain marker")
+        try require(unknownStore.saveProfile(age: 37, sex: "female", height: 0, heightUnit: "cm", targetWeight: 0, weightUnit: "kg"), "blank review can be deferred")
+        raw = try JSONDecoder().decode(UserProfileStore.Profile.self, from: unknown.data!)
+        try require(raw.heightValue == 180 && raw.targetWeight == 80 && raw.unitReviewRequired == true, "deferral preserves both raw values")
+        try require(unknownStore.saveProfile(age: 37, sex: "female", height: 175, heightUnit: "cm", targetWeight: 0, weightUnit: "kg"), "review height alone")
+        unknownStore = load(unknown)
+        raw = try JSONDecoder().decode(UserProfileStore.Profile.self, from: unknown.data!)
+        try require(unknownStore.needsUnitReview && raw.heightValue == 175 && raw.heightUnit == "cm" && raw.targetWeight == 80 && raw.weightUnit == nil, "partial review retains the untouched weight after reopen")
         try require(unknownStore.saveProfile(age: 37, sex: "female", height: 175, heightUnit: "cm", targetWeight: 70, weightUnit: "kg"), "explicit review can replace unknown measurements")
         raw = try JSONDecoder().decode(UserProfileStore.Profile.self, from: unknown.data!)
         try require(!unknownStore.needsUnitReview && raw.heightValue == 175 && raw.targetWeight == 70 && raw.heightUnit == "cm" && raw.weightUnit == "kg", "review saves values and unit tags together")
@@ -77,6 +84,11 @@ enum UserProfileUnitRegressionChecks {
         failedStore.age = 40
         try require(failedStore.age == 36 && !failedStore.changeMeasurementSystem(to: "imperial") && defaults.string(forKey: "measurementSystem") == "metric", "write failures preserve the visible profile and unit preferences")
         failed.failWrites = false
+        do {
+            _ = try failedStore.changeMeasurementSystem(to: "imperial") { throw CocoaError(.fileWriteUnknown) }
+            try require(false, "a failed history save must propagate")
+        } catch CocoaError.fileWriteUnknown {}
+        try require(defaults.string(forKey: "measurementSystem") == "metric" && load(failed).heightValue == 180, "history save failure restores the previous measurement system")
         try require(failedStore.saveProfile(age: 36, sex: "", height: 180, heightUnit: "cm", targetWeight: 80, weightUnit: "kg"), "retry saves after storage becomes writable")
 
         clear()
@@ -92,7 +104,10 @@ enum UserProfileUnitRegressionChecks {
         let corruptStore = load(corrupt)
         try require(!corruptStore.isAvailable && corrupt.writes == 0 && corrupt.data == Data("invalid-json".utf8), "unreadable payloads are preserved")
         clear()
-        let fresh = load(Item())
+        let freshItem = Item()
+        let fresh = load(freshItem)
+        try require(freshItem.writes == 0, "opening a blank profile never creates a Keychain entry")
+        try require(fresh.saveProfile(age: 0, sex: "", height: 0, heightUnit: "in", targetWeight: 0, weightUnit: "lbs") && freshItem.writes == 0, "blank optional fields do not create empty Keychain entries")
         try require(fresh.isAvailable && !fresh.hasBasicProfile && !fresh.needsUnitReview && fresh.heightValue == 0 && fresh.targetWeight == 0, "a fresh empty profile retains optional onboarding behavior")
         return checks
     }

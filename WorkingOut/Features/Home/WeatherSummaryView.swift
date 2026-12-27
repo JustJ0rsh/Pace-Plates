@@ -9,10 +9,6 @@ struct WeatherSummaryView: View {
         launchConfiguration.stubWeatherSummary ?? vm.summary
     }
 
-    private var displayedErrorText: String? {
-        launchConfiguration.stubWeatherSummary == nil ? vm.errorText : nil
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -43,14 +39,13 @@ struct WeatherSummaryView: View {
                             }
                         }()
                         Text(tempDisplay)
-                            // `.title` is 28pt at the default size and scales with Dynamic Type.
                             .font(.title.weight(.semibold))
                         Text(s.condition)
                             .foregroundStyle(AppTheme.secondaryTextColor)
                     }
                     Spacer()
                 }
-            } else if let err = displayedErrorText {
+            } else if let err = vm.errorText {
                 Text(err)
                     .foregroundStyle(AppTheme.secondaryTextColor)
             } else {

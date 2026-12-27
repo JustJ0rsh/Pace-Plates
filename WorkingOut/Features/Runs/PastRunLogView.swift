@@ -43,7 +43,7 @@ struct PastRunLogView: View {
     }
 
     private var isInputValid: Bool {
-        (distance ?? 0) > 0 && duration > 0
+        date <= Date() && (distance ?? 0) > 0 && duration > 0
     }
 
     var body: some View {
@@ -58,7 +58,7 @@ struct PastRunLogView: View {
                 }
 
                 Section("Details") {
-                    DatePicker("Date", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
 
                     HStack {
                         Text("Distance")
@@ -136,6 +136,7 @@ struct PastRunLogView: View {
     }
 
     private func saveRun() {
+        guard isInputValid else { return }
         guard let distance, isInputValid else { return }
 
         let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)

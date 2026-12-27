@@ -1,5 +1,4 @@
 import Foundation
-import SwiftData
 
 // MARK: - Shared Models
 
@@ -18,6 +17,18 @@ struct SharedExercise: Codable, Identifiable {
     var type: String // "strength" or "cardio"
     var sets: [SharedExerciseSet]
     var muscleGroup: String? // To help map back to definitions if needed
+
+    var fitsLegacyPrecision: Bool {
+        if type == "cardio" {
+            return sets.allSatisfy { set in
+                guard let distance = set.distance else { return true }
+                return set.distanceUnit != nil && Double(String(format: "%.2f", distance)) == distance
+            }
+        }
+        // Legacy strength notes omitted time and rounded all loads except the separately stored first load.
+        guard !sets.contains(where: { ($0.durationSeconds ?? 0) > 0 }) else { return false }
+        return sets.dropFirst().allSatisfy { Double(String(format: "%.1f", $0.weight)) == $0.weight }
+    }
 }
 
 struct SharedExerciseSet: Codable, Identifiable {
@@ -32,22 +43,34 @@ struct SharedExerciseSet: Codable, Identifiable {
     var notes: String?
     var isIsolated: Bool = false
 
-    var effectiveReps: Int {
-        isIsolated ? reps * 2 : reps
-    }
-
     var displayRepsText: String {
         isIsolated ? "\(reps) x 2" : "\(reps) reps"
     }
 }
 
-import UniformTypeIdentifiers
-import CoreTransferable
+extension SharedExerciseSet {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        setNumber = try values.decode(Int.self, forKey: .setNumber)
+        reps = try values.decode(Int.self, forKey: .reps)
+        weight = try values.decode(Double.self, forKey: .weight)
+        weightUnit = try values.decode(String.self, forKey: .weightUnit)
+        durationSeconds = try values.decodeIfPresent(Int.self, forKey: .durationSeconds)
+        distance = try values.decodeIfPresent(Double.self, forKey: .distance)
+        distanceUnit = try values.decodeIfPresent(String.self, forKey: .distanceUnit)
+        notes = try values.decodeIfPresent(String.self, forKey: .notes)
+        // Earlier exports predate per-side reps. A present flag must still be a Boolean.
+        if values.contains(.isIsolated) {
+            isIsolated = try values.decode(Bool.self, forKey: .isIsolated)
+        }
+    }
+}
 
 // MARK: - Import limits
 
 /// Bounds applied to any `SharedWorkoutSession` that originates outside the app
-/// (a `.paceplate` file, a drag/drop payload, or a share link). Shared workouts
+/// through a current or legacy workout file. Shared workouts
 /// are small by construction, so these limits are far above anything the app
 /// itself produces while stopping a crafted payload from exhausting memory or
 /// flooding the template library.
@@ -103,6 +126,13 @@ extension SharedWorkoutSession {
         var copy = self
         copy.title = Self.clampString(title, maxLength: SharedWorkoutLimits.maxTitleLength, fallback: "Shared Workout")
         copy.notes = notes.map { Self.clampString($0, maxLength: SharedWorkoutLimits.maxNotesLength, fallback: "") }
+        // Import deduplicates by name and order. Rank the entire list when clamping would merge distinct blocks.
+        var ranks: [Int: Int] = [:]
+        if exercises.contains(where: { !(0..<SharedWorkoutLimits.maxExercises).contains($0.order) }) {
+            for (rank, order) in Set(exercises.map(\.order)).sorted().enumerated() {
+                ranks[order] = rank
+            }
+        }
         copy.exercises = try exercises.map { exercise in
             guard exercise.sets.count <= SharedWorkoutLimits.maxSetsPerExercise else {
                 throw SharedWorkoutImportError.tooManySets(exercise: exercise.name, count: exercise.sets.count)
@@ -110,7 +140,7 @@ extension SharedWorkoutSession {
             var exercise = exercise
             exercise.name = Self.clampString(exercise.name, maxLength: SharedWorkoutLimits.maxExerciseNameLength, fallback: "Exercise")
             exercise.type = exercise.type == "cardio" ? "cardio" : "strength"
-            exercise.order = max(0, exercise.order)
+            exercise.order = ranks[exercise.order] ?? exercise.order
             exercise.muscleGroup = exercise.muscleGroup.map {
                 Self.clampString($0, maxLength: SharedWorkoutLimits.maxExerciseNameLength, fallback: "Other")
             }
@@ -121,8 +151,12 @@ extension SharedWorkoutSession {
                 set.weight = Self.clampNumber(set.weight, max: SharedWorkoutLimits.maxWeight)
                 set.weightUnit = UnitConverter.canonicalWeightUnit(set.weightUnit)
                 set.durationSeconds = set.durationSeconds.map { min(max(0, $0), SharedWorkoutLimits.maxDurationSeconds) }
+                if let unit = set.distanceUnit {
+                    let normalized = UnitConverter.runDistance(set.distance ?? 0, unit: unit)
+                    set.distanceUnit = UnitConverter.canonicalDistanceUnit(normalized.unit)
+                    if set.distance != nil { set.distance = normalized.value }
+                }
                 set.distance = set.distance.map { Self.clampNumber($0, max: SharedWorkoutLimits.maxDistance) }
-                set.distanceUnit = set.distanceUnit.map(UnitConverter.canonicalDistanceUnit)
                 set.notes = set.notes.map { Self.clampString($0, maxLength: SharedWorkoutLimits.maxNotesLength, fallback: "") }
                 return set
             }
@@ -141,88 +175,37 @@ extension SharedWorkoutSession {
         guard value.isFinite else { return 0 }
         return min(max(0, value), upper)
     }
-}
 
-private enum WorkoutShareFileExtension {
-    static let preferred = "paceandplates"
-    static let legacy = "paceplate"
-    static let olderLegacy = "ppworkout"
-}
-
-extension UTType {
-    static var paceAndPlatesWorkout: UTType {
-        UTType(exportedAs: "com.justj0rsh.paceandplates.ppworkout", conformingTo: .json)
-    }
-    static var paceplate: UTType {
-        UTType(exportedAs: "com.justj0rsh.paceandplates.paceplate", conformingTo: .json)
-    }
-}
-
-extension SharedWorkoutSession: Transferable {
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(contentType: .paceplate) { session in
-            let fileURL = try makeTransferFile(
-                for: session,
-                fileExtension: WorkoutShareFileExtension.preferred,
-                prettyPrinted: true
-            )
-            return SentTransferredFile(fileURL)
-        } importing: { received in
-            try SharedWorkoutSession.decodeUntrusted(try readBoundedFile(received.file))
-        }
-
-        DataRepresentation(contentType: .paceplate) { session in
-            try encodedData(for: session, prettyPrinted: true)
-        } importing: { data in
-            try SharedWorkoutSession.decodeUntrusted(data)
-        }
-
-        // Backward compatibility: also accept legacy .ppworkout
-        DataRepresentation(contentType: .paceAndPlatesWorkout) { session in
-            try encodedData(for: session, prettyPrinted: true)
-        } importing: { data in
-            try SharedWorkoutSession.decodeUntrusted(data)
-        }
-        FileRepresentation(contentType: .paceAndPlatesWorkout) { session in
-            let fileURL = try makeTransferFile(for: session, fileExtension: WorkoutShareFileExtension.olderLegacy)
-            return SentTransferredFile(fileURL)
-        } importing: { received in
-            try SharedWorkoutSession.decodeUntrusted(try readBoundedFile(received.file))
-        }
-    }
-
-    /// Reads a shared-workout file only after confirming it is within the payload
-    /// limit, so an oversized file is rejected without being loaded into memory.
     fileprivate static func readBoundedFile(_ url: URL) throws -> Data {
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-           size > SharedWorkoutLimits.maxPayloadBytes {
-            throw SharedWorkoutImportError.payloadTooLarge
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var payload = Data()
+        let limit = SharedWorkoutLimits.maxPayloadBytes
+        while let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - payload.count)), !chunk.isEmpty {
+            payload.append(chunk)
+            guard payload.count <= limit else { throw SharedWorkoutImportError.payloadTooLarge }
         }
-        return try Data(contentsOf: url)
+        return payload
     }
 
-    fileprivate static func encodedData(for session: SharedWorkoutSession, prettyPrinted: Bool = false) throws -> Data {
-        let encoder = JSONEncoder()
-        if prettyPrinted {
-            encoder.outputFormatting = .prettyPrinted
-        }
-        return try encoder.encode(session)
-    }
-
-    fileprivate static func makeTransferFile(
-        for session: SharedWorkoutSession,
-        fileExtension: String,
-        prettyPrinted: Bool = false
-    ) throws -> URL {
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileName = "\(sanitizedFileStem(for: session.title)).\(fileExtension)"
+    fileprivate func makeTransferFile() throws -> URL {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fileName = "\(Self.sanitizedFileStem(for: title)).paceandplates"
         let fileURL = tempDir.appendingPathComponent(fileName)
-        let data = try encodedData(for: session, prettyPrinted: prettyPrinted)
-        try data.write(to: fileURL, options: .atomic)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .prettyPrinted
+        let data = try encoder.encode(self)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+        do {
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: tempDir)
+            throw error
+        }
         return fileURL
     }
 
-    fileprivate static func sanitizedFileStem(for title: String) -> String {
+    private static func sanitizedFileStem(for title: String) -> String {
         let safeTitle = title
             .components(separatedBy: .init(charactersIn: "/\\?%*|\"<>:"))
             .joined(separator: "_")
@@ -241,14 +224,8 @@ class WorkoutSharingService {
     
     /// Exports a workout session to a temporary file URL
     func exportWorkout(session: WorkoutSession) -> URL? {
-        let sharedSession = convertToShared(session)
-        
         do {
-            return try SharedWorkoutSession.makeTransferFile(
-                for: sharedSession,
-                fileExtension: WorkoutShareFileExtension.preferred,
-                prettyPrinted: true
-            )
+            return try convertToShared(session).makeTransferFile()
         } catch {
             print("Error exporting workout: \(error)")
             return nil

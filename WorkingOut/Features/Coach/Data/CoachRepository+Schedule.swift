@@ -123,9 +123,6 @@ extension CoachRepository {
             newRevision.planID = plan.id; newRevision.documentData = incoming.canonicalData
             newRevision.sourceProgramID = incoming.document.programId; newRevision.sourceRevision = incoming.document.revision
             newRevision.fingerprint = incoming.fingerprint; newRevision.provenance = "reviewed_revision"
-            if let previous = try isolated.fetch(FetchDescriptor<CoachPlanRevision>()).first(where: { $0.id == expectedRevisionID }) {
-                newRevision.exerciseMappingsData = previous.exerciseMappingsData
-            }
             var resolvedMappings = exerciseSelections
             let definitions = try isolated.fetch(FetchDescriptor<ExerciseDefinition>())
             for mapping in exerciseMappings {

@@ -107,6 +107,14 @@ final class CoachRepository {
         return row
     }
 
+    static func uniqueExecution(id: UUID, occurrenceID: UUID, context: ModelContext) throws -> CoachSessionExecution? {
+        let matches = try context.fetch(FetchDescriptor<CoachSessionExecution>(predicate: #Predicate {
+            $0.id == id && $0.plannedSessionID == occurrenceID
+        }))
+        guard matches.count <= 1 else { throw CoachRepositoryError.ambiguousRecord }
+        return matches.first
+    }
+
     static func requireUniqueOccurrences(_ ids: Set<UUID>, among rows: [PlannedSession]) throws {
         let groups = Dictionary(grouping: rows.filter { ids.contains($0.id) }, by: \.id)
         guard groups.values.allSatisfy({ $0.count == 1 }) else { throw CoachRepositoryError.ambiguousRecord }
@@ -242,10 +250,8 @@ final class CoachRepository {
         return result
     }
 
-    func progress(planID: UUID, from start: Date? = nil, through end: Date? = nil) throws -> CoachProgressSummary {
+    static func progress(_ occurrences: [PlannedSession], timeZone zone: TimeZone, from start: Date? = nil, through end: Date? = nil) -> CoachProgressSummary {
         var result = CoachProgressSummary()
-        let occurrences = try occurrences(planID: planID)
-        let zone = occurrences.first.flatMap { $0.plan }.map { Self.timeZone($0) } ?? .current
         let startKey = start.map { Self.civilDate($0, timeZone: zone) }
         let endKey = end.map { Self.civilDate($0, timeZone: zone) }
         let rows = occurrences.filter {
@@ -272,7 +278,6 @@ final class CoachRepository {
         return try JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData)
     }
 
-    /// The one place that looks up a plan's revision by ID.
     static func revision(_ id: UUID, context: ModelContext) throws -> CoachPlanRevision? {
         var descriptor = FetchDescriptor<CoachPlanRevision>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
@@ -409,7 +414,7 @@ final class CoachRepository {
         }
     }
 
-    func activate(planID: UUID, startDate: Date? = nil) throws {
+    func activate(planID: UUID) throws {
         try transaction { isolated in
             let plans = try isolated.fetch(FetchDescriptor<TrainingPlan>())
             guard let plan = plans.first(where: { $0.id == planID }) else { throw CoachRepositoryError.missingRecord }
@@ -423,9 +428,8 @@ final class CoachRepository {
             let remainingTargets = try isolated.fetch(FetchDescriptor<CoachNutritionTargetPeriod>())
                 .filter { $0.endCivilDate == nil || $0.endCivilDate! > today }
             let retainsTargets = !remainingTargets.isEmpty && remainingTargets.allSatisfy { $0.planID == nil || $0.planID == planID }
-            if let startDate { try Self.shiftUnstarted(plan: plan, to: startDate) }
             plan.status = "active"; plan.activatedAt = plan.activatedAt ?? Date(); plan.pausedAt = nil; plan.updatedAt = Date()
-            if isFirstActivation || switchesPlan || startDate != nil || !retainsTargets,
+            if isFirstActivation || switchesPlan || !retainsTargets,
                let revisionID = plan.currentRevisionID,
                let revision = try isolated.fetch(FetchDescriptor<CoachPlanRevision>()).first(where: { $0.id == revisionID }) {
                 let document = try JSONDecoder().decode(CoachPlanDocument.self, from: revision.documentData)
@@ -532,7 +536,11 @@ final class CoachRepository {
             if let issue = Self.executionRecoveryIssue(for: row, revisions: revisions, executions: executions, reviews: reviews) {
                 throw issue
             }
-            if let id = row.executionID, let current = executions.first(where: { $0.id == id && $0.plannedSessionID == row.id }) { return current.id }
+            if let id = row.executionID {
+                let matches = executions.filter { $0.id == id && $0.plannedSessionID == row.id }
+                guard matches.count == 1 else { throw CoachExecutionRecoveryIssue.execution }
+                return id
+            }
             guard row.status == "pending" else { throw CoachRepositoryError.invalidValue("unstarted session") }
             guard row.plan?.status == CoachPlanStatus.active.rawValue else { throw CoachRepositoryError.invalidValue("active program before starting a new session") }
             if let planID = row.plan?.id, let phaseID = row.phaseID {
@@ -550,7 +558,7 @@ final class CoachRepository {
             isolated.insert(execution); row.executionID = execution.id; row.status = "in_progress"
             return execution.id
         }
-        guard let result = try context.fetch(FetchDescriptor<CoachSessionExecution>()).first(where: { $0.id == executionID }) else { throw CoachRepositoryError.missingRecord }
+        guard let result = try Self.uniqueExecution(id: executionID, occurrenceID: occurrenceID, context: context) else { throw CoachRepositoryError.missingRecord }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["coach.session.\(occurrenceID.uuidString)"])
         return result
     }
@@ -559,12 +567,13 @@ final class CoachRepository {
         try requireLocal(); execution.updatedAt = Date(); try context.save()
     }
 
-    func finishExecution(executionID: UUID, status: CoachExecutionStatus, notes: String? = nil, provenance: String = "recorded") throws {
+    func finishExecution(_ execution: CoachSessionExecution, status: CoachExecutionStatus, notes: String? = nil, provenance: String = "recorded") throws {
         guard status != .inProgress else { throw CoachRepositoryError.invalidValue("finished outcome") }
         try requireLocal()
-        guard let execution = try context.fetch(FetchDescriptor<CoachSessionExecution>()).first(where: { $0.id == executionID }) else { throw CoachRepositoryError.missingRecord }
+        let occurrence = try execution.plannedSessionID.map { try Self.uniqueOccurrence(id: $0, context: context) }
+        if let occurrence, occurrence.executionID != execution.id { throw CoachRepositoryError.missingRecord }
         execution.statusRaw = status.rawValue; execution.endedAt = Date(); execution.notes = notes; execution.provenance = provenance; execution.updatedAt = Date()
-        if let id = execution.plannedSessionID, let row = try context.fetch(FetchDescriptor<PlannedSession>()).first(where: { $0.id == id }) {
+        if let row = occurrence {
             row.status = status == .canceled ? "skipped" : status.rawValue
             row.completedAt = status == .canceled ? nil : execution.endedAt
             row.completedWorkoutSessionID = execution.workoutSessionID; row.completedRunningSessionID = execution.runSessionID
@@ -599,17 +608,6 @@ final class CoachRepository {
     static func timeZone(_ plan: TrainingPlan) -> TimeZone { TimeZone(identifier: plan.timeZoneIdentifier) ?? .current }
     private static func normalized(_ name: String) -> String { name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")).split(whereSeparator: \.isWhitespace).joined(separator: " ") }
     private static func activityType(_ template: CoachSessionTemplate) -> String { template.kind == "running" ? "run" : template.kind }
-
-    private static func shiftUnstarted(plan: TrainingPlan, to startDate: Date) throws {
-        let zone = timeZone(plan); var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
-        let oldStart = calendar.startOfDay(for: plan.startDate), newStart = calendar.startOfDay(for: startDate)
-        let days = calendar.dateComponents([.day], from: oldStart, to: newStart).day ?? 0
-        for row in plan.sessions ?? [] where row.status == "pending" && row.executionID == nil {
-            guard let date = calendar.date(byAdding: .day, value: days, to: row.scheduledDate) else { continue }
-            row.scheduledDate = date; row.currentCivilDate = civilDate(date, timeZone: zone); row.scheduleRevision += 1
-        }
-        plan.startDate = startDate; plan.startCivilDate = civilDate(startDate, timeZone: zone)
-    }
 
     private static func activateTargetPeriods(document: CoachPlanDocument, plan: TrainingPlan, context: ModelContext) throws {
         let zone = timeZone(plan)

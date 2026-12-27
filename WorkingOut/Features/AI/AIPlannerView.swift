@@ -14,9 +14,6 @@ struct AIPlannerView: View {
     @AppStorage("distanceUnit") private var distanceUnit: String = "mi"
     @AppStorage("userEquipment") private var userEquipment: String = ""
 
-    // Use Settings-backed goal directly
-    // Lose | maintain | gain
-    // This keeps the AI view in sync with Settings
     @State private var isGenerating: Bool = false
     @State private var showConversation: Bool = false
     @State private var showChat: Bool = false
@@ -78,7 +75,7 @@ struct AIPlannerView: View {
         }
         .sheet(isPresented: $showConversation, onDismiss: { isGenerating = false }) {
             if let req = lastRequest {
-                AIConversationSheet(mode: mode == .plan ? .plan : .ask, request: req)
+                AIConversationSheet(request: req)
             }
         }
         .sheet(isPresented: $showChat, onDismiss: { isGenerating = false }) {
@@ -115,7 +112,7 @@ struct AIPlannerView: View {
         .foregroundColor(AppTheme.textColor)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(AppTheme.toolbarColorScheme, for: .navigationBar)
+        .toolbarColorScheme(AppTheme.preferredColorScheme, for: .navigationBar)
         .tint(AppTheme.accentColor)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .alert("Reset Model Context?", isPresented: $showResetConfirmation) {
@@ -289,19 +286,21 @@ struct AIPlannerView: View {
             HStack(spacing: 8) {
                 Button("Tomorrow") {
                     let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                    TrainingPlanService.shared.move(session, to: tomorrow, context: modelContext)
+                    if !TrainingPlanService.shared.move(session, to: tomorrow, context: modelContext) {
+                        planActionMessage = "Couldn’t move this session. Check the plan and try again."
+                    }
                 }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity)
 
                 Button("Skip") {
-                    TrainingPlanService.shared.mark(session, status: "skipped", context: modelContext)
+                    mark(session, status: "skipped")
                 }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity)
 
                 Button("Complete") {
-                    TrainingPlanService.shared.mark(session, status: "completed", context: modelContext)
+                    mark(session, status: "completed")
                 }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity)
@@ -339,11 +338,21 @@ struct AIPlannerView: View {
         .accessibilityHint("Opens running plan setup and schedule")
     }
 
+    private func mark(_ session: PlannedSession, status: String) {
+        if !TrainingPlanService.shared.mark(session, status: status, context: modelContext) {
+            planActionMessage = "Couldn’t update this session. Check the plan and try again."
+        }
+    }
+
     private func start(_ session: PlannedSession) {
         switch session.activityType {
         case "run":
-            if let sourceID = session.runningPlanSessionID,
-               let source = runningPlanSessions.first(where: { $0.id == sourceID }) {
+            if let sourceID = session.runningPlanSessionID {
+                let matches = runningPlanSessions.filter { $0.id == sourceID }
+                guard matches.count == 1, let source = matches.first else {
+                    planActionMessage = "Couldn’t identify a unique run for this session. Review the running plan."
+                    return
+                }
                 runTrackingRequest = CoachRunTrackingRequest(target: ScheduledRunTarget(session: source))
             } else {
                 runTrackingRequest = CoachRunTrackingRequest(
@@ -359,17 +368,20 @@ struct AIPlannerView: View {
                 )
             }
         case "rest", "recovery":
-            TrainingPlanService.shared.mark(session, status: "completed", context: modelContext)
+            mark(session, status: "completed")
         default:
-            guard let templateID = session.workoutTemplateID,
-                  let template = workoutTemplates.first(where: { $0.id == templateID }) else {
-                planActionMessage = "This session doesn’t have an executable workout yet. Generate the plan again to rebuild it."
+            let matches = workoutTemplates.filter { $0.id == session.workoutTemplateID }
+            guard matches.count == 1, let template = matches.first else {
+                planActionMessage = "Couldn’t identify a unique workout template. Review the saved plan."
                 return
             }
-            startedWorkout = WorkoutTemplateService.shared.createWorkoutFromTemplate(
-                template: template,
-                context: modelContext
-            )
+            do {
+                startedWorkout = try WorkoutTemplateService.shared.createWorkoutFromTemplate(
+                    template: template, context: modelContext
+                )
+            } catch {
+                planActionMessage = "Couldn’t save this workout. Please try again."
+            }
         }
     }
 
@@ -404,14 +416,14 @@ struct AIPlannerView: View {
             let value = distanceUnit == "km" ? meters / 1_000 : meters / 1_609.344
             parts.append("\(value.formatted(.number.precision(.fractionLength(1)))) \(distanceUnit)")
         }
-        if let duration = session.targetDurationSeconds {
-            parts.append("\(Int(duration / 60)) min")
+        if let duration = session.targetDurationSeconds, let minutes = Int(exactly: (duration / 60).rounded()), minutes > 0 {
+            parts.append("\(minutes) min")
         }
-        if let pace = session.targetPaceMinPerMile {
+        if let pace = session.targetPaceMinPerMile, pace > 0 {
             let displayed = distanceUnit == "km" ? pace / 1.609344 : pace
-            let minutes = Int(displayed)
-            let seconds = Int((displayed - Double(minutes)) * 60)
-            parts.append(String(format: "%d:%02d /%@", minutes, seconds, distanceUnit))
+            if let total = Int32(exactly: (displayed * 60).rounded()) {
+                parts.append(String(format: "%d:%02d /%@", total / 60, total % 60, distanceUnit))
+            }
         }
         if let intensity = session.intensityLevel, !intensity.isEmpty {
             parts.append(intensity.capitalized)
@@ -562,18 +574,6 @@ private struct CoachRunTrackingRequest: Identifiable {
     let target: ScheduledRunTarget
 }
 
-private extension WorkoutPlanGenerator.Availability {
-    var description: String {
-        switch self {
-        case .available:
-            return "AI ready"
-        case .unavailable:
-            return "AI unavailable"
-        case .unknown:
-            return "Checking availability…"
-        }
-    }
-}
 
 #Preview {
     NavigationStack { AIPlannerView() }

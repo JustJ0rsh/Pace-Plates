@@ -283,7 +283,7 @@ struct CoachStrengthTemplateEditor: View {
             }
         }.scrollDismissesKeyboard(.interactively).toolbar { EditButton() }
             .sheet(isPresented: $showingCatalog) {
-                ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
+                ExerciseCatalogSheet(context: .coach) { selections, _ in
                     for selection in selections {
                         // Reuses a choice already authored under this key anywhere in the program.
                         add(CoachCatalogChoice.choice(for: selection, existing: existingChoices))
@@ -542,7 +542,7 @@ private struct CoachMovementChoiceEditor: View {
         }.scrollDismissesKeyboard(.interactively).navigationTitle("Movement Choice")
             .onAppear { equipment = choice.equipment.joined(separator: ", ") }
             .sheet(isPresented: $showingCatalog) {
-                ExerciseCatalogSheet(mode: .single, context: .coach) { selections, _ in
+                ExerciseCatalogSheet(context: .coach) { selections, _ in
                     // Relinking adopts the picked movement's identity (an existing authored choice under
                     // that key, else a fresh catalog choice) instead of rewriting the catalog ID of a
                     // key that other sessions may share.

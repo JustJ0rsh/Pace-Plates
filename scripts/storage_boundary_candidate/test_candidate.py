@@ -152,9 +152,19 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(0, adapter.asset_installs)
 
     def test_duplicate_json_keys_nonfinite_numbers_and_invalid_json_are_rejected(self):
-        for raw in ('{"formatVersion":1,"formatVersion":5}', '{"exportedAt":NaN}', '{"exportedAt":1e999}', '{', 'null'):
+        valid = json.dumps(fixture(), separators=(",", ":"))
+        self.assertEqual(fixture(), decode_synthetic_json(valid))
+        for raw in ('{"formatVersion":1,' + valid[1:],
+                    valid.replace('"exportedAt":0', '"exportedAt":NaN'),
+                    valid.replace('"exportedAt":0', '"exportedAt":1e999'), '{', 'null'):
             with self.subTest(raw=raw), self.assertRaises(Rejected):
                 decode_synthetic_json(raw)
+
+    def test_local_coach_can_coexist_with_synced_history(self):
+        mixed = Destination(history_cloud=True)
+        authorize(fixture(coach=True), mixed, Token())
+        with self.assertRaises(Rejected):
+            authorize(fixture(coach=True), Destination(local=False, history_cloud=True), Token())
 
     def test_optional_buckets_may_be_absent_or_null_and_nil_version_is_legacy(self):
         value = fixture(None)
