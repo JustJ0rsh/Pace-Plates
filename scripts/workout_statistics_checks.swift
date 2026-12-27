@@ -179,11 +179,14 @@ struct WorkoutStatisticsChecks {
         try check(duringWrite.map { Set($0.map(\.weight)) } == [1, 95], "a scan during a write reads the last saved sets")
 
         // Each save changes all 40 sets together, as an import does. No scan may see part of one.
+        // The last save waits for the first scan, so the two overlap on a busy machine too.
+        let scanned = OSAllocatedUnfairLock(initialState: false)
         let writer = Task.detached {
             let context = ModelContext(container)
             context.autosaveEnabled = false
             let logs = try context.fetch(FetchDescriptor<ExerciseLog>()).filter { $0.exerciseName == "Swap Press" }
             for step in 2...150 {
+                while step == 150, !scanned.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
                 for log in logs { log.weight = Double(step) }
                 try context.save()
             }
@@ -191,6 +194,7 @@ struct WorkoutStatisticsChecks {
         let scans = Task.detached {
             var latest = 0.0, scans = 0
             while latest < 150 {
+                defer { scanned.withLock { $0 = true } }
                 guard let sets = try ExerciseCatalogStrength.storedSets(in: container)?.filter({ $0.normalizedExerciseName == "swap press" }),
                       sets.count == 1, sets[0].weight >= latest else { return -1 }
                 latest = sets[0].weight
