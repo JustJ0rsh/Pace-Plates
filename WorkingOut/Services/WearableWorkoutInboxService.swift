@@ -649,6 +649,18 @@ enum WearableWorkoutInboxService {
         return mergedCount
     }
 
+    #if DEBUG
+    /// Merges detached rows and returns each merge in order. Ungrouped compares
+    /// every row, so checks can prove that grouping never hides a match.
+    static func consolidateForChecks(
+        _ items: [HealthWorkoutInboxItem], grouped: Bool
+    ) -> [(duplicate: HealthWorkoutInboxItem, canonical: HealthWorkoutInboxItem)] {
+        var merges: [(duplicate: HealthWorkoutInboxItem, canonical: HealthWorkoutInboxItem)] = []
+        _ = consolidate(grouped ? consolidationCandidates(items) : items.map { ($0, 0) }) { merges.append(($0, $1)) }
+        return merges
+    }
+    #endif
+
     private static func importedWorkout(
         from workout: HKWorkout,
         calories: Double?,
