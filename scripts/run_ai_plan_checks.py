@@ -37,7 +37,7 @@ sources = sorted(p for p in (app / 'WorkingOut/Models').glob('*.swift') if '@Mod
 sources += [app / 'WorkingOut' / path for path in [
     'Data/CoachPersistence.swift', 'Models/ScheduledRunTarget.swift', 'Features/Coach/Execution/CoachExecutionState.swift',
     'Features/Coach/Domain/CoachProgramDocument.swift', 'Services/UnitConverter.swift', 'Services/WorkoutStatistics.swift',
-    'Services/HomeHistory.swift', 'Services/ExerciseCatalogStrength.swift', 'Services/ExerciseRecommendationService.swift',
+    'Services/ExerciseCatalogStrength.swift', 'Services/ExerciseRecommendationService.swift',
     'Services/AIPromptBuilder.swift']]
 
 
