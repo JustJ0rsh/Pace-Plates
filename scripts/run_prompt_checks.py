@@ -44,13 +44,16 @@ checked = out / 'CheckedRunAssistantAIService.swift'
 checked.write_text((service + '\n' + (ROOT / 'scripts/run_prompt_checks.swift').read_text()).replace(' Date()', ' RunPromptChecks.now'))
 fixtures = out / 'Fixtures.swift'
 fixtures.write_text('import Foundation\nenum LocalHistoryContinuation { static var activeDirectory: URL? { nil } }\n'
-                    'struct AppLaunchConfiguration { static let current = Self(); let isUITest = false }\n')
+                    'struct AppLaunchConfiguration { static let current = Self(); let isUITest = false }\n'
+                    # StreakService needs this to compile. The prompt never reports to Game Center.
+                    '@MainActor final class GameCenterService {\n    static let shared = GameCenterService()\n    let isCommunityAccessEnabled = false\n'
+                    '    func performWithCommunityConsent<Value>(prepare: (@escaping (Value) -> Void) -> Void, submit: @escaping (Value) -> Void) {}\n}\n')
 
 sources = sorted(p for p in (ROOT / 'WorkingOut/Models').glob('*.swift') if '@Model' in p.read_text())
 sources += [ROOT / 'WorkingOut' / path for path in [
     'Data/CoachPersistence.swift', 'Models/ScheduledRunTarget.swift', 'Features/Coach/Execution/CoachExecutionState.swift',
     'Features/Coach/Domain/CoachProgramDocument.swift', 'Models/RunAssistantProfile.swift', 'Data/RunPlanCatalog.swift',
-    'Services/UnitConverter.swift', 'Services/WorkoutStatistics.swift', 'Services/HomeHistory.swift', 'Services/PersistenceSave.swift',
+    'Services/UnitConverter.swift', 'Services/WorkoutStatistics.swift', 'Services/HomeHistory.swift', 'Services/StreakService.swift', 'Services/PersistenceSave.swift',
     'Services/ReminderService.swift', 'Services/RecordIdentityLookup.swift', 'Services/RunAssistantService.swift', 'Services/AIProviderManager.swift',
     'Services/AIStreamSmoothing.swift']]
 sources += [write_shim(ROOT, out), fixtures, checked]
