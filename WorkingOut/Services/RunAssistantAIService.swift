@@ -216,12 +216,10 @@ final class RunAssistantAIService {
     // MARK: - Prompting
 
     private func buildPrompt(style: String, profile: RunAssistantProfile, context: ModelContext, compact: Bool) async -> String {
-        let runs = ((try? context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\RunningSession.date, order: .reverse)]))) ?? [])
-        let recentRuns = Array(runs.prefix(24)).filter { $0.duration > 0 && $0.distance > 0 }
+        let recentRuns = newest(24, by: \RunningSession.date, in: context).filter { $0.duration > 0 && $0.distance > 0 }
         let calendar = Calendar.current
 
-        let weights = ((try? context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\WeightEntry.date, order: .reverse)]))) ?? [])
-        let latestWeight = weights.first
+        let latestWeight = newest(1, by: \WeightEntry.date, in: context).first
 
         let recentCount = recentRuns.count
         let totalDistanceMiles = recentRuns.reduce(0.0) { $0 + miles(for: $1) }
@@ -236,7 +234,8 @@ final class RunAssistantAIService {
         let localActivityMix = activityMixSummary(from: recentRuns)
 
         let start4Weeks = calendar.date(byAdding: .day, value: -28, to: Date()) ?? Date()
-        let runs4Weeks = runs.filter { $0.date >= start4Weeks && $0.duration > 0 && $0.distance > 0 }
+        let runs4Weeks = ((try? context.fetch(HomeHistory.runs(since: start4Weeks))) ?? [])
+            .filter { $0.duration > 0 && $0.distance > 0 }
         let miles4Weeks = runs4Weeks.reduce(0.0) { $0 + miles(for: $1) }
         let avgWeeklyMiles = miles4Weeks / 4.0
         let activeDays4Weeks = Set(runs4Weeks.map { calendar.startOfDay(for: $0.date) }).count
@@ -357,6 +356,14 @@ Rules:
 - Week over week, push pace slightly faster (harder sessions first) toward the pace goal.
 - Keep easy/recovery slower than tempo/interval while still trending faster over the plan.
 """
+    }
+
+    /// Reads only the newest records, because each run can carry its whole route.
+    private func newest<Model: PersistentModel>(_ count: Int, by date: KeyPath<Model, Date> & Sendable, in context: ModelContext) -> [Model] {
+        var descriptor = FetchDescriptor<Model>(sortBy: [SortDescriptor(date, order: .reverse)])
+        // The store applies the limit before unsaved edits and deletions, so each of those could hide one record.
+        descriptor.fetchLimit = count + context.changedModelsArray.count + context.deletedModelsArray.count
+        return Array(((try? context.fetch(descriptor)) ?? []).prefix(count))
     }
 
     private func isModelContextOverflow(_ error: Error) -> Bool {
