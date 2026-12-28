@@ -520,6 +520,8 @@ class PersistenceController {
         cloudEventObserver?.stop()
         cloudEventObserver = CloudHistoryEventObserver { [weak self] event in
             self?.cloudHistoryStatus.receive(event)
+            // The merge waited for this download, and nothing else may change to start it.
+            if event.kind == .download, event.succeeded { self?.reconcileExerciseLibraryIfNeeded() }
         }
     }
 
@@ -929,14 +931,19 @@ class PersistenceController {
             return SHA256.hash(data: Data(rows.utf8)).map { String(format: "%02x", $0) }.joined()
         }
         guard let before = try? signature() else { return }
-        guard force || UserDefaults.standard.string(forKey: key) != before else { return }
+        // Exercises can arrive before their sets. Merging in the middle of a download would delete a copy
+        // whose sets are still on the way, and unlink them on every device.
+        let waiting = !force && cloudHistoryStatus.isAwaitingDownload
+        let waitingSuffix = "|waiting"
+        let last = UserDefaults.standard.string(forKey: key)
+        guard force || (last != before && !(waiting && last == before + waitingSuffix)) else { return }
         ExerciseLibrary.populateInitialExercises(context: context)
-        deduplicateExerciseDefinitions()
+        if !waiting { deduplicateExerciseDefinitions() }
         ensureDefaultExercisesPresent()
         unifySynonymousExerciseDefinitions()
         guard PersistenceSave.commit(context, action: "maintain exercise library"),
               let after = try? signature() else { return }
-        UserDefaults.standard.set(after, forKey: key)
+        UserDefaults.standard.set(waiting ? after + waitingSuffix : after, forKey: key)
     }
 
     // Re-seed the library definitions if they were removed

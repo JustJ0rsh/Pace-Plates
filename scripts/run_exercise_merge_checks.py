@@ -36,13 +36,13 @@ out.mkdir(parents=True, exist_ok=True)
 sources = sorted(p for p in (ROOT / 'WorkingOut/Models').glob('*.swift') if '@Model' in p.read_text())
 sources += [ROOT / 'WorkingOut' / path for path in [
     'Data/CoachPersistence.swift', 'Models/ScheduledRunTarget.swift', 'Features/Coach/Execution/CoachExecutionState.swift',
-    'Features/Coach/Domain/CoachProgramDocument.swift', 'Services/UnitConverter.swift', 'Services/WorkoutStatistics.swift']]
+    'Features/Coach/Domain/CoachProgramDocument.swift', 'Services/UnitConverter.swift', 'Services/WorkoutStatistics.swift',
+    'Data/CloudHistorySyncState.swift']]
 
 
-def app_merge():
+def app_function(signature):
     """The app's own function, so the check cannot drift from what ships."""
     source = args.source.read_text()
-    signature = '    func deduplicateExerciseDefinitions() -> Int {'
     if source.count(signature) != 1:
         raise SystemExit(f'{args.source}: expected one "{signature.strip()}"')
     start = source.index(signature)
@@ -51,8 +51,10 @@ def app_merge():
 
 
 merge = out / 'AppMerge.swift'
-merge.write_text('import Foundation\nimport SwiftData\n\n// Copied from PersistenceController.swift.\n'
-                 '@MainActor struct AppMerge {\n    let container: CheckedStore\n' + app_merge() + '}\n'
+merge.write_text('import CryptoKit\nimport Foundation\nimport SwiftData\n\n// Copied from PersistenceController.swift.\n'
+                 '@MainActor struct AppMerge {\n    let container: CheckedStore\n    var cloudHistoryStatus = CloudHistorySyncState()\n'
+                 + app_function('    func deduplicateExerciseDefinitions() -> Int {')
+                 + app_function('    func reconcileExerciseLibraryIfNeeded(force: Bool = false) {') + '}\n'
                  'enum LocalHistoryContinuation { static var activeDirectory: URL? { nil } }\n')
 sources += [write_shim(ROOT, out), merge, ROOT / 'scripts/exercise_merge_checks.swift']
 

@@ -27,6 +27,7 @@ struct CloudHistorySyncState: Equatable, Sendable {
     private(set) var lastImportAt: Date?
     private(set) var storeIdentifier: String?
     private var unidentifiedStore = false
+    private var downloadSettled = false
     // Import success cannot establish that a failed export or setup recovered.
     private var resultDates: [Event.Kind: Date] = [:]
     private var failures: [Event.Kind: Failure] = [:]
@@ -35,6 +36,10 @@ struct CloudHistorySyncState: Equatable, Sendable {
     private var restoreScheduled = false
     private var reviewRequested = false
     private(set) var attention: String?
+
+    /// More records may be on their way: no download finished on this launch, one is running, or the last one failed.
+    /// Without a store identity no event can match, so this never waits for one.
+    var isAwaitingDownload: Bool { isEnabled && isCloudBacked && storeIdentifier != nil && !downloadSettled }
 
     var phase: Phase {
         guard isEnabled else { return .disabled }
@@ -65,6 +70,7 @@ struct CloudHistorySyncState: Equatable, Sendable {
         needsRepair = repairPending
         account = accountUnavailable ? .unavailable : .unknown
         lastImportAt = nil
+        downloadSettled = false
         resultDates.removeAll()
         failures.removeAll()
         accountResultAt = nil
@@ -98,10 +104,14 @@ struct CloudHistorySyncState: Equatable, Sendable {
 
     mutating func receive(_ event: Event) {
         guard isEnabled, !isPreparing, isCloudBacked,
-              let storeIdentifier, event.storeIdentifier == storeIdentifier,
-              let completed = event.completedAt,
-              resultDates[event.kind].map({ completed >= $0 }) ?? true else { return }
+              let storeIdentifier, event.storeIdentifier == storeIdentifier else { return }
+        guard let completed = event.completedAt else {
+            if event.kind == .download { downloadSettled = false }
+            return
+        }
+        guard resultDates[event.kind].map({ completed >= $0 }) ?? true else { return }
         resultDates[event.kind] = completed
+        if event.kind == .download { downloadSettled = event.succeeded }
         if !event.succeeded {
             failures[event.kind] = event.failure
             if event.kind == .download { lastImportAt = nil }

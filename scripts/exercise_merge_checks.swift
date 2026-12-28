@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 // Compares the app's exercise merge with the one it replaced, on one phone and on two phones that sync.
-// The runner copies the app's function into AppMerge, so this always tests the shipped code.
+// The runner copies the app's functions into AppMerge, so this always tests the shipped code.
 
 /// Stands in for the main context so a check can make chosen reads or the save fail.
 @MainActor final class CheckedContext {
@@ -77,6 +77,25 @@ import SwiftData
         if changed { _ = PersistenceSave.commit(context, action: "save changes") }
         return removedCount
     }
+}
+
+/// What the app's upkeep needs besides the merge. Each phone brings its own.
+extension AppMerge {
+    final class Marker {
+        var value: String?
+        func string(forKey: String) -> String? { value }
+        func set(_ value: String, forKey: String) { self.value = value }
+    }
+    enum UserDefaults { @MainActor static var standard = Marker() }
+    enum ExerciseLibrary {
+        @MainActor static var runs = 0, missing: (Swift.Set<String>) -> [ExerciseDefinition] = { _ in [] }
+        @MainActor static func populateInitialExercises(context: CheckedContext) {
+            runs += 1
+            missing(Swift.Set((try! context.real.fetch(FetchDescriptor<ExerciseDefinition>())).map(\.name))).forEach(context.real.insert)
+        }
+    }
+    func ensureDefaultExercisesPresent() {}
+    func unifySynonymousExerciseDefinitions() {}
 }
 
 enum Rule: String, CaseIterable {
@@ -265,6 +284,63 @@ struct Copy { var id: UUID, name: String, custom: Bool, sets: Int, snapshot: Str
     }
 }
 
+// MARK: Waiting for the download
+
+@MainActor func checkWaiting() throws {
+    let store = try makeStore("waiting"), used = UUID(), new = UUID()
+    let seed = ModelContext(store)
+    for id in [new, used] { seed.insert(ExerciseDefinition(id: id, name: "Dips", muscleGroup: "Chest")); try seed.save() }
+    var status = CloudHistorySyncState(), time = Date(timeIntervalSince1970: 0)
+    func download(_ finished: Bool, _ succeeded: Bool = true, store: String = "history", kind: CloudHistorySyncState.Event.Kind = .download) {
+        time += 1
+        status.receive(.init(storeIdentifier: store, kind: kind, completedAt: finished ? time : nil, succeeded: finished && succeeded))
+    }
+    func upkeep(force: Bool = false) throws -> Int {
+        let context = CheckedContext(ModelContext(store))
+        AppMerge(container: CheckedStore(mainContext: context), cloudHistoryStatus: status).reconcileExerciseLibraryIfNeeded(force: force)
+        return try ModelContext(store).fetchCount(FetchDescriptor<ExerciseDefinition>())
+    }
+    AppMerge.UserDefaults.standard = .init(); AppMerge.ExerciseLibrary.missing = { _ in [] }; AppMerge.ExerciseLibrary.runs = 0
+    status.openStore(identifier: "history", cloudBacked: true, repairPending: false)
+    status.noteVerifiedHistory(at: time)
+    try check(try upkeep() == 2, "a launch does not merge before a download, even with a saved verification")
+    download(false)
+    try check(try upkeep() == 2 && AppMerge.ExerciseLibrary.runs == 1, "waiting repeats no work while exercises are unchanged")
+    download(true, store: "another"); download(true, kind: .setup); download(true, kind: .upload); download(true, false)
+    try check(try upkeep() == 2, "another store, setup, an upload or a failed download does not end the wait")
+
+    // The sets of the used copy arrive, then the download finishes.
+    let context = ModelContext(store)
+    let set = ExerciseLog(exerciseName: "Dips")
+    context.insert(set)
+    set.exerciseDefinition = try context.fetch(FetchDescriptor<ExerciseDefinition>()).first { $0.id == used }
+    try context.save()
+    try check(try upkeep() == 2, "sets arriving does not end the wait")
+    download(true)
+    try check(try upkeep() == 1, "a finished download ends the wait with nothing else changed")
+    let left = ModelContext(store)
+    try check(try left.fetch(FetchDescriptor<ExerciseDefinition>()).map(\.id) == [used]
+              && left.fetch(FetchDescriptor<ExerciseLog>()).first?.exerciseDefinition?.id == used, "the used copy stays linked")
+    let runs = AppMerge.ExerciseLibrary.runs
+    download(false); _ = try upkeep(); download(true); _ = try upkeep()
+    status.openStore(identifier: "history", cloudBacked: true, repairPending: false); _ = try upkeep()
+    try check(AppMerge.ExerciseLibrary.runs == runs, "later downloads and launches repeat no work")
+
+    func duplicate() throws { seed.insert(ExerciseDefinition(name: "Dips", muscleGroup: "Chest")); try seed.save() }
+    try duplicate(); download(true)
+    status.openStore(identifier: "history", cloudBacked: true, repairPending: false)
+    try check(try upkeep() == 2, "opening the store again waits again")
+    download(true); download(false)
+    try check(try upkeep() == 2, "a running download holds the merge after an earlier one finished")
+    try check(try upkeep(force: true) == 1, "restoring a backup still merges at once")
+    for (name, identifier, cloud) in [("local history", "history", false), ("a store with no identity", nil, true)] as [(String, String?, Bool)] {
+        try duplicate(); status.openStore(identifier: identifier, cloudBacked: cloud, repairPending: false)
+        try check(try upkeep() == 1, "\(name) never waits")
+    }
+    try duplicate(); status = CloudHistorySyncState()
+    try check(try upkeep() == 1, "a store without iCloud never waits")
+}
+
 // MARK: Two phones
 
 /// Each record's newest state, as a CloudKit fetch returns it. `nil` means deleted. A set names its exercise by ID,
@@ -278,8 +354,14 @@ struct Copy { var id: UUID, name: String, custom: Bool, sets: Int, snapshot: Str
 @MainActor final class Phone {
     let store: ModelContainer, rule: Rule, cloud: Cloud
     var known = (exercises: [UUID: Cloud.Exercise](), sets: [UUID: Cloud.Set]()), waiting: [UUID: UUID] = [:]
-    var setsSaved = 0
-    init(_ store: ModelContainer, _ rule: Rule, _ cloud: Cloud) { self.store = store; self.rule = rule; self.cloud = cloud }
+    var setsSaved = 0, status = CloudHistorySyncState(), events = 0.0
+    let marker = AppMerge.Marker()
+    init(_ store: ModelContainer, _ rule: Rule, _ cloud: Cloud) { self.store = store; self.rule = rule; self.cloud = cloud; launch() }
+    func launch() { status.openStore(identifier: "history", cloudBacked: true, repairPending: false) }
+    func downloading(finished: Bool) {
+        events += 1
+        status.receive(.init(storeIdentifier: "history", kind: .download, completedAt: finished ? Date(timeIntervalSince1970: events) : nil, succeeded: finished))
+    }
 
     func add(_ id: UUID, _ name: String, sets: [UUID]) throws {
         let context = ModelContext(store), exercise = ExerciseDefinition(id: id, name: name, muscleGroup: "Chest")
@@ -338,10 +420,20 @@ struct Copy { var id: UUID, name: String, custom: Bool, sets: Int, snapshot: Str
     }
     /// The app adds missing built-ins before it merges.
     func maintain(reseeding names: [String], _ random: inout Random) throws {
-        let present = Swift.Set(try rows().exercises.values.map(\.name))
-        for name in names where !present.contains(name) { try add(random.uuid(), name, sets: []) }
         let context = CheckedContext(ModelContext(store))
-        _ = rule.merge(context)
+        if rule == .old {
+            let present = Swift.Set(try rows().exercises.values.map(\.name))
+            for name in names where !present.contains(name) { try add(random.uuid(), name, sets: []) }
+            _ = rule.merge(context)
+        } else {
+            var fresh = random
+            AppMerge.UserDefaults.standard = marker
+            AppMerge.ExerciseLibrary.missing = { present in
+                names.filter { !present.contains($0) }.map { ExerciseDefinition(id: fresh.uuid(), name: $0, muscleGroup: "Chest") }
+            }
+            AppMerge(container: CheckedStore(mainContext: context), cloudHistoryStatus: status).reconcileExerciseLibraryIfNeeded()
+            random = fresh
+        }
         setsSaved += context.setsSaved
     }
 }
@@ -353,9 +445,11 @@ struct Outcome { var lost: [String: Int] = [:], vanished: Swift.Set<String> = []
     // Sets per exercise on the old phone, then on the new one before iCloud delivers.
     let library = [("used", 4, 0), ("unused", 0, 0), ("used on both", 3, 1), ("tie", 2, 2), ("mostly new", 1, 3), ("only new", 0, 2)]
     enum Arrival: String, CaseIterable { case complete = "everything at once", exercisesFirst = "exercises first", setsFirst = "sets first", halves = "half of each" }
+    // Two downloads means the first one finished without the rest, because the other phone had not uploaded it yet.
+    enum Delivery: String, CaseIterable { case one = "one download", two = "two downloads" }
     enum Order: String, CaseIterable { case newFirst = "new phone first", oldFirst = "old phone first", togetherNew = "both, new uploads first", togetherOld = "both, old uploads first" }
 
-    func play(_ rules: (old: Rule, new: Rule), _ arrival: Arrival, _ order: Order, oldIDSmaller: Bool, reseed: Bool) throws -> Outcome {
+    func play(_ rules: (old: Rule, new: Rule), _ arrival: Arrival, _ delivery: Delivery, _ order: Order, oldIDSmaller: Bool, reseed: Bool) throws -> Outcome {
         try empty(stores.0); try empty(stores.1)
         let cloud = Cloud(), old = Phone(stores.0, rules.old, cloud), new = Phone(stores.1, rules.new, cloud)
         var random = Random(state: 7), outcome = Outcome(), firstHalf = Swift.Set<UUID>(), exerciseOfSet: [UUID: String] = [:]
@@ -372,15 +466,24 @@ struct Outcome { var lost: [String: Int] = [:], vanished: Swift.Set<String> = []
         try old.upload(); try new.upload()
         func maintain(_ phone: Phone) throws { try phone.maintain(reseeding: reseed ? names : [], &random) }
         func firstPart(_ phone: Phone) throws {
+            phone.downloading(finished: false)
             switch arrival {
             case .complete: try phone.download()
             case .exercisesFirst: try phone.download(sets: { _ in false })
             case .setsFirst: try phone.download(exercises: { _ in false })
             case .halves: try phone.download(exercises: firstHalf.contains, sets: firstHalf.contains)
             }
+            if delivery == .two || arrival == .complete { phone.downloading(finished: true) }
+            try maintain(phone)
+            // The app may also be closed and opened again in the middle.
+            if delivery == .one { phone.launch(); try maintain(phone) }
+        }
+        func rest(_ phone: Phone) throws {
+            phone.downloading(finished: false)
+            try phone.download()
+            phone.downloading(finished: true)
             try maintain(phone)
         }
-        func rest(_ phone: Phone) throws { try phone.download(); try maintain(phone) }
         switch order {
         case .newFirst: try firstPart(new); try new.upload(); try rest(new); try new.upload(); try rest(old); try old.upload()
         case .oldFirst: try firstPart(old); try old.upload(); try rest(old); try old.upload(); try rest(new); try new.upload()
@@ -411,13 +514,13 @@ struct Outcome { var lost: [String: Int] = [:], vanished: Swift.Set<String> = []
     for (label, rules) in [("both phones on this version", (old: Rule.new, new: Rule.new)),
                            ("only the new phone on this version", (.old, .new)), ("only the old phone on this version", (.new, .old))] {
         print("\n\(label): sets that lost their exercise / exercises deleted everywhere / sets rewritten, main -> fix")
-        for arrival in Arrival.allCases {
+        for (delivery, arrival) in Delivery.allCases.flatMap({ delivery in Arrival.allCases.map { (delivery, $0) } }) where delivery == .one || arrival != .complete {
             for order in Order.allCases {
                 var totals = (old: [0, 0, 0], new: [0, 0, 0]), loops = (old: 0, new: 0)
                 for oldIDSmaller in [true, false] {
-                    let scene = "\(arrival.rawValue), \(order.rawValue), old phone's IDs \(oldIDSmaller ? "smaller" : "larger")"
+                    let scene = "\(delivery.rawValue), \(arrival.rawValue), \(order.rawValue), old phone's IDs \(oldIDSmaller ? "smaller" : "larger")"
                     func result(_ rules: (old: Rule, new: Rule), reseed: Bool) throws -> Outcome {
-                        try play(rules, arrival, order, oldIDSmaller: oldIDSmaller, reseed: reseed)
+                        try play(rules, arrival, delivery, order, oldIDSmaller: oldIDSmaller, reseed: reseed)
                     }
                     func mainResult(reseed: Bool) throws -> Outcome {
                         let key = scene + String(reseed)
@@ -437,12 +540,12 @@ struct Outcome { var lost: [String: Int] = [:], vanished: Swift.Set<String> = []
                     if !(try result(rules, reseed: true)).settled { loops.new += 1 }
                 }
                 func text(_ values: [Int]) -> String { values.map(String.init).joined(separator: "/") }
-                print("  \(arrival.rawValue), \(order.rawValue): \(text(totals.old)) -> \(text(totals.new))"
+                print("  \(delivery.rawValue), \(arrival.rawValue), \(order.rawValue): \(text(totals.old)) -> \(text(totals.new))"
                       + (loops == (0, 0) ? "" : ", still deleting and adding after 6 rounds in \(loops.old) -> \(loops.new) of 2"))
                 if rules.old == .new && rules.new == .new {
                     try check(loops.new == 0, "two updated phones settle: \(arrival.rawValue), \(order.rawValue)")
-                    if arrival == .complete || arrival == .setsFirst {
-                        try check(totals.new[0] == 0 && totals.new[1] == 0, "nothing is lost once all exercises are there: \(order.rawValue)")
+                    if delivery == .one || arrival == .setsFirst {
+                        try check(totals.new[0] == 0 && totals.new[1] == 0, "nothing is lost: \(delivery.rawValue), \(arrival.rawValue), \(order.rawValue)")
                     }
                 }
             }
@@ -459,6 +562,7 @@ let rounds = 150
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
             try checkOnePhone()
+            try checkWaiting()
             try checkTwoPhones()
             print("\nExercise merge: \(passed) checks passed")
         } catch { print(error); exit(1) }
