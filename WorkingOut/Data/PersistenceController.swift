@@ -520,8 +520,6 @@ class PersistenceController {
         cloudEventObserver?.stop()
         cloudEventObserver = CloudHistoryEventObserver { [weak self] event in
             self?.cloudHistoryStatus.receive(event)
-            // The merge waited for this download, and nothing else may change to start it.
-            if event.kind == .download, event.succeeded { self?.reconcileExerciseLibraryIfNeeded() }
         }
     }
 
@@ -931,19 +929,14 @@ class PersistenceController {
             return SHA256.hash(data: Data(rows.utf8)).map { String(format: "%02x", $0) }.joined()
         }
         guard let before = try? signature() else { return }
-        // Exercises can arrive before their sets. Merging in the middle of a download would delete a copy
-        // whose sets are still on the way, and unlink them on every device.
-        let waiting = !force && cloudHistoryStatus.isAwaitingDownload
-        let waitingSuffix = "|waiting"
-        let last = UserDefaults.standard.string(forKey: key)
-        guard force || (last != before && !(waiting && last == before + waitingSuffix)) else { return }
+        guard force || UserDefaults.standard.string(forKey: key) != before else { return }
         ExerciseLibrary.populateInitialExercises(context: context)
-        if !waiting { deduplicateExerciseDefinitions() }
+        deduplicateExerciseDefinitions()
         ensureDefaultExercisesPresent()
         unifySynonymousExerciseDefinitions()
         guard PersistenceSave.commit(context, action: "maintain exercise library"),
               let after = try? signature() else { return }
-        UserDefaults.standard.set(waiting ? after + waitingSuffix : after, forKey: key)
+        UserDefaults.standard.set(after, forKey: key)
     }
 
     // Re-seed the library definitions if they were removed
@@ -994,22 +987,13 @@ class PersistenceController {
         var changed = false
         
         for (_, items) in groups where items.count > 1 {
-            // Prefer built-ins. Between built-ins, keep the copy most sets already use, so a new
-            // phone doesn't relink and upload the history iCloud just delivered. Break ties by ID,
-            // not fetch order, so two phones don't each delete the copy the other one kept.
-            let builtIns = items.filter { !$0.isUserDefined }
-            var keeper = builtIns.first ?? items[0]
-            // Rows can share an ID after a restore, and those are never told apart below.
-            if builtIns.count > 1, Set(items.map(\.id)).count == items.count,
-               let ranked = try? builtIns.map({ item in
-                   let row = item.persistentModelID
-                   return (item: item, sets: try context.fetchCount(FetchDescriptor<ExerciseLog>(
-                       predicate: #Predicate { $0.exerciseDefinition?.persistentModelID == row })))
-               }) {
-                keeper = ranked.min {
-                    $0.sets == $1.sets ? $0.item.id.uuidString < $1.item.id.uuidString : $0.sets > $1.sets
-                }!.item
-            }
+            // Determine keeper:
+            // 1. Built-in (isUserDefined == false)
+            // 2. If multiple built-ins (unlikely) or all user-defined, pick the one with the most logs (if we could check easily) or just the oldest created (by ID sorting or similar stability).
+            // For now: Prefer built-in, then first one found.
+            
+            let builtIn = items.first(where: { !$0.isUserDefined })
+            let keeper = builtIn ?? items.first!
             
             let toDelete = items.filter { $0.id != keeper.id }
             if toDelete.isEmpty { continue }

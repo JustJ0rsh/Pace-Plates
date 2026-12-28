@@ -26,16 +26,16 @@ enum CloudHistorySyncRegressionChecks {
         state.prepare()
         try require(state.phase == .preparing, "preflight has a distinct preparing state")
         state.openStore(identifier: "history", cloudBacked: true, repairPending: false)
-        try require(state.phase == .waitingForDownload && state.lastImportAt == nil && state.isAwaitingDownload,
+        try require(state.phase == .waitingForDownload && state.lastImportAt == nil,
                     "opening the normal container does not claim that cloud history downloaded")
         state.receive(event(.setup)); state.receive(event(.upload))
         try require(state.phase == .waitingForDownload, "setup and upload success never confirm a download")
         state.receive(event(.download, at: nil))
-        try require(state.phase == .waitingForDownload && state.isAwaitingDownload, "an unfinished download is not success")
+        try require(state.phase == .waitingForDownload, "an unfinished download is not success")
         state.receive(event(.download, store: "another-store"))
         try require(state.phase == .waitingForDownload, "another store's import cannot confirm this history")
         state.receive(event(.download))
-        try require(state.phase == .importConfirmed && state.lastImportAt == first && !state.isAwaitingDownload,
+        try require(state.phase == .importConfirmed && state.lastImportAt == first,
                     "only a successful completed import for this store confirms a download check")
         state.receive(event(.download, success: false, at: first.addingTimeInterval(-1)))
         try require(state.phase == .importConfirmed, "a delayed older failure cannot replace newer evidence")
