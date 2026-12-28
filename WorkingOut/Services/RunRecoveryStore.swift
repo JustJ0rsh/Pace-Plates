@@ -72,12 +72,14 @@ struct RunDatabaseCopySchedule {
 }
 
 /// Serial disk operations preserve save/discard ordering without doing JSON or
-/// file I/O on the UI thread. This local recovery file is excluded from backup.
+/// file I/O on the UI thread. These local recovery files are excluded from backup.
 final class RunRecoveryStore: @unchecked Sendable {
     static let shared = RunRecoveryStore()
     private let queue = DispatchQueue(label: "pace.run-recovery", qos: .utility)
     private let logger = Logger(subsystem: "Jorsh.WorkingOut", category: "run-recovery")
     private let url: URL
+    // The last checkpoint before the current one, in case that file is lost or damaged.
+    private var previousURL: URL { url.deletingLastPathComponent().appendingPathComponent("previous.json") }
 
     init(url: URL? = nil) {
         self.url = url ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -95,6 +97,8 @@ final class RunRecoveryStore: @unchecked Sendable {
                 values.isExcludedFromBackup = true
                 try directoryURL.setResourceValues(values)
                 let data = try JSONEncoder().encode(snapshot)
+                // A rename keeps the old file without writing it again. The first save has none.
+                _ = rename(url.path, previousURL.path)
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
             } catch {
                 logger.error("Could not checkpoint active run: \(error.localizedDescription, privacy: .public)")
@@ -105,27 +109,26 @@ final class RunRecoveryStore: @unchecked Sendable {
 
     func load() async -> RunRecoverySnapshot? {
         await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16 * 1_024 * 1_024,
-                      let data = try? Data(contentsOf: url),
-                      let snapshot = try? JSONDecoder().decode(RunRecoverySnapshot.self, from: data),
-                      snapshot.isValid else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                continuation.resume(returning: snapshot)
-            }
+            queue.async { [self] in continuation.resume(returning: read(url) ?? read(previousURL)) }
         }
+    }
+
+    private func read(_ url: URL) -> RunRecoverySnapshot? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16 * 1_024 * 1_024,
+              let data = try? Data(contentsOf: url),
+              let snapshot = try? JSONDecoder().decode(RunRecoverySnapshot.self, from: data),
+              snapshot.isValid else { return nil }
+        return snapshot
     }
 
     func clear() {
         queue.async { [self] in
-            do {
-                if FileManager.default.fileExists(atPath: url.path) {
-                    try FileManager.default.removeItem(at: url)
+            for file in [previousURL, url] where FileManager.default.fileExists(atPath: file.path) {
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch {
+                    logger.error("Could not remove active run checkpoint: \(error.localizedDescription, privacy: .public)")
                 }
-            } catch {
-                logger.error("Could not remove active run checkpoint: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

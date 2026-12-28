@@ -46,6 +46,8 @@ models = out / 'LegacyModels.swift'
 models.write_text('import SwiftData\nlet legacyModels: [any PersistentModel.Type] = ['
                   + ', '.join(f'{name}.self' for name in legacy_model_types(ROOT)) + ']\n')
 
+# The program's name is also its preferences file, so runs side by side need their own.
+program = out / f'coach-run-checks-{os.getpid()}'
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
 sdk = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], env=env, capture_output=True, text=True, check=True).stdout.strip()
 support = f'{sdk}/System/iOSSupport'
@@ -53,14 +55,14 @@ support = f'{sdk}/System/iOSSupport'
 command = ['xcrun', 'swiftc', '-j8', '-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios26.0-macabi',
            '-Fsystem', f'{support}/System/Library/Frameworks', '-I', f'{support}/usr/lib/swift',
            '-L', f'{support}/usr/lib/swift', '-module-cache-path', str(out / 'module-cache'),
-           *map(str, [*sources, tracker, store, models]), '-o', str(out / 'coach-run-checkpoint-checks')]
+           *map(str, [*sources, tracker, store, models]), '-o', str(program)]
 with (out / 'compile.log').open('w') as log:
     if subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT).returncode:
         sys.exit('Compile failed: ' + str(out / 'compile.log'))
-result = subprocess.run([str(out / 'coach-run-checkpoint-checks')], env=env, capture_output=True, text=True, timeout=120)
+result = subprocess.run([str(program)], env=env, capture_output=True, text=True, timeout=120)
 (out / 'checks.log').write_text(result.stdout + result.stderr)
-subprocess.run(['defaults', 'delete', 'coach-run-checkpoint-checks'], capture_output=True)
-(Path.home() / 'Library/Preferences/coach-run-checkpoint-checks.plist').unlink(missing_ok=True)
+subprocess.run(['defaults', 'delete', program.name], capture_output=True)
+(Path.home() / f'Library/Preferences/{program.name}.plist').unlink(missing_ok=True)
 if result.returncode:
     sys.exit(result.stdout + result.stderr[-2000:])
 match = re.search(r'Coach run checkpoints: (\d+) checks passed; (\d+) database saves in one hour', result.stdout)

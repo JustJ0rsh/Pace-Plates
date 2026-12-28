@@ -43,6 +43,7 @@ struct CoachRunCheckpointChecks {
     static var checks = 0
     static let context = PersistenceController.shared.container.mainContext
     static let file = LocalHistoryContinuation.recoveryFile
+    static let previous = file.deletingLastPathComponent().appendingPathComponent("previous.json")
     static let store = LocalHistoryContinuation.runRecoveryStore!
 
     static func expect(_ condition: Bool, _ message: String) {
@@ -57,6 +58,13 @@ struct CoachRunCheckpointChecks {
     /// A read-only folder keeps the last file but fails every new write, like a full disk.
     static func folder(writable: Bool) {
         try? FileManager.default.setAttributes([.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: file.deletingLastPathComponent().path)
+    }
+    /// Fails every write but still allows renames, which is what a full disk does.
+    static func diskFull(_ full: Bool) {
+        signal(SIGXFSZ, SIG_IGN)
+        var limit = rlimit(); getrlimit(RLIMIT_FSIZE, &limit)
+        limit.rlim_cur = full ? 0 : limit.rlim_max
+        setrlimit(RLIMIT_FSIZE, &limit)
     }
     /// Waits for queued file writes, then for the database saves they may ask for.
     static func settle() async {
@@ -168,18 +176,85 @@ struct CoachRunCheckpointChecks {
         recovered = await waiting.value
         expect(near(recovered.duration, 180), "a locked relaunch waits for the newer file")
 
-        // A damaged, missing or foreign file falls back to the database copy.
-        try Data("damaged".utf8).write(to: file)
+        expect([file, previous].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "each save keeps the checkpoint before it")
+
+        // Losing or damaging one file at any moment costs at most one more checkpoint.
+        let damage: [(String, (URL) throws -> Void)] = [
+            ("missing", { try FileManager.default.removeItem(at: $0) }),
+            ("empty", { try Data().write(to: $0) }),
+            ("truncated", { try Data(contentsOf: $0).dropLast(40).write(to: $0) }),
+            ("damaged", { var bytes = try Data(contentsOf: $0); bytes[bytes.count / 2] = 0; try bytes.write(to: $0) })]
+        var second = 180
+        for (name, harm) in damage {
+            for (target, delay) in [(file, 7), (previous, 14), (file, 14)] {
+                for _ in 0..<(30 + delay) { second += 1; await tick(tracker, second) }
+                let saved = second - delay, kept = target == file ? saved - 15 : saved
+                let good = try [file, previous].map { try Data(contentsOf: $0) }
+                try harm(target)
+                recovered = await relaunch()
+                expect(near(recovered.duration, kept) && recovered.distance == Double(kept) * 3,
+                       "a \(name) \(target.lastPathComponent) must recover \(kept) seconds, not \(recovered.duration)")
+                try good[0].write(to: file); try good[1].write(to: previous)
+                while second % 15 != 0 { second += 1; await tick(tracker, second) }
+            }
+        }
+        // Killed after the rename and before the new file is written.
+        try FileManager.default.removeItem(at: previous)
+        try FileManager.default.moveItem(at: file, to: previous)
         recovered = await relaunch()
-        expect(near(recovered.duration, 120), "a damaged file falls back to the database")
-        try FileManager.default.removeItem(at: file)
+        expect(near(recovered.duration, second), "a kill between the two steps keeps the last checkpoint")
+        // A full disk after a good save: the last file is kept and the database takes over.
+        for _ in 1...30 { second += 1; await tick(tracker, second) }
+        let lastGood = second
+        diskFull(true)
+        for _ in 1...45 { second += 1; await tick(tracker, second) }
+        diskFull(false)
+        let kept = await store.load()
+        expect(near(kept?.duration, lastGood) && near(databaseCopy()?.duration, second), "a full disk keeps the last file and updates the database")
         recovered = await relaunch()
-        expect(near(recovered.duration, 120), "a missing file falls back to the database")
+        expect(near(recovered.duration, second), "recovery after a full disk uses the newer database copy")
+        let folderValues = try file.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey])
+        expect(folderValues.isExcludedFromBackup == true, "both files stay out of the phone's backup")
+
+        // With both files bad, or only another run's file, the database copy is used.
+        let copySecond = second
+        for _ in 1...30 { second += 1; await tick(tracker, second) }
+        try Data("damaged".utf8).write(to: file); try Data().write(to: previous)
+        recovered = await relaunch()
+        expect(near(recovered.duration, copySecond), "two damaged files fall back to the database")
+        try FileManager.default.removeItem(at: file); try FileManager.default.removeItem(at: previous)
+        recovered = await relaunch()
+        expect(near(recovered.duration, copySecond), "two missing files fall back to the database")
         let copy = databaseCopy()!
         store.save(RunRecoverySnapshot(sessionID: UUID(), startDate: copy.startDate, duration: 900, distanceMeters: 1, distanceUnit: "mi",
             activityType: "running", plannedTarget: nil, points: [], recordedAt: Date().addingTimeInterval(9_000)))
         recovered = await relaunch()
-        expect(near(recovered.duration, 120), "another run's file cannot hide this run's database copy")
+        expect(near(recovered.duration, copySecond), "another run's file cannot hide this run's database copy")
+
+        // The shipped app writes no number and one file. Both versions read each other's file.
+        var released = try JSONSerialization.jsonObject(with: JSONEncoder().encode(copy)) as! [String: Any]
+        released["revision"] = nil; released["duration"] = 4_000.0
+        released["recordedAt"] = copy.recordedAt!.addingTimeInterval(60).timeIntervalSinceReferenceDate
+        try JSONSerialization.data(withJSONObject: released).write(to: file)
+        recovered = await relaunch()
+        expect(near(recovered.duration, 4_000), "a file from the shipped app is recovered")
+
+        // Ending a run removes both files, and neither can bring it back.
+        for _ in 1...30 { second += 1; await tick(tracker, second) }
+        let oldFile = try Data(contentsOf: file)
+        tracker.clearCurrentRun(); await settle()
+        expect(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path).isEmpty, "ending a run removes both files")
+        try oldFile.write(to: previous) // what a kill during removal, or an older app version, can leave
+        for execution in try context.fetch(FetchDescriptor<CoachSessionExecution>()) { context.delete(execution) }
+        try context.save()
+        recovered = await relaunch(); await settle()
+        expect(recovered.startDate == nil && !FileManager.default.fileExists(atPath: previous.path), "an ended run cannot come back from the previous file")
+        tracker = try plannedRun(); await settle()
+        expect(!FileManager.default.fileExists(atPath: previous.path), "a new run starts without the last run's file")
+        let started = tracker.startDate
+        try FileManager.default.removeItem(at: file); try oldFile.write(to: previous)
+        recovered = await relaunch()
+        expect(recovered.startDate == started, "only the new run is recovered right after another run")
 
         // An ordinary run never touches the database.
         tracker.clearCurrentRun(); await settle()
@@ -189,6 +264,9 @@ struct CoachRunCheckpointChecks {
         for second in 1...30 { await tick(ordinary, second) }
         let plain = await store.load()
         expect(near(plain?.duration, 30) && databaseCopy()?.revision == untouched, "an ordinary run only uses the file")
+        try FileManager.default.removeItem(at: file)
+        recovered = await relaunch()
+        expect(near(recovered.duration, 15), "an ordinary run also survives losing its newest file")
         ordinary.clearCurrentRun(); await settle()
         cleanUp()
         print("Coach run checkpoints: \(checks) checks passed; \(saves) database saves in one hour")
