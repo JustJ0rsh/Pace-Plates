@@ -71,8 +71,22 @@ struct ExerciseCatalogStrength: Sendable {
 
     /// The same sets from a read-only query for just the columns the rules use, which avoids
     /// building every workout and set as a model. Identical sets are returned once. Returns nil
-    /// when the store is in memory or cannot be opened this way.
+    /// when `storedLogs` cannot read the store.
     static func storedSets(in container: ModelContainer) throws -> [WorkoutStatistics.ConfirmedStrengthSet]? {
+        try storedLogs(in: container, columns: StoredSet.columns, distinct: true,
+                       matching: NSPredicate(format: "workoutSession != nil")) {
+            try Task.checkCancellation()
+            let row = StoredSet($0)
+            guard WorkoutStatistics.countsStatus(row.executionStatusRaw) else { return nil }
+            return WorkoutStatistics.confirmedStrengthSet(
+                row, planned: WorkoutStatistics.isPlanned(row), definitionName: row.definitionName)
+        }
+    }
+
+    /// Chosen columns of the saved sets, in the order they were stored. Edits that are not saved yet
+    /// are missing. Returns nil when the store is in memory or cannot be opened this way.
+    static func storedLogs<Value>(in container: ModelContainer, columns: [NSString], distinct: Bool, matching predicate: NSPredicate,
+                                  _ value: (NSDictionary) throws -> Value?) throws -> [Value]? {
         let histories = container.configurations.filter {
             ($0.schema ?? container.schema).entitiesByName["ExerciseLog"] != nil
         }
@@ -93,16 +107,10 @@ struct ExerciseCatalogStrength: Sendable {
                 return try context.performAndWait {
                     let request = NSFetchRequest<NSDictionary>(entityName: "ExerciseLog")
                     request.resultType = .dictionaryResultType
-                    request.propertiesToFetch = StoredSet.columns
-                    request.returnsDistinctResults = true
-                    request.predicate = NSPredicate(format: "workoutSession != nil")
-                    return try context.fetch(request).compactMap {
-                        try Task.checkCancellation()
-                        let row = StoredSet($0)
-                        guard WorkoutStatistics.countsStatus(row.executionStatusRaw) else { return nil }
-                        return WorkoutStatistics.confirmedStrengthSet(
-                            row, planned: WorkoutStatistics.isPlanned(row), definitionName: row.definitionName)
-                    }
+                    request.propertiesToFetch = columns
+                    request.returnsDistinctResults = distinct
+                    request.predicate = predicate
+                    return try context.fetch(request).compactMap(value)
                 }
             }
         } catch let error as CancellationError {

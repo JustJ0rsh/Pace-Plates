@@ -533,6 +533,15 @@ struct AIConversationSheet: View {
 
     private func fillPlaceholdersIfNeeded(in full: String) -> String {
         // Replace lines like "- Day 1: ..." with simple, data-informed suggestions
+        func isPlaceholder(_ line: String) -> Bool {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            // Match bullets starting with '-' or '•'
+            return (t.hasPrefix("- Day ") || t.hasPrefix("• Day ")) && t.contains("...")
+        }
+        let lines = full.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        // Baselines read every saved set, so skip them when there is nothing to fill in.
+        guard lines.contains(where: isPlaceholder) else { return full }
+
         let baselines = ExerciseRecommendationService.baselines(context: request.modelContext, preferredUnit: request.weightUnit)
         guard !baselines.isEmpty else { return full }
 
@@ -554,15 +563,7 @@ struct AIConversationSheet: View {
             return "\(sa); \(sb); \(sc)"
         }
 
-        let lines = full.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
-        let mapped = lines.map { line -> String in
-            let t = line.trimmingCharacters(in: .whitespaces)
-            // Match bullets starting with '-' or '•'
-            if (t.hasPrefix("- Day ") || t.hasPrefix("• Day ")) && t.contains("...") {
-                return line.replacingOccurrences(of: "...", with: trio())
-            }
-            return line
-        }
+        let mapped = lines.map { isPlaceholder($0) ? $0.replacingOccurrences(of: "...", with: trio()) : $0 }
         return mapped.joined(separator: "\n")
     }
 

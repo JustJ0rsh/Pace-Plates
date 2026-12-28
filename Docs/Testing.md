@@ -37,3 +37,5 @@ xcodebuild test -project "Pace & Plates.xcodeproj" -scheme WorkingOut \
 ```
 
 For layout changes, check both iPhone and iPad. For upgrades, record the starting version, storage layout and whether records survive a second launch. Keep live iCloud sync, real Health data and App Store installation checks separate from simulator results.
+
+After changing what an AI plan reads or how exercise baselines are worked out, run `python3 -B scripts/run_ai_plan_checks.py`. It compares the results with the reads it replaced, on this Mac and in temporary iOS 26.0, 26.5 and 27.0 simulators.
