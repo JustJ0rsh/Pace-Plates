@@ -1,6 +1,7 @@
 import Combine
 import CoreData
 import Foundation
+import Observation
 import SwiftData
 
 /// Bounded reads for Home. After each save SwiftData runs every live query again
@@ -59,15 +60,55 @@ enum HomeHistory {
 
     /// Bounded queries cannot see a change to older history. Local saves and
     /// iCloud imports both post one of these, often both for the same save.
-    static let changes = NotificationCenter.default.publisher(for: ModelContext.didSave)
-        .merge(with: NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange))
-        .map { _ in }
-        .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
-        .eraseToAnyPublisher()
+    /// One refresh covers each 50 ms, so a long import cannot hold it off.
+    static let changes = Deferred {
+        var isWaiting = false
+        return NotificationCenter.default.publisher(for: ModelContext.didSave)
+            .merge(with: NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange))
+            .map { _ in }
+            .receive(on: DispatchQueue.main)
+            .filter { defer { isWaiting = true }; return !isWaiting }
+            .delay(for: .milliseconds(50), scheduler: DispatchQueue.main)
+            .handleEvents(receiveOutput: { isWaiting = false })
+    }
+    .eraseToAnyPublisher()
 
     private static func workouts(limit: Int) -> FetchDescriptor<WorkoutSession> {
         var descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         descriptor.fetchLimit = limit
         return descriptor
+    }
+}
+
+/// Recounts Home's streak off the main thread, one count at a time. A change
+/// during a count starts another after it, so the last count always reads the
+/// last change and an older result can never replace a newer one.
+@MainActor
+@Observable
+final class HomeStreakCounter {
+    struct Request: Equatable {
+        let container: ModelContainer
+        let weekly: Bool
+        let today: Date
+    }
+
+    private(set) var counted: (request: Request, count: Int)?
+    @ObservationIgnored private var latest: Request?
+    @ObservationIgnored private var isOutdated = false
+    @ObservationIgnored private var isCounting = false
+
+    func recount(_ request: Request) async {
+        latest = request
+        isOutdated = true
+        guard !isCounting else { return }
+        isCounting = true
+        defer { isCounting = false }
+        while isOutdated, let request = latest {
+            isOutdated = false
+            let count = await Task.detached(priority: .userInitiated) {
+                try? StreakService.homeStreak(using: ModelContext(request.container), weekly: request.weekly)
+            }.value
+            if let count, request == latest { counted = (request, count) }
+        }
     }
 }

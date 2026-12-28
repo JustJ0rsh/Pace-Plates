@@ -342,6 +342,8 @@ struct HomeView: View {
     // MARK: Helpers to reduce type-check complexity in body
 
     private var today: Date { Calendar.current.startOfDay(for: Date()) }
+    /// Midnight and time zone changes save nothing, so they redraw Home's dates here.
+    @State private var clockRevision = 0
 
     @State private var showStreakCalendar: Bool = false
     
@@ -353,6 +355,7 @@ struct HomeView: View {
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondaryTextColor)
                 HomeStreakText(weekly: streakMode == "weekly", today: today)
+                    .id(clockRevision)
                     .font(.headline)
                     .foregroundColor(AppTheme.textColor)
             }
@@ -563,6 +566,7 @@ struct HomeView: View {
             .padding(.horizontal, AppTheme.padding)
             .padding(.top)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clockRevision += 1 }
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
@@ -640,35 +644,29 @@ struct HomeView: View {
 }
 
 private struct HomeStreakText: View {
-    private struct Request: Hashable {
-        let weekly: Bool
-        let today: Date
-    }
-
     @Environment(\.modelContext) private var modelContext
-    private let request: Request
-    @State private var counted: (request: Request, count: Int)?
+    let weekly: Bool
+    let today: Date
+    @State private var counter = HomeStreakCounter()
     @State private var historyRevision = 0
 
-    init(weekly: Bool, today: Date) { request = Request(weekly: weekly, today: today) }
-
     var body: some View {
-        Text("\(count) \(request.weekly ? "Week" : "Day") Streak")
+        Text("\(count) \(weekly ? "Week" : "Day") Streak")
             .onReceive(HomeHistory.changes) { historyRevision += 1 }
-            .task(id: [AnyHashable(request), AnyHashable(historyRevision)]) {
+            .task(id: [AnyHashable(weekly), AnyHashable(today), AnyHashable(historyRevision)]) {
                 // A long weekly streak reads years of history, so recount it off the main thread.
-                let container = modelContext.container, request = request
-                let count = await Task.detached(priority: .userInitiated) {
-                    try? StreakService.homeStreak(using: ModelContext(container), weekly: request.weekly)
-                }.value
-                if let count, !Task.isCancelled { counted = (request, count) }
+                await counter.recount(request)
             }
+    }
+
+    private var request: HomeStreakCounter.Request {
+        .init(container: modelContext.container, weekly: weekly, today: today)
     }
 
     /// Never show a placeholder: the first count and a mode switch are answered at once.
     private var count: Int {
-        if let counted, counted.request == request { return counted.count }
-        return (try? StreakService.homeStreak(using: modelContext, weekly: request.weekly)) ?? 0
+        if let counted = counter.counted, counted.request == request { return counted.count }
+        return (try? StreakService.homeStreak(using: modelContext, weekly: weekly)) ?? 0
     }
 }
 

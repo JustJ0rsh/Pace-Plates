@@ -13,6 +13,7 @@ import SwiftData
 struct WorkoutStatisticsChecks {
     @MainActor static func main() async throws {
         var count = try WorkoutStatisticsRegressionChecks.run()
+        count += try await WorkoutStatisticsRegressionChecks.runHomeRefresh()
         count += try WorkoutHistorySearchRegressionChecks.run()
         count += try await pickerChecks()
         count += try ExerciseArtChecks.run()

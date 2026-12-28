@@ -1,4 +1,6 @@
 #if DEBUG
+import Combine
+import CoreData
 import Foundation
 import SwiftData
 
@@ -1117,6 +1119,101 @@ enum WorkoutStatisticsRegressionChecks {
             try check(try context.fetch(FetchDescriptor<RunningSession>()).allSatisfy { $0.locations == route },
                       "counting a streak leaves every route in place")
         }
+    }
+
+    /// Home's streak is recounted off the main thread after each change, so it
+    /// must keep up during a stream of saves and always end on the last one.
+    @MainActor static func runHomeRefresh() async throws -> Int {
+        var checks = 0
+        func check(_ value: Bool, _ message: String) throws {
+            checks += 1
+            guard value else { throw Failure.failed(message) }
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("home-refresh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let types: [any PersistentModel.Type] = [ExerciseDefinition.self, WorkoutSession.self, ExerciseLog.self,
+                                                 RunningSession.self, WeightEntry.self]
+        let schema = Schema(types), url = directory.appendingPathComponent("home.store")
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration("home", schema: schema, url: url, cloudKitDatabase: .none)])
+        let context = ModelContext(container)
+        func request(weekly: Bool = false) -> HomeStreakCounter.Request {
+            .init(container: container, weekly: weekly, today: Calendar.current.startOfDay(for: Date()))
+        }
+        func addDay(_ offset: Int) throws {
+            context.insert(RunningSession(date: Calendar.current.date(byAdding: .day, value: -offset, to: Date())!,
+                                          distance: 1, duration: 60))
+            try context.save()
+        }
+
+        var changes = 0
+        let subscription = HomeHistory.changes.sink { changes += 1 }
+        defer { subscription.cancel() }
+        func waitForChange(after seen: Int) async throws -> Bool {
+            for _ in 0..<1_000 where changes == seen { try await Task.sleep(for: .milliseconds(10)) }
+            return changes > seen
+        }
+        for _ in 0..<60 {
+            NotificationCenter.default.post(name: ModelContext.didSave, object: nil)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try check(changes > 0, "a steady stream of saves must not hold off every refresh")
+        let seen = changes
+        NotificationCenter.default.post(name: ModelContext.didSave, object: nil)
+        try check(try await waitForChange(after: seen), "the last save of a stream is always announced")
+
+        let counter = HomeStreakCounter()
+        for offset in 0..<40 {
+            // The save lands while a count is running, at a different point each time.
+            let running = Task { await counter.recount(request()) }
+            try await Task.sleep(for: .microseconds(offset * 50))
+            try addDay(offset)
+            await counter.recount(request())
+            await running.value
+            try check(counter.counted?.count == offset + 1, "a save during a count is counted after it")
+        }
+        let daily = Task { await counter.recount(request()) }
+        await Task.yield()
+        await counter.recount(request(weekly: true))
+        await daily.value
+        try check(counter.counted?.request == request(weekly: true), "a slower daily count must not replace the weekly one")
+        for run in try context.fetch(FetchDescriptor<RunningSession>()) { context.delete(run) }
+        try context.save()
+        await counter.recount(request())
+        try check(counter.counted?.count == 0, "deleting every activity ends the streak")
+
+        // iCloud imports write through their own coordinator on the same file.
+        try addDay(0)
+        try await Task.sleep(for: .milliseconds(200))
+        guard let model = NSManagedObjectModel.makeManagedObjectModel(for: types) else {
+            throw Failure.failed("the import fixture has a model")
+        }
+        let importer = NSPersistentStoreCoordinator(managedObjectModel: model)
+        try importer.addPersistentStore(type: .sqlite, at: url, options: [
+            NSPersistentHistoryTrackingKey: true, NSPersistentStoreRemoteChangeNotificationPostOptionKey: true])
+        let imports = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        imports.persistentStoreCoordinator = importer
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date())!
+        for (expected, change) in [(2, "import"), (1, "imported delete")] {
+            let seen = changes
+            try await imports.perform {
+                if expected == 2 {
+                    let run = NSEntityDescription.insertNewObject(forEntityName: "RunningSession", into: imports)
+                    run.setValue(UUID(), forKey: "id")
+                    run.setValue(yesterday, forKey: "date")
+                } else {
+                    let fetch = NSFetchRequest<NSManagedObject>(entityName: "RunningSession")
+                    fetch.predicate = NSPredicate(format: "date == %@", yesterday as NSDate)
+                    try imports.fetch(fetch).forEach(imports.delete)
+                }
+                try imports.save()
+            }
+            try check(try await waitForChange(after: seen), "an \(change) refreshes Home")
+            await counter.recount(request())
+            try check(counter.counted?.count == expected, "an \(change) reaches the streak")
+        }
+        return checks
     }
 
     /// The streak rule stated over complete newest-first arrays.
