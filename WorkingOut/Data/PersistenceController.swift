@@ -987,13 +987,22 @@ class PersistenceController {
         var changed = false
         
         for (_, items) in groups where items.count > 1 {
-            // Determine keeper:
-            // 1. Built-in (isUserDefined == false)
-            // 2. If multiple built-ins (unlikely) or all user-defined, pick the one with the most logs (if we could check easily) or just the oldest created (by ID sorting or similar stability).
-            // For now: Prefer built-in, then first one found.
-            
-            let builtIn = items.first(where: { !$0.isUserDefined })
-            let keeper = builtIn ?? items.first!
+            // Prefer built-ins. Between built-ins, keep the copy most sets already use, so a new
+            // phone doesn't relink and upload the history iCloud just delivered. Break ties by ID,
+            // not fetch order, so two phones don't each delete the copy the other one kept.
+            let builtIns = items.filter { !$0.isUserDefined }
+            var keeper = builtIns.first ?? items[0]
+            // Rows can share an ID after a restore, and those are never told apart below.
+            if builtIns.count > 1, Set(items.map(\.id)).count == items.count,
+               let ranked = try? builtIns.map({ item in
+                   let row = item.persistentModelID
+                   return (item: item, sets: try context.fetchCount(FetchDescriptor<ExerciseLog>(
+                       predicate: #Predicate { $0.exerciseDefinition?.persistentModelID == row })))
+               }) {
+                keeper = ranked.min {
+                    $0.sets == $1.sets ? $0.item.id.uuidString < $1.item.id.uuidString : $0.sets > $1.sets
+                }!.item
+            }
             
             let toDelete = items.filter { $0.id != keeper.id }
             if toDelete.isEmpty { continue }
