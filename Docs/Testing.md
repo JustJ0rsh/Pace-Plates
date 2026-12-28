@@ -27,6 +27,8 @@ Use a disposable simulator. These tests reset state and seed synthetic history. 
 | Continue with local history, retry a Health write and reopen | [NonblockingHistoryUITests](../WorkingOutUITests/NonblockingHistoryUITests.swift) |
 | Run rows, wearable counts and Files import | [WorkingOutUITests](../WorkingOutUITests/WorkingOutUITests.swift) |
 
+After changing the streaks sent to Game Center, run `python3 -B scripts/run_streak_report_checks.py`. It runs on this Mac and in temporary iOS 26.0, 26.5 and 27.0 simulators.
+
 For a focused command-line check, use `xcrun simctl list devices available` to find the simulator ID and set `SIMULATOR_ID` in your shell. This example checks that editing a set refreshes the picker even when the number of sets stays the same.
 
 ```sh

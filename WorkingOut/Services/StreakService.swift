@@ -53,46 +53,88 @@ enum StreakService {
     }
 
     /// Both streaks start at the most recent recorded activity, even after a gap.
-    static func streaks(using context: ModelContext) -> (daily: Int, weekly: Int) {
-        let calendar = Calendar.current
-        var days = Set<Date>()
-        var weeks = Set<DateComponents>()
-        var latest: Date?
+    /// No achievement needs more than 54 weeks, so older history is not read.
+    /// What cannot be read counts as no activity. That can only shorten a streak, and the next finish counts it again.
+    static func streaks(using context: ModelContext, calendar: Calendar = .current) -> (daily: Int, weekly: Int) {
+        let newestRun = Result { try newestRun(in: context) }
+        let newestWorkout = Result { try newestWorkout(after: try? newestRun.get(), in: context) }
+        guard let latest = [try? newestRun.get(), try? newestWorkout.get()].compactMap({ $0 }).max() else { return (0, 0) }
         func week(of date: Date) -> DateComponents {
             calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: date)
         }
-        func record(_ date: Date) {
-            if days.insert(calendar.startOfDay(for: date)).inserted {
-                weeks.insert(week(of: date))
-            }
-            latest = max(latest ?? date, date)
-        }
 
-        if let workouts = try? context.fetch(FetchDescriptor<WorkoutSession>()) {
-            for workout in workouts where WorkoutStatistics.hasActivity(workout) {
-                record(workout.date)
+        var workouts: [WorkoutSession] = []
+        if case .success = newestWorkout {
+            let start = calendar.date(byAdding: .weekOfYear, value: -weeklyThresholds.max()! - 1, to: latest) ?? .distantPast
+            workouts = (try? context.fetch(FetchDescriptor(predicate: #Predicate { $0.date >= start }))) ?? []
+        }
+        let workoutDays = Dictionary(grouping: workouts) { calendar.startOfDay(for: $0.date) }
+        let workoutWeeks = Dictionary(grouping: workouts) { week(of: $0.date) }
+
+        // A run can hold its whole route. Read four weeks at a time, only where no workout counts, and keep the dates.
+        var runDays = Set<Date>(), runWeeks = Set<DateComponents>(), pagesRead = Set<Int>()
+        func readRuns(near date: Date) {
+            guard case .success = newestRun else { return }
+            let page = 28.0 * 86_400, age = latest.timeIntervalSince(date) / page
+            // 0.3 of a page is over 8 days, so the date's whole week is read even across a page edge.
+            for index in Int(age - 0.3)...Int(age + 0.3) where pagesRead.insert(index).inserted {
+                let end = latest.addingTimeInterval(-page * Double(index)), start = latest.addingTimeInterval(-page * Double(index + 1))
+                autoreleasepool {
+                    let runs = FetchDescriptor<RunningSession>(predicate: #Predicate { $0.date >= start && $0.date <= end })
+                    for run in (try? context.fetch(runs)) ?? [] {
+                        runDays.insert(calendar.startOfDay(for: run.date))
+                        runWeeks.insert(week(of: run.date))
+                    }
+                }
             }
         }
-        if let runs = try? context.fetch(FetchDescriptor<RunningSession>()) {
-            for run in runs { record(run.date) }
+        func isActive(_ date: Date, workouts: [WorkoutSession]?, hasRun: () -> Bool) -> Bool {
+            if hasRun() || workouts?.contains(where: WorkoutStatistics.hasActivity) == true { return true }
+            readRuns(near: date)
+            return hasRun()
         }
-        guard let latest else { return (0, 0) }
 
         var daily = 0
         var day = calendar.startOfDay(for: latest)
-        while days.contains(day) {
+        while daily < dailyThresholds.max()!, isActive(day, workouts: workoutDays[day], hasRun: { runDays.contains(day) }) {
             daily += 1
             guard let previous = calendar.date(byAdding: .day, value: -1, to: day) else { break }
             day = previous
         }
         var weekly = 0
         var cursor = latest
-        while weeks.contains(week(of: cursor)) {
+        while weekly < weeklyThresholds.max()!,
+              isActive(cursor, workouts: workoutWeeks[week(of: cursor)], hasRun: { runWeeks.contains(week(of: cursor)) }) {
             weekly += 1
             guard let previous = calendar.date(byAdding: .weekOfYear, value: -1, to: cursor) else { break }
             cursor = previous
         }
         return (daily, weekly)
+    }
+
+    private static func newestRun(in context: ModelContext) throws -> Date? {
+        var newest = FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        // A limited read can miss unsaved deletions and date changes.
+        newest.fetchLimit = context.hasChanges ? nil : 1
+        return try context.fetch(newest).first?.date
+    }
+
+    /// The newest performed workout, or nil if the run is at least as new.
+    private static func newestWorkout(after run: Date?, in context: ModelContext) throws -> Date? {
+        var newest = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+        var limit = context.hasChanges ? Int.max : 8
+        var checked = Set<PersistentIdentifier>()
+        // Unchecked plans can be newer than the last performed workout, so widen until one counts.
+        while true {
+            newest.fetchLimit = limit
+            let page = try context.fetch(newest)
+            for workout in page where checked.insert(workout.persistentModelID).inserted {
+                if let run, workout.date <= run { return nil }
+                if WorkoutStatistics.hasActivity(workout) { return workout.date }
+            }
+            if page.count < limit { return nil }
+            limit *= 4
+        }
     }
 }
 
