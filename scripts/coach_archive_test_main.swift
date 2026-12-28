@@ -39,6 +39,12 @@ struct BackupFile: Codable, Sendable {
         guard (1...5).contains(formatVersion ?? 1) else { throw CoachHistoryArchive.ArchiveError.invalid("Unsupported backup version") }
         try coach?.validate()
     }
+    func writeRecords(to output: (Data) throws -> Void) throws { try output(JSONEncoder().encode(self)) }
+    static func readRecords(from next: () throws -> Data?) throws -> BackupFile {
+        var data = Data()
+        while let part = try next() { data.append(part) }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
 }
 enum BackupPhysicalGraph {
     static func upgradingLegacy(_ file: BackupFile) throws -> BackupFile { file }

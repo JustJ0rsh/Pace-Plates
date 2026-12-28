@@ -16,6 +16,10 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
 
+### Backup export and restore
+
+`python3 -B scripts/run_backup_size_checks.py` backs up and restores synthetic histories of 1, 4 and 10 years, prints the time and peak memory, and refuses damaged files. Add `--ios 26.0 26.5 27.0` for temporary simulators, or `--against origin/main` to exchange files with an earlier version. `--years 1` is quicker. The longest history needs about 1.5 GB of free disk space.
+
 ## Exercise the UI
 
 Use a disposable simulator. These tests reset state and seed synthetic history. In Xcode, select **WorkingOut**, open the Test navigator with **⌘6** and choose the class or method to run.
