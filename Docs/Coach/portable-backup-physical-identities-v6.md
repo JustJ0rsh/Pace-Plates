@@ -21,3 +21,5 @@ Sets and runs are written and read one row at a time, and run routes are kept in
 Record JSON can be up to 1 GiB. Everything besides routes can be up to 64 MiB, because it is held in memory. App versions from before this change accept record JSON up to 64 MiB. They refuse a larger backup before restoring any records.
 
 A restore still saves everything at once, so that it can't be left half finished. Its memory use therefore grows with the history.
+
+`python3 -B scripts/run_backup_size_checks.py` backs up and restores synthetic histories of 1, 4 and 10 years, prints the time and peak memory, and refuses damaged files. Add `--ios 26.0 26.5 27.0` for temporary simulators, or `--against origin/main` to exchange files with an earlier version. `--years 1` is quicker. The longest history needs about 1.5 GB of free disk space.
