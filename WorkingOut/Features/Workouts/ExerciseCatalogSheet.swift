@@ -689,7 +689,8 @@ struct ExerciseCatalogSheet: View {
                         illustration: .backSquat,
                         equipment: .barbell,
                         size: 40,
-                        animated: true
+                        animated: true,
+                        loops: 2
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Press & hold any exercise")

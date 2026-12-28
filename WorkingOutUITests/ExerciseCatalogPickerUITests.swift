@@ -688,6 +688,41 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
     }
 
+    /// A demo that never stops makes the system redraw the whole picker while nobody touches it.
+    func testPickerTipDemoPlaysThenRests() throws {
+        try XCTSkipUnless(
+            !UIAccessibility.isReduceMotionEnabled && AccessibilitySettings.animatedImagesEnabled,
+            "The demo stays still with these accessibility settings"
+        )
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let tip = app.otherElements["exercise_picker.save_hint"]
+        for visit in 1...2 {
+            XCTAssertTrue(tip.waitForExistence(timeout: 5), app.debugDescription)
+            let thumbnail = CGRect(x: tip.frame.minX + 10, y: tip.frame.midY - 20, width: 40, height: 40)
+            func sample() -> Data? {
+                guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+                let scale = CGFloat(image.width) / app.frame.width
+                let region = thumbnail.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+                return image.cropping(to: region).flatMap { UIImage(cgImage: $0).pngData() }
+            }
+            var last = sample(), moved = false, stillSince = Date()
+            let deadline = Date().addingTimeInterval(15)
+            while Date() < deadline, !moved || Date().timeIntervalSince(stillSince) < 3 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                let next = sample()
+                if next != last { moved = true; stillSince = Date(); last = next }
+            }
+            XCTAssertNotNil(last)
+            XCTAssertTrue(moved, "Visit \(visit): the demo should play")
+            XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(stillSince), 3, "Visit \(visit): the demo should come to rest")
+            attachScreenshot("tip-at-rest-\(visit)")
+            app.buttons["exercise_picker.close"].tap()
+            if visit == 1 { openCatalog(app) }
+        }
+    }
+
     func testFullCatalogQAFiltersIntroBannerMultiSelectLongPressAndAbductorMapping() {
         let app = launchApp()
         defer { app.terminate() }
