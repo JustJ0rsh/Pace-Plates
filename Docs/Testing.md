@@ -16,6 +16,8 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
 
+If you changed how duplicate exercises are merged, run `python3 -B scripts/run_exercise_merge_checks.py`. It compares the merge with the one it replaced on one phone, and on two phones that sync with either version on each. It runs on this Mac and in temporary iOS 26.0, 26.5 and 27.0 simulators.
+
 ## Exercise the UI
 
 Use a disposable simulator. These tests reset state and seed synthetic history. In Xcode, select **WorkingOut**, open the Test navigator with **⌘6** and choose the class or method to run.
