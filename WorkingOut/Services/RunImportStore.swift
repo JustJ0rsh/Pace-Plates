@@ -41,6 +41,14 @@ enum RunImportAction: Equatable {
 
 @MainActor
 enum RunImportStore {
+    /// Which of these Health UUIDs belong to a saved run, without loading any run.
+    static func savedHealthUUIDs(among uuids: Set<String>, context: ModelContext) throws -> Set<String> {
+        // Unlike this, fetchCount does not throw when the store cannot be read.
+        try uuids.filter { uuid in
+            try !context.fetchIdentifiers(FetchDescriptor<RunningSession>(predicate: #Predicate { $0.healthWorkoutUUID == uuid })).isEmpty
+        }
+    }
+
     struct ApplyResult {
         let conflictingRecordCount: Int
         var needsReview: Bool { conflictingRecordCount > 0 }

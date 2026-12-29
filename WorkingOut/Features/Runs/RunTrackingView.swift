@@ -9,6 +9,8 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
     static let shared = RunTracker()
     private var activeSessionID = UUID()
     private var lastCheckpointAt: Date?
+    @ObservationIgnored private var checkpointRevision = 0
+    @ObservationIgnored private var databaseCopy = RunDatabaseCopySchedule()
     private var attemptedRecovery = false
     private var recoveryIdentityKey: String {
         Self.recoveryIdentityKey(for: LocalHistoryContinuation.activeDirectory)
@@ -35,24 +37,34 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         FileManager.default.temporaryDirectory.appendingPathComponent("UITestActiveRun/recovery.json"))
     #endif
 
-    func checkpointRun(force: Bool = false) {
+    func checkpointRun(force: Bool = false, now: Date = Date()) {
         guard let startDate, let recoveryStore else { return }
-        let now = Date()
         guard force || lastCheckpointAt.map({ now.timeIntervalSince($0) >= 15 }) != false else { return }
         lastCheckpointAt = now
         let snapshot = checkpointSnapshot(startDate: startDate, now: now)
         UserDefaults.standard.set(activeSessionID.uuidString, forKey: recoveryIdentityKey)
-        recoveryStore.save(snapshot)
-        if plannedTarget?.canonicalOccurrenceID != nil {
-            Task { @MainActor in
-                guard self.activeSessionID == snapshot.sessionID else { return }
-                if let cutoff = WearableWorkoutInboxService.localDataPurgeCutoffDate, snapshot.startDate <= cutoff { return }
-                try? CoachExecutionCoordinator.mirrorRunCheckpoint(snapshot, context: PersistenceController.shared.container.mainContext)
-            }
+        guard plannedTarget?.canonicalOccurrenceID != nil else { return recoveryStore.save(snapshot) }
+        if databaseCopy.isDue(force: force, intervals: intervalState?.results.count ?? 0, now: now) {
+            recoveryStore.save(snapshot)
+            copyToDatabase(snapshot, now: now)
+        } else {
+            // Without a new file the database copy is the only current one.
+            recoveryStore.save(snapshot) { [weak self] in self?.copyToDatabase(snapshot, now: now) }
+        }
+    }
+
+    private func copyToDatabase(_ snapshot: RunRecoverySnapshot, now: Date) {
+        Task { @MainActor in
+            guard self.activeSessionID == snapshot.sessionID else { return }
+            if let cutoff = WearableWorkoutInboxService.localDataPurgeCutoffDate, snapshot.startDate <= cutoff { return }
+            // A failed save stays due, so the next checkpoint tries again.
+            guard (try? CoachExecutionCoordinator.mirrorRunCheckpoint(snapshot, context: PersistenceController.shared.container.mainContext)) != nil else { return }
+            self.databaseCopy.saved(intervals: snapshot.intervalState?.results.count ?? 0, now: now)
         }
     }
 
     private func checkpointSnapshot(startDate: Date, now: Date) -> RunRecoverySnapshot {
+        checkpointRevision += 1
         let activeDuration = max(0, (pausedAt ?? now).timeIntervalSince(startDate) - pausedDuration)
         let points = Self.downsampleRouteForStorage(route, maxPoints: routePersistMaxPoints, minDistance: routePersistMinDistanceMeters)
         return RunRecoverySnapshot(
@@ -61,7 +73,8 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
             plannedTarget: plannedTarget, points: points.map {
                 .init(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
                       altitude: $0.altitude, timestamp: $0.timestamp)
-            }, intervalState: intervalState, recordedAt: pausedAt ?? now, completedPauses: completedPauses
+            }, intervalState: intervalState, recordedAt: pausedAt ?? now, completedPauses: completedPauses,
+            revision: checkpointRevision
         )
     }
 
@@ -81,16 +94,22 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
 
     @MainActor
     func restoreInterruptedRun(context: ModelContext) async -> Bool {
+        // Health can relaunch the app while the phone is locked. The file cannot be
+        // read until it is unlocked, and the database copy may be older.
+        while !attemptedRecovery, recoveryStore != nil, !UIApplication.shared.isProtectedDataAvailable {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return false }
+        }
         guard !attemptedRecovery, let recoveryStore else { return false }
         attemptedRecovery = true
         let purgeGeneration = WearableWorkoutInboxService.localDataPurgeGeneration
         let externalSnapshot = await recoveryStore.load()
         let backedUpSnapshot = CoachPersistence.isLocal(context) ? (try? CoachExecutionCoordinator.backedUpRunCheckpoint(context: context)) : nil
-        guard let snapshot = externalSnapshot ?? backedUpSnapshot, snapshot.isValid,
+        let activeSession = UserDefaults.standard.string(forKey: recoveryIdentityKey)
+        guard let snapshot = RunRecoverySnapshot.latest(file: externalSnapshot, database: backedUpSnapshot, activeSessionID: activeSession), snapshot.isValid,
               WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(purgeGeneration),
               startDate == nil, !hasRecoverableActivity else { return false }
         let recoveringBackup = externalSnapshot == nil && backedUpSnapshot != nil
-        guard recoveringBackup || UserDefaults.standard.string(forKey: recoveryIdentityKey) == snapshot.sessionID.uuidString else {
+        guard recoveringBackup || activeSession == snapshot.sessionID.uuidString else {
             recoveryStore.clear()
             return false
         }
@@ -111,6 +130,7 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         let now = Date()
         UserDefaults.standard.set(snapshot.sessionID.uuidString, forKey: recoveryIdentityKey)
         activeSessionID = snapshot.sessionID
+        checkpointRevision = snapshot.revision ?? 0
         startDate = snapshot.startDate
         duration = snapshot.duration
         distance = snapshot.distanceMeters
@@ -266,6 +286,8 @@ class RunTracker: NSObject, CLLocationManagerDelegate {
         activeSessionID = UUID()
         intervalState = nil
         lastCheckpointAt = nil
+        checkpointRevision = 0
+        databaseCopy = RunDatabaseCopySchedule()
         route.removeAll()
         distance = 0.0
         duration = 0.0

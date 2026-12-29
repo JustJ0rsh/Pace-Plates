@@ -19,7 +19,7 @@ enum CoachDuplicateBackupRegressionChecks {
             return try ModelContainer(for: schema, configurations: [ModelConfiguration(CoachPersistence.configurationName,
                 schema: schema, url: root.appendingPathComponent(name + ".store"), cloudKitDatabase: .none)])
         }
-        var count = try deduplicationIdentityChecks(store: store("maintenance"))
+        var count = try deduplicationIdentityChecks(store: store("maintenance")) + deduplicationScanChecks(in: store("dedup"))
         func require(_ condition: Bool, _ message: String) throws {
             count += 1
             if !condition { throw CoachRepositoryError.invalidValue("duplicate backup regression: " + message) }
@@ -341,6 +341,66 @@ enum CoachDuplicateBackupRegressionChecks {
         let duplicates = try DataBackupService.duplicateHistory(in: maintenance)
         try require(duplicates.runs.map(\.id) == [runs[0].id], "only the run without inbox or execution links can be removed")
         try require(duplicates.workouts.map(\.id) == [workouts[0].id], "only the workout without inbox or execution links can be removed")
+        return count
+    }
+
+    /// Remove Duplicates over a long history: which rows survive, and how many pairs are compared.
+    private static func deduplicationScanChecks(in container: ModelContainer) throws -> Int {
+        var count = 0
+        func require(_ value: Bool, _ message: String) throws {
+            count += 1
+            if !value { throw CoachRepositoryError.invalidValue("dedup scan regression: " + message) }
+        }
+        let context = ModelContext(container), start = Date(timeIntervalSinceReferenceDate: 0), size = 300
+        context.autosaveEnabled = false
+        // Rows 0..<size are distinct, then each is repeated with a different app ID.
+        // The first run also has a near copy that differs only in its route.
+        for index in 0..<(size * 2) {
+            let day = index % size, date = start.addingTimeInterval(Double(day) * 86_400)
+            context.insert(RunningSession(date: date, distance: 5, duration: 1800, locations: Data([1])))
+            context.insert(WeightEntry(date: date, weight: 80, weightUnit: "kg"))
+            let workout = WorkoutSession(date: date, title: "Synthetic scan", executionStatus: .completed)
+            context.insert(workout)
+            let set = ExerciseLog(reps: 7, weight: 40, weightUnit: "kg")
+            context.insert(set)
+            set.workoutSession = workout
+        }
+        let nearCopy = RunningSession(date: start, distance: 5, duration: 1800, locations: Data([2]))
+        context.insert(nearCopy)
+        try context.save()
+
+        func requireLinear<Row: PersistentModel>(_ rows: [Row], _ key: (Row) -> DataBackupService.DuplicateCandidateKey, _ id: KeyPath<Row, UUID>,
+                                                 _ areDuplicates: (Row, Row) -> Bool) throws {
+            var comparisons = 0
+            let duplicates = DataBackupService.definiteDuplicates(in: rows, sharing: key, id: id, references: []) { comparisons += 1; return areDuplicates($0, $1) }
+            try require(duplicates.count == size, "\(Row.self) repeats are found")
+            try require(comparisons <= rows.count + 2, "\(Row.self) scan compares only candidates, not every pair")
+        }
+        try requireLinear(context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date)])), DataBackupService.DuplicateCandidateKey.init, \.id, DataBackupService.areRunningSessionsDefiniteDuplicates)
+        try requireLinear(context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date)])), DataBackupService.DuplicateCandidateKey.init, \.id, DataBackupService.areWeightEntriesDefiniteDuplicates)
+        try requireLinear(context.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date)])), DataBackupService.DuplicateCandidateKey.init, \.id, DataBackupService.areWorkoutSessionsDefiniteDuplicates)
+
+        // The key is stricter than the judge nowhere: 0.0 and -0.0 are equal, NaN never is, nil is not "".
+        let zero = WeightEntry(date: start, weight: 0), negativeZero = WeightEntry(date: start, weight: -0.0)
+        let unknown = WeightEntry(date: start, weight: .nan), unknownCopy = WeightEntry(date: start, weight: .nan)
+        let blankSource = WeightEntry(date: start, weight: 0); blankSource.sourceHealthSampleID = ""
+        let edge = DataBackupService.definiteDuplicates(in: [zero, unknown, blankSource, negativeZero, unknownCopy],
+            sharing: DataBackupService.DuplicateCandidateKey.init, id: \.id, references: [], areDuplicates: DataBackupService.areWeightEntriesDefiniteDuplicates)
+        try require(edge.count == 1 && edge.first === negativeZero, "only the repeated zero is a duplicate")
+
+        let removed = try DataBackupService.duplicateHistory(in: context)
+        removed.runs.forEach { context.delete($0) }
+        removed.weights.forEach { context.delete($0) }
+        removed.workouts.forEach { context.delete($0) }
+        try context.save()
+        try require(removed.runs.count == size && removed.weights.count == size && removed.workouts.count == size, "every repeat is removed once")
+        let runs = try context.fetch(FetchDescriptor<RunningSession>())
+        try require(runs.count == size + 1 && runs.contains { $0.id == nearCopy.id }, "a run with a different route survives")
+        try require(try context.fetchCount(FetchDescriptor<WeightEntry>()) == size
+            && context.fetchCount(FetchDescriptor<WorkoutSession>()) == size
+            && context.fetchCount(FetchDescriptor<ExerciseLog>()) == size, "one weight, workout and set remain per day")
+        let again = try DataBackupService.duplicateHistory(in: context)
+        try require(again.runs.isEmpty && again.weights.isEmpty && again.workouts.isEmpty, "a second scan removes nothing")
         return count
     }
 

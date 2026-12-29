@@ -8,6 +8,8 @@ struct ExerciseThumbnailView: View {
     let equipment: ExerciseEquipment
     var size: CGFloat = 52
     var animated: Bool = false
+    /// A finite count lets the screen stop redrawing once the demo has played.
+    var loops: Float = .infinity
     // Nil follows the system settings until someone explicitly plays or pauses a demo.
     var playbackOverride: Bool? = nil
 
@@ -77,7 +79,7 @@ struct ExerciseThumbnailView: View {
                 if animated, illustration.hasFormPreview, playbackOverride != nil || (!reduceMotion && autoPlayImages) {
                     ExercisePlayback(
                         illustration: illustration, size: size, pixels: min(pixels, 256),
-                        isLight: isLightTheme, poster: image, paused: playbackOverride == false
+                        isLight: isLightTheme, poster: image, paused: playbackOverride == false, loops: loops
                     )
                     .id(illustration)
                 } else {
@@ -112,6 +114,7 @@ private struct ExercisePlayback: View {
     let isLight: Bool
     let poster: UIImage
     let paused: Bool
+    let loops: Float
     @Environment(\.displayScale) private var displayScale
     @State private var decoded: DecodedExerciseAnimation?
 
@@ -122,7 +125,7 @@ private struct ExercisePlayback: View {
                 ExerciseAnimationLayer(
                     animation: decoded,
                     cacheKey: "\(illustration.rawValue)/\(pixels)",
-                    scale: displayScale, paused: paused
+                    scale: displayScale, paused: paused, loops: loops
                 )
                 .padding(size * 0.04)
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.20, style: .continuous))
@@ -268,6 +271,7 @@ private struct ExerciseAnimationLayer: UIViewRepresentable {
     let cacheKey: String
     let scale: CGFloat
     let paused: Bool
+    let loops: Float
 
     final class HostView: UIView {
         let imageLayer = CALayer()
@@ -292,7 +296,7 @@ private struct ExerciseAnimationLayer: UIViewRepresentable {
             CATransaction.commit()
         }
 
-        func configure(animation: DecodedExerciseAnimation, key: String, scale: CGFloat) {
+        func configure(animation: DecodedExerciseAnimation, key: String, scale: CGFloat, loops: Float) {
             imageLayer.contentsScale = scale
             guard currentKey != key || imageLayer.animation(forKey: "exerciseAnimation") == nil else {
                 return
@@ -306,7 +310,7 @@ private struct ExerciseAnimationLayer: UIViewRepresentable {
             keyframe.keyTimes = animation.keyTimes
             keyframe.duration = animation.totalDuration
             keyframe.calculationMode = .discrete
-            keyframe.repeatCount = .infinity
+            keyframe.repeatCount = loops
             keyframe.isRemovedOnCompletion = false
             imageLayer.add(keyframe, forKey: "exerciseAnimation")
         }
@@ -336,13 +340,13 @@ private struct ExerciseAnimationLayer: UIViewRepresentable {
 
     func makeUIView(context: Context) -> HostView {
         let view = HostView()
-        view.configure(animation: animation, key: cacheKey, scale: scale)
+        view.configure(animation: animation, key: cacheKey, scale: scale, loops: loops)
         view.setPaused(paused)
         return view
     }
 
     func updateUIView(_ uiView: HostView, context: Context) {
-        uiView.configure(animation: animation, key: cacheKey, scale: scale)
+        uiView.configure(animation: animation, key: cacheKey, scale: scale, loops: loops)
         uiView.setPaused(paused)
     }
 

@@ -759,10 +759,12 @@ struct CoachBackupGraph: Codable, Sendable {
         }
         let existingPlannedSession = try context.fetch(FetchDescriptor<PlannedSession>())
         let idsPlannedSession = Set(existingPlannedSession.map(\.id))
+        // Every plan is inserted above, so one fetch serves all sessions. The first fetched wins.
+        let plansByID = Dictionary(try context.fetch(FetchDescriptor<TrainingPlan>()).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for snapshot in plannedSessions where !idsPlannedSession.contains(snapshot.id) {
             let model = PlannedSession(title: snapshot.title, activityType: snapshot.activityType, scheduledDate: snapshot.scheduledDate, weekIndex: snapshot.weekIndex, dayIndex: snapshot.dayIndex)
             snapshot.apply(to: model)
-            model.plan = try context.fetch(FetchDescriptor<TrainingPlan>()).first { $0.id == snapshot.planID }
+            model.plan = snapshot.planID.flatMap { plansByID[$0] }
             context.insert(model)
         }
         guard CoachPersistence.isLocal(context) else { return }

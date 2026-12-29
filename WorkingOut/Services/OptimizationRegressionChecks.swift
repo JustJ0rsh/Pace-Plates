@@ -38,6 +38,7 @@ struct OptimizationRegressionChecksView: View {
         try checkHealthSaveNotice()
         try checkBackgroundTracking()
         try RunPlanRegressionChecks.run()
+        try WatchSyncRegressionChecks.run()
         try await RestoredRecordConsumerRegressionChecks.run()
         let source = PersistenceController(inMemory: true, cloudKitMode: .none)
         let context = source.container.mainContext

@@ -432,18 +432,27 @@ final class WorkoutPlanGenerator {
             return calendar.date(from: comps) ?? calendar.startOfDay(for: Date())
         }()
 
-        // The compact chat prompt uses only experience, latest weight and recent running stats.
+        // Load only the days the prompt uses. Every run can carry its whole route.
         var runQuery = FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         var weightQuery = FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        if mode == .ask {
-            runQuery.predicate = #Predicate<RunningSession> { $0.date >= start }
+        var workoutQuery = FetchDescriptor<WorkoutSession>()
+        // While edits are unsaved, a bounded read can order equal dates differently from a full one.
+        if mode == .ask || !context.hasChanges {
+            let runStart = mode == .plan ? min(start, startOfWeek) : start
+            runQuery.predicate = #Predicate { $0.date >= runStart }
             weightQuery.fetchLimit = 1
+            workoutQuery.predicate = #Predicate { $0.date >= start }
         }
-        let workouts = mode == .plan ? (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? [] : []
+        let workouts = mode == .plan ? (try? context.fetch(workoutQuery)) ?? [] : []
         let now = Date()
         let runs = ((try? context.fetch(runQuery)) ?? []).filter { $0.isRunningActivity && $0.date <= now }
         let exerciseDefs = mode == .plan ? (try? context.fetch(FetchDescriptor<ExerciseDefinition>())) ?? [] : []
-        let weights = (try? context.fetch(weightQuery)) ?? []
+        var weights = (try? context.fetch(weightQuery)) ?? []
+        if mode == .plan, weights.isEmpty {
+            // SwiftData leaves out an unreadable entry, which may have been the one asked for.
+            weightQuery.fetchLimit = nil
+            weights = (try? context.fetch(weightQuery)) ?? []
+        }
 
         let recentWorkouts = workouts.filter { $0.date >= start }
         let recentRuns = mode == .plan ? runs.filter { $0.date >= start } : runs

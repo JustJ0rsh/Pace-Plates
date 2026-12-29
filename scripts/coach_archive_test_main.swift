@@ -38,6 +38,12 @@ struct BackupFile: Codable, Sendable {
         guard (1...5).contains(formatVersion ?? 1) else { throw CoachHistoryArchive.ArchiveError.invalid("Unsupported backup version") }
         try coach?.validate()
     }
+    func writeRecords(to output: (Data) throws -> Void) throws { try output(JSONEncoder().encode(self)) }
+    static func readRecords(from next: () throws -> Data?) throws -> BackupFile {
+        var data = Data()
+        while let part = try next() { data.append(part) }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
 }
 enum BackupPhysicalGraph {
     static func upgradingLegacy(_ file: BackupFile) throws -> BackupFile { file }
@@ -187,6 +193,18 @@ enum BackupPhysicalGraph {
         let thumbImage = CGImageSourceCreateImageAtIndex(thumbSource, 0, nil)!
         try check(max(thumbImage.width, thumbImage.height) == 512, "Bounded thumbnail generated")
         try check(CoachPhotoStore.digest(Data(contentsOf: photo.stagedURL)) == photo.digest, "Retained image digest matches pixels")
+        // A backup carries only the retained image, so restored rows rebuild the small one in memory.
+        func rebuiltSize(_ data: Data) -> (width: Int, height: Int)? {
+            CoachPhotoStore.thumbnailData(from: data).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
+                .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }.map { ($0.width, $0.height) }
+        }
+        let filesBefore = try FileManager.default.subpathsOfDirectory(atPath: CoachPersistence.directory.path).sorted()
+        let rebuilt = rebuiltSize(try Data(contentsOf: photo.stagedURL))
+        try check(rebuilt.map { $0.height == thumbImage.height && abs($0.width - thumbImage.width) <= 1 } == true, "Restored photo decodes at thumbnail size")
+        let sideways = rebuiltSize(try Data(contentsOf: imageURL))
+        try check(sideways.map { $0.height == 512 && $0.width < $0.height } == true, "Rebuilt thumbnail respects orientation")
+        try check(CoachPhotoStore.thumbnailData(from: Data("not an image".utf8)) == nil && CoachPhotoStore.thumbnailData(from: Data()) == nil, "Damaged original has no thumbnail")
+        try check(try FileManager.default.subpathsOfDirectory(atPath: CoachPersistence.directory.path).sorted() == filesBefore, "Rebuilding a thumbnail writes no file")
         try check(!CoachPhotoStore.isSafeAssetKey("../../\(key)"), "Photo paths constrained")
         print("Coach archive: \(checks) checks passed")
     }

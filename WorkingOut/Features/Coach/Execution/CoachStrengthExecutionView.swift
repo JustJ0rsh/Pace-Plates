@@ -10,6 +10,7 @@ struct CoachStrengthExecutionView: View {
     @State private var snapshot = CoachExecutionSnapshot()
     @State private var editing: SetEditorRequest?
     @State private var error: String?
+    @State private var historyError: String?
     @Environment(\.dismiss) private var dismiss
     @State private var closeSave = WorkoutSaveBoundary()
     @State private var didLoad = false
@@ -106,8 +107,8 @@ struct CoachStrengthExecutionView: View {
                 .disabled(!didLoad)
             }
         }
-        .task { load() }
-        .sheet(item: $editing) { request in
+        .task { await load() }
+        .sheet(item: $editing, onDismiss: showHistoryError) { request in
             NavigationStack {
                 CoachSetEditor(request: request) { result in
                     guard didLoad else { throw CoachRepositoryError.missingRecord }
@@ -132,25 +133,26 @@ struct CoachStrengthExecutionView: View {
         } message: { Text(error ?? "") }
     }
     private func result(_ exercise: String, _ set: String) -> CoachSetResult? { snapshot.setResults.first { $0.exerciseID == exercise && $0.setID == set } }
-    private func load() {
+    private func load() async {
         didLoad = false
+        let shown = previous
         do {
             snapshot = try CoachExecutionCoordinator.snapshot(execution)
             didLoad = true
-            var descriptor = FetchDescriptor<CoachSessionExecution>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
-            descriptor.predicate = #Predicate { $0.statusRaw == "completed" }
-            let history = try context.fetch(descriptor).filter { $0.startedAt < execution.startedAt }
-            let priorResults = try history.map { try CoachExecutionCoordinator.snapshot($0).setResults }
-            previous = prescription.exercises.flatMap { exercise in
-                priorResults.first(where: { results in results.contains { comparable($0, to: exercise) } })?
-                    .filter { comparable($0, to: exercise) } ?? []
-            }
-        } catch { self.error = error.localizedDescription }
+            try await CoachPreviousResults(exercises: prescription.exercises, before: execution.startedAt)
+                .load(in: context) { previous = $0 }
+        } catch {
+            guard !Task.isCancelled else { return }
+            previous = shown
+            historyError = error.localizedDescription
+            if editing == nil { showHistoryError() }
+        }
     }
-    private func comparable(_ result: CoachSetResult, to exercise: CoachStrengthExercise) -> Bool {
-        result.state == .completed && result.performedExerciseID == exercise.exercise.key
-            && result.equipment == exercise.exercise.equipment.sorted().joined(separator: ",")
-            && result.repCounting == exercise.prescriptionBasis.rawValue && result.loadBasis == exercise.loadBasis.rawValue
+    /// History can finish loading while a set is being edited. Its alert waits for the editor to close.
+    private func showHistoryError() {
+        guard let historyError else { return }
+        error = historyError
+        self.historyError = nil
     }
     private func save() {
         guard didLoad else { return }

@@ -23,6 +23,7 @@ final class RunningSession {
     
     // If imported from Health, store the HKWorkout UUID to prevent duplicates and allow deletions
     var healthWorkoutUUID: String? = nil
+    /// Fallback for `CardioHealthAttemptStore`; no longer written, kept for the CloudKit schema.
     var healthDistanceLastAttemptAt: Date? = nil
 
     // A second wearable can record the same activity with richer metrics. Keep

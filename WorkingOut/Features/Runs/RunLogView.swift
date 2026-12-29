@@ -517,7 +517,7 @@ struct RunLogView: View {
                     restorePersistedForcedEnrichment()
                     if UserDefaults.standard.bool(forKey: "runsPendingHealthImport") {
                         UserDefaults.standard.set(false, forKey: "runsPendingHealthImport")
-                        importHealthRuns(limit: forcedHealthImportLimit, force: true)
+                        importHealthRuns(limit: forcedHealthImportLimit, force: true, fromObserver: true)
                     }
                     // Permissions are requested in the tracking/import flows
                     // that need them, rather than when browsing run history.
@@ -795,11 +795,9 @@ struct RunLogView: View {
 
     private func reconcileAssistantPlanCompletions() {
         guard let activePlan = RunAssistantService.shared.activePlan(context: modelContext) else { return }
-        guard let sessions = try? fetchRunningSessions() else {
+        if !RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, context: modelContext) {
             lastReconciledPlanID = nil
-            return
         }
-        RunAssistantService.shared.reconcileCompletions(activePlan: activePlan, runs: sessions, context: modelContext)
     }
 
     // MARK: - Steps and Calories helpers
@@ -822,8 +820,9 @@ struct RunLogView: View {
     }
 
     // MARK: - HealthKit import
-    private func importHealthRuns(limit: Int? = nil, force: Bool = false) {
+    private func importHealthRuns(limit: Int? = nil, force: Bool = false, fromObserver: Bool = false) {
         guard shouldImportHealthRuns(force: force) else { return }
+        let stopsWithoutChanges = fromObserver && !shouldImportHealthRuns(force: false)
         let expectedPurgeGeneration = WearableWorkoutInboxService.localDataPurgeGeneration
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
             expectedPurgeGeneration, context: modelContext
@@ -834,7 +833,8 @@ struct RunLogView: View {
             let result = await CardioWorkoutInboxService.sync(
                 context: modelContext,
                 pageLimit: effectiveLimit,
-                requestAuthorization: force
+                requestAuthorization: force,
+                stopsWithoutChanges: stopsWithoutChanges
             )
             guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(
                 expectedPurgeGeneration, context: modelContext
@@ -844,7 +844,7 @@ struct RunLogView: View {
             if !force && result.needsHealthPermission { return }
             if let errorMessage = result.errorMessage {
                 saveErrorMessage = "Cardio inbox refresh failed: \(errorMessage)"
-            } else {
+            } else if !result.stoppedEarly {
                 runsLastHealthImportAt = Date().timeIntervalSince1970
             }
         }
@@ -867,7 +867,7 @@ struct RunLogView: View {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 UserDefaults.standard.set(false, forKey: "runsPendingHealthImport")
-                importHealthRuns(limit: forcedHealthImportLimit, force: true)
+                importHealthRuns(limit: forcedHealthImportLimit, force: true, fromObserver: true)
             }
         }
     }
@@ -875,9 +875,9 @@ struct RunLogView: View {
     private func shouldImportHealthRuns(force: Bool) -> Bool {
         if force { return true }
 
-        let now = Date().timeIntervalSince1970
-        let minInterval: TimeInterval = 60 * 60 // 1 hour
-        return now - runsLastHealthImportAt >= minInterval
+        // Also due when the clock was set back, or observer syncs would keep stopping early.
+        return CardioHealthRefreshPolicy.isDue(
+            lastAttempt: Date(timeIntervalSince1970: runsLastHealthImportAt), now: Date(), interval: 60 * 60)
     }
 
     @MainActor
@@ -885,8 +885,8 @@ struct RunLogView: View {
         let persisted = persistedForcedEnrichmentUUIDs()
         guard !persisted.isEmpty else { return }
 
-        guard let sessions = try? fetchRunningSessions() else { return }
-        let linked = persisted.intersection(sessions.compactMap(\.healthWorkoutUUID))
+        // A failed read must not look like "not saved", which would drop pending work.
+        guard let linked = try? RunImportStore.savedHealthUUIDs(among: persisted, context: modelContext) else { return }
         if linked != persisted { updatePersistedForcedEnrichmentUUIDs(linked) }
 
         let retryUUIDs = linked.subtracting(activeForcedEnrichmentUUIDs)
@@ -1460,6 +1460,7 @@ struct RunSessionDetailView: View {
 
     @State private var decodedCoordinates: [RunCoordinate] = []
     @State private var cachedSegments: [RouteRenderSegment] = []
+    @State private var elevationProfile: ElevationProfile?
     // True from the moment a route needs decoding until the background
     // preparation lands, so the tile shows a spinner instead of flashing the
     // "No Route Recorded" empty state.
@@ -1621,6 +1622,7 @@ struct RunSessionDetailView: View {
                     session: session,
                     calories: calories,
                     fullCoordinates: decodedCoordinates,
+                    elevationProfile: elevationProfile,
                     heartRateSamples: heartRateSamples,
                     isLoadingHeartRate: isLoadingHeartRate
                 )
@@ -1681,7 +1683,7 @@ struct RunSessionDetailView: View {
                         // Get the HKWorkout from the UUID
                         if let workout = try await HealthKitManager.shared.workoutForUUID(uuid) {
                             let samples = try await HealthKitManager.shared.heartRateSamples(for: workout)
-                            heartRateSamples = samples
+                            heartRateSamples = ChartThinning.thin(samples, time: \.timestamp, value: \.bpm)
                         }
                     } catch {
                         print("Failed to fetch heart rate samples: \(error)")
@@ -1712,6 +1714,7 @@ struct RunSessionDetailView: View {
         guard !locations.isEmpty else {
             decodedCoordinates = []
             cachedSegments = []
+            elevationProfile = nil
             isPreparingRoute = false
             return
         }
@@ -1727,6 +1730,7 @@ struct RunSessionDetailView: View {
 
             decodedCoordinates = prepared.decoded
             cachedSegments = prepared.segments
+            elevationProfile = prepared.elevation
             isPreparingRoute = false
 
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
@@ -1781,6 +1785,7 @@ struct RunStatsView: View {
     let session: RunningSession
     let calories: Double
     let fullCoordinates: [RunCoordinate]
+    let elevationProfile: ElevationProfile?
     let heartRateSamples: [(timestamp: Date, bpm: Double)]
     let isLoadingHeartRate: Bool
     
@@ -2237,7 +2242,7 @@ struct RunStatsView: View {
                 }
                 
                 // Elevation Chart
-                if !fullCoordinates.isEmpty, fullCoordinates.contains(where: { $0.altitude != nil && $0.timestamp != nil }) {
+                if let elevationProfile {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 8) {
                             Image(systemName: "mountain.2.fill")
@@ -2247,7 +2252,7 @@ struct RunStatsView: View {
                         }
                         
                         Chart {
-                            ForEach(fullCoordinates.filter { $0.altitude != nil && $0.timestamp != nil }) { coord in
+                            ForEach(elevationProfile.points) { coord in
                                 LineMark(
                                     x: .value("Time", coord.timestamp!),
                                     y: .value("Elevation", coord.altitude!)
@@ -2257,9 +2262,9 @@ struct RunStatsView: View {
                             }
                             
                             AreaMark(
-                                x: .value("Time", fullCoordinates.first(where: { $0.timestamp != nil })?.timestamp ?? Date()),
-                                yStart: .value("Min", fullCoordinates.compactMap { $0.altitude }.min() ?? 0),
-                                yEnd: .value("Max", fullCoordinates.compactMap { $0.altitude }.max() ?? 0)
+                                x: .value("Time", elevationProfile.start),
+                                yStart: .value("Min", elevationProfile.minimum),
+                                yEnd: .value("Max", elevationProfile.maximum)
                             )
                             .foregroundStyle(.green.opacity(0.1))
                         }

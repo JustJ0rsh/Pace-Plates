@@ -23,6 +23,31 @@ struct BackupPhysicalGraph: Codable, Sendable {
             .map(\.row)
     }
 
+    static func sorted(_ identifiers: [PersistentIdentifier]) -> [PersistentIdentifier] {
+        identifiers.map { (key: String(describing: $0), identifier: $0) }.sorted { $0.key < $1.key }.map(\.identifier)
+    }
+
+    /// Routes are nearly all of a long history. Reading runs in batches through
+    /// short-lived contexts keeps them from all being in memory together.
+    @MainActor static func forEachRun(in context: ModelContext, _ body: (RunningSession) throws -> Void) throws {
+        let unsaved = context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray
+        if unsaved.contains(where: { $0 is RunningSession }) {
+            // Only this context can see unsaved edits.
+            try sorted(context.fetch(FetchDescriptor<RunningSession>())).forEach(body)
+            return
+        }
+        let identifiers = sorted(try context.fetchIdentifiers(FetchDescriptor<RunningSession>()))
+        for start in stride(from: 0, to: identifiers.count, by: 50) {
+            try autoreleasepool {
+                let batch = Array(identifiers[start..<min(start + 50, identifiers.count)])
+                let rows = try ModelContext(context.container).fetch(FetchDescriptor<RunningSession>(
+                    predicate: #Predicate { batch.contains($0.persistentModelID) }))
+                guard rows.count == batch.count else { throw CoachHistoryArchive.ArchiveError.historyChanged }
+                try sorted(rows).forEach(body)
+            }
+        }
+    }
+
     static func needsPhysicalIdentities(_ file: BackupFile) -> Bool {
         let collections: [[UUID]] = [
             file.exerciseDefinitions.map(\.id), file.workoutSessions.map(\.id), file.exerciseLogs.map(\.id),
@@ -47,31 +72,70 @@ struct BackupPhysicalGraph: Codable, Sendable {
         SHA256.hash(data: Data((collection + "/" + String(describing: identifier)).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func collections(in file: BackupFile) throws -> [String: [[String: Any]]] {
-        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(file)) as! [String: Any]
+    /// Stands in for a route in the JSON copies below, which would otherwise hold
+    /// every route several times over. Equal routes give equal values.
+    private static func routeDigest(_ route: Data) -> Data {
+        route.isEmpty ? route : Data(SHA256.hash(data: route))
+    }
+
+    /// Sets and runs are most of a history, so convert them one at a time and keep only the fields asked for.
+    private static func objects<Row: Encodable>(_ rows: [Row], keeping fields: Set<String>?) throws -> [[String: Any]] {
+        let encoder = JSONEncoder()
+        return try rows.map { row in
+            try autoreleasepool {
+                let object = try JSONSerialization.jsonObject(with: encoder.encode(row)) as! [String: Any]
+                return fields.map { fields in object.filter { fields.contains($0.key) } } ?? object
+            }
+        }
+    }
+
+    private static func rows<Row: Decodable>(_ objects: [[String: Any]]) throws -> [Row] {
+        let decoder = JSONDecoder()
+        return try objects.map { object in try autoreleasepool { try decoder.decode(Row.self, from: JSONSerialization.data(withJSONObject: object)) } }
+    }
+
+    static func collections(in file: BackupFile, keeping fields: Set<String>? = nil) throws -> [String: [[String: Any]]] {
+        var remainder = file, runs = file.runningSessions
+        remainder.exerciseLogs = []; remainder.runningSessions = []; remainder.physicalRecords = nil
+        for index in runs.indices { runs[index].locations = fields == nil ? routeDigest(runs[index].locations) : Data() }
+        let object = try autoreleasepool { try JSONSerialization.jsonObject(with: JSONEncoder().encode(remainder)) as! [String: Any] }
         let coach = object["coach"] as? [String: Any] ?? [:]
-        return Dictionary(uniqueKeysWithValues: collectionNames.map { name in
+        var result = Dictionary(uniqueKeysWithValues: collectionNames.map { name in
             let value = name.hasPrefix("coach.") ? coach[String(name.dropFirst(6))] : object[name]
             return (name, value as? [[String: Any]] ?? [])
         })
+        result["exerciseLogs"] = try objects(file.exerciseLogs, keeping: fields)
+        result["runningSessions"] = try objects(runs, keeping: fields)
+        return result
     }
 
     static func replacingCollections(in file: BackupFile, with collections: [String: [[String: Any]]]) throws -> BackupFile {
-        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(file)) as! [String: Any]
+        var result = file
+        result.exerciseLogs = []; result.runningSessions = []; result.physicalRecords = nil
+        var object = try autoreleasepool { try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as! [String: Any] }
         var coach = object["coach"] as? [String: Any] ?? [:]
-        for (name, entries) in collections {
+        for (name, entries) in collections where !["exerciseLogs", "runningSessions"].contains(name) {
             if name.hasPrefix("coach.") { coach[String(name.dropFirst(6))] = entries }
             else { object[name] = entries }
         }
         object["coach"] = coach
         object["formatVersion"] = 5
-        object.removeValue(forKey: "physicalRecords")
-        return try JSONDecoder().decode(BackupFile.self, from: JSONSerialization.data(withJSONObject: object))
+        result = try autoreleasepool { try JSONDecoder().decode(BackupFile.self, from: JSONSerialization.data(withJSONObject: object)) }
+        result.exerciseLogs = try collections["exerciseLogs"].map(rows) ?? file.exerciseLogs
+        result.runningSessions = try collections["runningSessions"].map(rows) ?? file.runningSessions
+        let routes = Dictionary(file.runningSessions.map { (routeDigest($0.locations), $0.locations) }, uniquingKeysWith: { first, _ in first })
+        for index in result.runningSessions.indices {
+            if let route = routes[result.runningSessions[index].locations] { result.runningSessions[index].locations = route }
+        }
+        return result
     }
 
-    func validate(in file: BackupFile) throws {
+    /// One restore validates several times. Each pass makes objects for every row, so free them in between.
+    func validate(in file: BackupFile) throws { try autoreleasepool { try validateRows(in: file) } }
+
+    private func validateRows(in file: BackupFile) throws {
         guard version == 1, rows.count <= 100_000 else { throw Self.failure("Unsupported physical record graph") }
-        let snapshots = try Self.collections(in: file)
+        let snapshots = try Self.collections(in: file, keeping: Set(Self.relationshipForeignKeys.values).union(["id"]))
         guard rows.count == snapshots.values.reduce(0, { $0 + $1.count }),
               Set(rows.map(\.key)).count == rows.count,
               Set(rows.map { $0.collection + "/" + String($0.index) }).count == rows.count else {
@@ -204,13 +268,22 @@ struct BackupPhysicalGraph: Codable, Sendable {
     }
 
     @MainActor static func capture(context: ModelContext, file: BackupFile) throws -> BackupPhysicalGraph {
-        let live = try liveRows(context: context)
-        let keys = Dictionary(uniqueKeysWithValues: live.map { ($0.model.persistentModelID, $0.key) })
+        typealias Links = (collection: String, model: PersistentIdentifier, key: String, id: UUID, relationships: [String: [PersistentIdentifier]])
+        let collection = "runningSessions"
+        var live: [Links] = try liveRows(context: context, except: collection).map { ($0.collection, $0.model.persistentModelID, $0.key, $0.id, $0.getRelationships()) }
+        var runs: [Links] = []
+        try forEachRun(in: context) { run in
+            runs.append((collection, run.persistentModelID, archiveKey(collection, run.persistentModelID), run.id,
+                         ["plannedSession": run.plannedSession.map { [$0.persistentModelID] } ?? []]))
+        }
+        let earlier = Set(collectionNames.prefix { $0 != collection })
+        live.insert(contentsOf: runs, at: live.prefix { earlier.contains($0.collection) }.count)
+        let keys = Dictionary(uniqueKeysWithValues: live.map { ($0.model, $0.key) })
         var indices: [String: Int] = [:]
         let rows = try live.map { row in
             let index = indices[row.collection, default: 0]; indices[row.collection] = index + 1
             var links: [String: [String]] = [:]
-            for (name, targets) in row.getRelationships() {
+            for (name, targets) in row.relationships {
                 links[name] = try targets.map { target in
                     guard let key = keys[target] else { throw failure("A physical relationship points outside the backup") }
                     return key
@@ -246,7 +319,7 @@ struct BackupPhysicalGraph: Codable, Sendable {
     private static func payloads(_ graph: BackupPhysicalGraph, file: BackupFile) throws -> [String: Data] {
         let snapshots = try collections(in: file)
         return try Dictionary(uniqueKeysWithValues: graph.rows.map { row in
-            (row.key, try JSONSerialization.data(withJSONObject: snapshots[row.collection]![row.index], options: [.sortedKeys]))
+            (row.key, try autoreleasepool { try JSONSerialization.data(withJSONObject: snapshots[row.collection]![row.index], options: [.sortedKeys]) })
         })
     }
 
@@ -326,7 +399,8 @@ struct BackupPhysicalGraph: Codable, Sendable {
         let sourceGroups = Dictionary(grouping: rows, by: { Self.applicationKey($0.collection, $0.applicationID) })
         let existingGroups = Dictionary(grouping: existingGraph.rows, by: { Self.applicationKey($0.collection, $0.applicationID) })
         let existingComponents = existingGraph.components()
-        let sourcePayload = try Self.payloads(self, file: file), existingPayload = try Self.payloads(existingGraph, file: existingFile)
+        // Copies of every row, needed only if repeated IDs meet history that is already here.
+        var payloads: (source: [String: Data], existing: [String: Data])?
         var consumedComponents: Set<Int> = [], newKeys: Set<String> = [], resolved: [String: LiveRow] = [:]
         for component in components() {
             let hasAmbiguity = component.contains { row in
@@ -343,9 +417,11 @@ struct BackupPhysicalGraph: Codable, Sendable {
             }
             let overlapping = component.contains { existingGroups[Self.applicationKey($0.collection, $0.applicationID)] != nil }
             if !overlapping { newKeys.formUnion(component.map(\.key)); continue }
+            let compared = try payloads ?? (Self.payloads(self, file: file), Self.payloads(existingGraph, file: existingFile))
+            payloads = compared
             var match: Int?
             for index in existingComponents.indices where !consumedComponents.contains(index) {
-                if try Self.equivalent(component, existingComponents[index], sourcePayload: sourcePayload, destinationPayload: existingPayload) { match = index; break }
+                if try Self.equivalent(component, existingComponents[index], sourcePayload: compared.source, destinationPayload: compared.existing) { match = index; break }
             }
             guard let match else {
                 throw Self.failure("Existing duplicate history differs from this backup; no ambiguous records were merged")
@@ -513,9 +589,10 @@ struct BackupPhysicalGraph: Codable, Sendable {
             model[keyPath: keyPath] = typed
         })
     }
-    @MainActor private static func liveRows(context: ModelContext) throws -> [LiveRow] {
+    @MainActor private static func liveRows(context: ModelContext, except skipped: String? = nil) throws -> [LiveRow] {
         var result: [LiveRow] = []
         func add<Model: PersistentModel>(_ type: Model.Type, _ collection: String, _ id: ReferenceWritableKeyPath<Model, UUID>, uuid: [ReferenceWritableKeyPath<Model, UUID?>] = [], requiredUUID: [ReferenceWritableKeyPath<Model, UUID>] = [], relations: [LiveRelation<Model>] = [], include: (Model) -> Bool = { _ in true }) throws {
+            guard collection != skipped else { return }
             for model in sorted(try context.fetch(FetchDescriptor<Model>())).filter(include) {
                 result.append(LiveRow(collection: collection, model: model, idValue: { model[keyPath: id] }, setID: { model[keyPath: id] = $0 }, rewriteUUIDs: { mapping in
                     for path in uuid { if let value = model[keyPath: path], let original = mapping[value] { model[keyPath: path] = original } }

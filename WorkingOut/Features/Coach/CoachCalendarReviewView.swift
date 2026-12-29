@@ -68,28 +68,35 @@ final class CoachCalendarProjection {
         if reminderOperationID == id { reminderOperationID = nil }
     }
 
+    /// Reads only the requested sessions. A repeated saved ID is ambiguous, so it is rejected.
+    private static func savedRows(_ ids: [UUID], context: ModelContext) throws -> [PersistentIdentifier: PlannedSession] {
+        let wanted = Set(ids)
+        let rows = try context.fetch(FetchDescriptor<PlannedSession>(predicate: #Predicate { wanted.contains($0.id) }))
+        try CoachRepository.requireUniqueOccurrences(wanted, among: rows)
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.persistentModelID, $0) })
+    }
+
     static func captureSelection(_ rows: [PlannedSession], context: ModelContext) throws -> Selection {
         try CoachRepository(context: context).requireLocal()
         let ids = rows.map(\.id)
         guard Set(ids).count == ids.count else { throw CoachRepositoryError.invalidValue("distinct selected sessions") }
         let fresh = ModelContext(context.container); fresh.autosaveEnabled = false
-        let saved = try fresh.fetch(FetchDescriptor<PlannedSession>())
-        try CoachRepository.requireUniqueOccurrences(Set(ids), among: saved)
+        let saved = try savedRows(ids, context: fresh)
         let snapshots = try rows.map { selected in
-            guard let row = saved.first(where: { $0.persistentModelID == selected.persistentModelID && $0.id == selected.id }) else { throw ProjectionError.staleSelection }
+            guard let row = saved[selected.persistentModelID], row.id == selected.id else { throw ProjectionError.staleSelection }
             return OccurrenceSnapshot(row)
         }
         return Selection(occurrences: snapshots, purgeGeneration: WearableWorkoutInboxService.localDataPurgeGeneration)
     }
 
+    /// Runs again after every wait, because a plan can change or be deleted meanwhile.
     static func validateSelection(_ selection: Selection, context: ModelContext, rollingBack: Bool = false) throws {
         if !rollingBack { try Task.checkCancellation() }
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(selection.purgeGeneration) else { throw ProjectionError.staleSelection }
         let fresh = ModelContext(context.container); fresh.autosaveEnabled = false
-        let saved = try fresh.fetch(FetchDescriptor<PlannedSession>())
-        try CoachRepository.requireUniqueOccurrences(Set(selection.occurrences.map(\.id)), among: saved)
+        let saved = try savedRows(selection.occurrences.map(\.id), context: fresh)
         for snapshot in selection.occurrences {
-            guard let row = saved.first(where: { $0.id == snapshot.id }), OccurrenceSnapshot(row) == snapshot else { throw ProjectionError.staleSelection }
+            guard let row = saved[snapshot.recordID], OccurrenceSnapshot(row) == snapshot else { throw ProjectionError.staleSelection }
         }
     }
 
@@ -105,10 +112,9 @@ final class CoachCalendarProjection {
     }
 
     private func selectedRows(_ selection: Selection, context: ModelContext) throws -> [PlannedSession] {
-        let saved = try context.fetch(FetchDescriptor<PlannedSession>())
-        try CoachRepository.requireUniqueOccurrences(Set(selection.occurrences.map(\.id)), among: saved)
+        let saved = try Self.savedRows(selection.occurrences.map(\.id), context: context)
         return try selection.occurrences.map { snapshot in
-            guard let row = saved.first(where: { $0.persistentModelID == snapshot.recordID }) else { throw CoachRepositoryError.missingRecord }
+            guard let row = saved[snapshot.recordID] else { throw CoachRepositoryError.missingRecord }
             return row
         }
     }

@@ -256,7 +256,7 @@ struct WorkoutSessionExerciseRow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                if WorkoutStatistics.isPlanned(session) {
+                if WorkoutStatistics.requiresCheckedSets(session) {
                     Button {
                         log.isCompleted.toggle()
                         if PersistenceSave.commit(modelContext, action: "save changes") {

@@ -25,7 +25,7 @@ This is a non-destructive local-copy implementation. It does not prove physical-
 
 ## Photo files
 
-Selected images are processed individually. Sources are bounded at 25 MiB and 64 megapixels before full decoding. The retained JPEG has a 2,048-pixel maximum edge; its thumbnail has a 512-pixel maximum edge. Pixel re-encoding normalizes orientation and excludes source location metadata. Imports copy into app-owned local storage and never change the original Photos asset.
+Selected images are processed individually. Sources are bounded at 25 MiB and 64 megapixels before full decoding. The retained JPEG has a 2,048-pixel maximum edge; its thumbnail has a 512-pixel maximum edge. Pixel re-encoding normalizes orientation and excludes source location metadata. Backups omit the thumbnail; a restored photo shows a 512-pixel copy decoded in memory, and no new file is written. Imports copy into app-owned local storage and never change the original Photos asset.
 
 Import/delete journals record the exact app-owned asset identity. Launch recovery checks those journals and preserves assets referenced by committed metadata. It only removes old UUID-named unreferenced artifacts from the dedicated staging directory; it does not sweep ordinary photos.
 
@@ -33,7 +33,7 @@ Import/delete journals record the exact app-owned asset identity. Launch recover
 
 `DataBackupService.exportAll` produces `.pacebackup`, a version-5 uncompressed stream with a manifest, bounded record JSON, and separate image assets. The explicit `includePhotos` option controls whether photo metadata/assets are included. The existing v1–v4 JSON import route remains available.
 
-Limits are enforced against declarations and actual reads: 64 MiB record JSON, 25 MiB per image, 10,000 archive entries, and 2 GiB total bytes including headers. The format supports only declared `records.json` and `photos/<UUID>.jpg` entries. It cannot represent links or arbitrary directories. Duplicate paths, traversal, absolute paths, symbolic-link inputs, trailing entries, missing/corrupt digests, and invalid retained JPEGs are rejected.
+Limits are enforced against declarations and actual reads: 1 GiB record JSON (at most 64 MiB of it besides run routes), 25 MiB per image, 10,000 archive entries, and 2 GiB total bytes including headers. The format supports only declared `records.json` and `photos/<UUID>.jpg` entries. It cannot represent links or arbitrary directories. Duplicate paths, traversal, absolute paths, symbolic-link inputs, trailing entries, missing/corrupt digests, and invalid retained JPEGs are rejected.
 
 The record graph includes generalized plans/occurrences, immutable revisions, execution actuals and timers, reviewed progression records, effective targets, daily logs, recovery, waist, photo metadata, phase gates, and external calendar mappings. Added fields on existing workout, set, run, and weight records are serialized too. Active canonical run checkpoints are mirrored into the execution snapshot immediately before export.
 

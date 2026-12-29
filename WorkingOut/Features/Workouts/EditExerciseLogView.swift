@@ -310,7 +310,7 @@ struct EditExerciseLogView: View {
                             .padding(.top)
                         ScrollView {
                             VStack(spacing: 12) {
-                                let recent = try? WorkoutStatistics.lastThreeWorkouts(forExerciseName: name, in: modelContext)
+                                let recent = try? WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext)
 
                                 if recent == nil {
                                     ContentUnavailableView("Couldn’t Load History", systemImage: "exclamationmark.triangle", description: Text("Close this sheet and try again."))
@@ -562,32 +562,11 @@ struct EditExerciseLogView: View {
     }
 
     private func fetchLatestStrengthSet() -> WorkoutStatistics.LatestStrengthSet? {
-        let rawName = (draft?.definition ?? log.exerciseDefinition)?.name ?? log.exerciseName ?? ""
-        guard !WorkoutStatistics.normalizeExerciseName(rawName).isEmpty else { return nil }
-        let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        let sessions = (try? modelContext.fetch(descriptor)) ?? []
-        return WorkoutStatistics.latestStrengthSet(
-            forExerciseName: rawName,
+        WorkoutStatistics.latestStrengthSet(
+            forExerciseName: (draft?.definition ?? log.exerciseDefinition)?.name ?? log.exerciseName ?? "",
             excludingLogID: log.id,
-            in: sessions
+            in: modelContext
         )
-    }
-}
-
-extension WorkoutStatistics {
-    static func lastThreeWorkouts(forExerciseName name: String, in modelContext: ModelContext) throws -> [(date: Date, sets: [ConfirmedHistorySet])] {
-        let normalizedTarget = normalizeExerciseName(name)
-        let descriptor = FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        let sessions = try modelContext.fetch(descriptor)
-        var result: [(Date, [ConfirmedHistorySet])] = []
-        for s in sessions {
-            let sets = confirmedHistorySets(in: s, normalizedExerciseName: normalizedTarget)
-            if !sets.isEmpty {
-                result.append((s.date, sets))
-            }
-            if result.count >= 3 { break }
-        }
-        return result
     }
 }
 

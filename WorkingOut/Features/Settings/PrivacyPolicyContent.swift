@@ -2,7 +2,7 @@ enum PrivacyPolicyContent {
     static let markdown = """
     # Pace & Plates — Privacy Policy
 
-    Effective date: 2026-10-30. Applies to the Pace & Plates iCloud restoration update.
+    Effective date: 2026-12-28. Applies to Pace & Plates 2.5.5, including the Apple Watch app.
 
     ## 1. Overview
     Pace & Plates helps you follow programs and log workouts, runs, body measurements, nutrition, and recovery. Workouts, runs, weight entries, plans, exercise libraries, and AI conversations can sync through your private iCloud account, as they did before version 2.5. Additional Coach records and app-owned progress photos stay on this device. We do not run our own backend for your content, sell your data, or use tracking/advertising SDKs.
@@ -23,10 +23,11 @@ enum PrivacyPolicyContent {
     - **Community (optional):** when enabled, Game Center can receive leaderboard scores and achievement updates under your Game Center profile; these can be visible to other players. Disabling it prevents new app submissions; it does not remove updates already submitted to Game Center.
     - **Built-in AI generation:** prompts are processed on-device through Apple Intelligence when available.
     - **Copy ChatGPT Prompt:** only an explicit Copy action places the reviewed text on the clipboard. No saved personal history is included automatically. Text you paste into an external service is handled under that service's terms; the app does not upload the prompt or connect to your ChatGPT account.
-    - **Preferences:** unit selection (metric/imperial) only affects on-device formatting
+    - **Preferences:** your selected units control display and workout entry on your devices.
 
     ## 4. Storage Locations
     - **On-device:** the app keeps local copies of its history and preferences. Apple Health and your Photos library remain separate from app history.
+    - **Apple Watch:** Apple Watch stores workout drafts, finished workouts and pending transfers locally. Apple’s WatchConnectivity sends finished workouts to the paired iPhone and sends templates, the exercise catalog, recent weights and reps, and unit preferences back to the Watch. The iPhone may queue workouts locally before importing them into history, where normal iCloud settings apply. Deleting a workout on either device does not delete the other device’s copy. Use History on the Watch to remove its copy.
     - **Private iCloud:** workouts, runs, weight entries, plans and scheduled sessions, exercise libraries, templates, AI conversations, and workout-import records use the app's existing private CloudKit store when iCloud is available and enabled. Saved activity records may include routes, measurements, notes, and values imported from Apple Health. Synchronization depends on your account, settings, connectivity, and Apple's services. We cannot access your private CloudKit data.
     - **Additional Coach records:** plan revisions, detailed execution snapshots, progression suggestions, nutrition, recovery check-ins, waist measurements, calendar mappings, and progress-photo records use protected local storage with CloudKit disabled. This storage and app-owned photo copies are excluded from automatic backup. Use deliberate history backups to recover or transfer these records. Plans, scheduled sessions, and results recorded in workout or run history use the iCloud storage described above.
     - **Recovery copies:** the iCloud restoration update retains previous stores for recovery while restoring access to existing history. Deleting current app records does not delete these retained copies.
@@ -35,7 +36,7 @@ enum PrivacyPolicyContent {
     - **Apple services:** HealthKit, WeatherKit, MapKit, ActivityKit, Game Center, Calendar, Photos, and Apple Intelligence operate under Apple’s terms and the permissions or actions you choose. We do not operate those services.
 
     ## 5. Third-Party SDKs/Services
-    Apple frameworks: HealthKit, CloudKit, MapKit, WeatherKit, ActivityKit, Core Location, GameKit, EventKit, Photos, SwiftData, and Apple Intelligence.
+    Apple frameworks: WatchConnectivity, HealthKit, CloudKit, MapKit, WeatherKit, ActivityKit, Core Location, GameKit, EventKit, Photos, SwiftData, and Apple Intelligence.
     No advertising or analytics SDKs are included in the app. The website has separate support-form and website-interaction practices described at paceandplates.com/privacy.
 
     ## 6. Sharing

@@ -134,5 +134,16 @@ service.enableCommunityAccessAndAuthenticate(); GKAchievement.sent = []
 service.updateStreakAchievements(dailyStreak: 7, weeklyStreak: 4)
 check(GKAchievement.sent.count == 1 && GKAchievement.sent[0].count == StreakService.dailyThresholds.count + StreakService.weeklyThresholds.count,
       "enabled direct achievement reporting retains all thresholds")
+// Finishing a workout reads history only when the result can be reported.
+service.disableCommunityAccess(); GKAchievement.sent = []; GKAchievement.pendingLoad = nil
+StreakService.refreshAndReport(using: ModelContext())
+check(StreakService.streakReads == 0 && GKAchievement.pendingLoad == nil, "disabled finish does not read streaks")
+service.enableCommunityAccessAndAuthenticate()
+StreakService.refreshAndReport(using: ModelContext())
+GKAchievement.pendingLoad?([], nil)
+let expected = StreakService.dailyThresholds.map { min(100, 7 / Double($0) * 100) }
+    + StreakService.weeklyThresholds.map { min(100, 4 / Double($0) * 100) }
+check(StreakService.streakReads == 1 && GKAchievement.sent.count == 1 && GKAchievement.sent[0].map(\.percentComplete) == expected,
+      "the first finish after opting in reports every threshold")
 print("\(count) assertions, \(failures.count) failures")
 if !failures.isEmpty { exit(1) }

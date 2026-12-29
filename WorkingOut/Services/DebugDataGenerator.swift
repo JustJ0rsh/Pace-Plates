@@ -21,6 +21,13 @@ enum DebugDataGenerator {
 
         didSeedUITestFixture = true
         switch fixtureName {
+        case "watch_history":
+            let workout = WatchWorkoutPayload(title: "Watch Strength", startedAt: Date().addingTimeInterval(-3600), sets: [
+                WatchSetPayload(exerciseName: "Bench Press", reps: 8, weight: 135),
+                WatchSetPayload(exerciseName: "Bench Press", setNumber: 2, reps: 8, weight: 150, isCompleted: false),
+                WatchSetPayload(exerciseName: "Hammer Curls", exerciseOrder: 1, reps: 10, weight: 30, isIsolated: true)
+            ])
+            _ = try? WatchWorkoutImporter.importWorkout(workout, into: context)
         case "picker_history":
             let session = WorkoutSession(date: Date().addingTimeInterval(-86400), title: "Legs", executionStatus: .completed)
             context.insert(session)

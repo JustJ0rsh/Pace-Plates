@@ -87,8 +87,14 @@ struct WorkoutSessionDetailView: View {
         ScrollView {
             VStack(spacing: 16) {
                 if session.executionStatusRaw != "legacy_recorded" {
-                    Text(WorkoutStatistics.isPlanned(session) ? "Planned workout" : "Manual workout")
-                        .font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    if session.completionProvenance == WatchSyncSchema.watchProvenance {
+                        Label("Logged on Apple Watch", systemImage: "applewatch")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(WorkoutStatistics.isPlanned(session) ? "Planned workout" : "Manual workout")
+                            .font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 // Details Tile
                 WorkoutDetailsTile(
@@ -335,6 +341,7 @@ struct WorkoutSessionDetailView: View {
                 }
             )
             StreakService.refreshAndReport(using: modelContext)
+            WatchConnectivityManager.shared.pushCompanionContextIfReady(force: true)
         }
     }
 

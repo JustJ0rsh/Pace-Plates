@@ -21,6 +21,7 @@ struct WorkingOutXApp: App {
         }
         #endif
         AppTheme.applyGlobalTheme()
+        WatchConnectivityManager.shared.activateIfNeeded()
     }
     
     @State private var importedWorkout: SharedWorkoutSession?

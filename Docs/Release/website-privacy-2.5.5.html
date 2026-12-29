@@ -53,7 +53,7 @@
       <div class="container">
         <article class="legal-content">
           <h1>Privacy Policy</h1>
-          <p class="legal-content__updated">Effective date: October 30, 2026</p>
+          <p class="legal-content__updated">Effective date: December 28, 2026</p>
           <p><strong>Check your app version:</strong> this policy applies to version 2.5.2 and later, which sync your history through your private iCloud account when iCloud is available and enabled. Earlier 2.5 versions kept new history on your device only.</p>
           <h2>1. Overview</h2>
           <p>Pace &amp; Plates helps you follow programs and log workouts, runs, body measurements, nutrition, and recovery. Workouts, runs, weight entries, plans, exercise libraries, and AI conversations can sync through your private iCloud account, as they did before version 2.5. Additional Coach records and app-owned progress photos stay on this device. We do not run our own backend for your content, sell your data, or use tracking/advertising SDKs.</p>
@@ -80,6 +80,7 @@
           <h2>4. Storage Locations</h2>
           <ul>
             <li><strong>On-device:</strong> the app keeps local copies of its history and preferences. Apple Health and your Photos library remain separate from app history.</li>
+            <li><strong>Apple Watch (2.5.5):</strong> the Watch stores workout drafts, finished workouts and pending transfers locally. Apple’s WatchConnectivity sends finished workouts to the paired iPhone and sends templates, the exercise catalog, recent weights and reps, and unit preferences back to the Watch. The iPhone may queue workouts locally before importing them into history, where normal iCloud settings apply.</li>
             <li><strong>Private iCloud:</strong> workouts, runs, weight entries, plans and scheduled sessions, exercise libraries, templates, AI conversations, and workout-import records use the app's existing private CloudKit store when iCloud is available and enabled. Saved activity records may include routes, measurements, notes, and values imported from Apple Health. Synchronization depends on your account, settings, connectivity, and Apple's services. We cannot access your private CloudKit data.</li>
             <li><strong>Additional Coach records:</strong> plan revisions, detailed execution snapshots, progression suggestions, nutrition, recovery check-ins, waist measurements, calendar mappings, and progress-photo records use protected local storage with CloudKit disabled. This storage and app-owned photo copies are excluded from automatic backup. Use deliberate history backups to recover or transfer these records. Plans, scheduled sessions, and results recorded in workout or run history use the iCloud storage described above.</li>
             <li><strong>Recovery copies:</strong> the iCloud restoration update retains previous stores for recovery while restoring access to existing history. Deleting current app records does not delete these retained copies.</li>
@@ -88,7 +89,7 @@
             <li><strong>Apple services:</strong> HealthKit, WeatherKit, MapKit, ActivityKit, Game Center, Calendar, Photos, and Apple Intelligence operate under Apple’s terms and the permissions or actions you choose. We do not operate those services.</li>
           </ul>
           <h2>5. Third-Party SDKs/Services</h2>
-          <p>Apple frameworks: HealthKit, CloudKit, MapKit, WeatherKit, ActivityKit, Core Location, GameKit, EventKit, Photos, SwiftData, and Apple Intelligence.</p>
+          <p>Apple frameworks: WatchConnectivity, HealthKit, CloudKit, MapKit, WeatherKit, ActivityKit, Core Location, GameKit, EventKit, Photos, SwiftData, and Apple Intelligence.</p>
           <p>No advertising or analytics SDKs are included in the app. The website has separate support-form and website-interaction practices described at paceandplates.com/privacy.</p>
           <h2>6. Sharing</h2>
           <ul>
@@ -111,6 +112,7 @@
           <ul>
             <li><strong>In-app:</strong> delete workouts, sets, runs, and weight entries directly, or use Settings &rarr; Backup &amp; Data &rarr; Delete All Data. Deletions from iCloud-backed history synchronize when available; additional Coach records and app-owned photos are deleted locally. Retained recovery copies and exports kept elsewhere are not deleted by this action.</li>
             <li><strong>Health data:</strong> Health app &rarr; delete items saved by Pace &amp; Plates.</li>
+            <li><strong>Apple Watch:</strong> use History on the Watch to delete its copy of a workout. Deleting a workout on either device does not delete the other device’s copy.</li>
             <li><strong>iCloud data:</strong> use Apple's iCloud data-management controls to manage the app's cloud records. In-app deletion also synchronizes for records in the active iCloud-backed history.</li>
             <li><strong>Remove app:</strong> removing the app does not delete Apple Health data, original library photos, retained cloud copies, or backups saved elsewhere.</li>
             <li><strong>Export/Import:</strong> Settings &rarr; Backup exports a versioned history archive, with a choice to include progress photos. Older JSON backups remain importable. Keep deliberate backups if you want recovery after app removal.</li>

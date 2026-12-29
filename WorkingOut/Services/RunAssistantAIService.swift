@@ -192,15 +192,17 @@ final class RunAssistantAIService {
     // MARK: - Prompting
 
     private func buildPrompt(style: String, profile: RunAssistantProfile, context: ModelContext, compact: Bool) async -> String {
-        let runs = ((try? context.fetch(FetchDescriptor<RunningSession>(sortBy: [SortDescriptor(\RunningSession.date, order: .reverse)]))) ?? [])
         let now = Date()
-        let activities = runs.filter { $0.date <= now && $0.duration.isFinite && $0.duration > 0 && $0.distance.isFinite && $0.distance > 0 }
-        let running = activities.filter(\.isRunningActivity)
-        let recentRuns = running.prefix(24)
+        let isUsable: (RunningSession) -> Bool = {
+            $0.date <= now && $0.duration.isFinite && $0.duration > 0 && $0.distance.isFinite && $0.distance > 0
+        }
+        let activities = newest(24, by: \RunningSession.date, in: context, where: isUsable)
+        let recentRuns = newest(24, by: \RunningSession.date, in: context,
+                                matching: #Predicate { $0.activityType.localizedStandardContains("run") },
+                                where: { isUsable($0) && $0.isRunningActivity })
         let calendar = Calendar.current
 
-        let weights = ((try? context.fetch(FetchDescriptor<WeightEntry>(sortBy: [SortDescriptor(\WeightEntry.date, order: .reverse)]))) ?? [])
-        let latestWeight = weights.first
+        let latestWeight = newest(1, by: \WeightEntry.date, in: context).first
 
         let recentCount = recentRuns.count
         let totalDistanceMiles = recentRuns.reduce(0.0) { $0 + miles(for: $1) }
@@ -218,7 +220,8 @@ final class RunAssistantAIService {
         })
 
         let start4Weeks = calendar.date(byAdding: .day, value: -28, to: Date()) ?? Date()
-        let runs4Weeks = running.filter { $0.date >= start4Weeks }
+        let runs4Weeks = ((try? context.fetch(HomeHistory.runs(since: start4Weeks))) ?? [])
+            .filter { isUsable($0) && $0.isRunningActivity }
         let miles4Weeks = runs4Weeks.reduce(0.0) { $0 + miles(for: $1) }
         let avgWeeklyMiles = miles4Weeks / 4.0
         let activeDays4Weeks = Set(runs4Weeks.map { calendar.startOfDay(for: $0.date) }).count
@@ -336,6 +339,24 @@ Rules:
 - Week over week, push pace slightly faster (harder sessions first) toward the pace goal.
 - Keep easy/recovery slower than tempo/interval while still trending faster over the plan.
 """
+    }
+
+    /// Reads only the newest records that count, because each run can carry its whole route.
+    private func newest<Model: PersistentModel>(
+        _ count: Int, by date: KeyPath<Model, Date> & Sendable, in context: ModelContext,
+        matching predicate: Predicate<Model>? = nil, where isIncluded: (Model) -> Bool = { _ in true }
+    ) -> [Model] {
+        // The store applies the limit before unsaved edits and deletions, so each of those could hide one record.
+        let unsaved = context.changedModelsArray.count + context.deletedModelsArray.count
+        var limit = count
+        while true {
+            var descriptor = FetchDescriptor<Model>(predicate: predicate, sortBy: [SortDescriptor(date, order: .reverse)])
+            descriptor.fetchLimit = limit + unsaved
+            let page = (try? context.fetch(descriptor)) ?? []
+            let included = page.prefix(limit).filter(isIncluded)
+            if included.count >= count || page.count < limit { return Array(included.prefix(count)) }
+            limit *= 4
+        }
     }
 
     private func isModelContextOverflow(_ error: Error) -> Bool {

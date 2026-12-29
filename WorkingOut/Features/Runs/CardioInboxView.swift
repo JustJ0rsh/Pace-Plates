@@ -17,9 +17,6 @@ struct CardioInboxView: View {
     )
     private var pendingItems: [CardioWorkoutInboxItem]
 
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)])
-    private var runningSessions: [RunningSession]
-
     @State private var linkingItem: CardioWorkoutInboxItem?
     @State private var itemPendingDismissal: CardioWorkoutInboxItem?
     @State private var createdSession: RunningSession?
@@ -40,24 +37,26 @@ struct CardioInboxView: View {
                 } else if pendingItems.isEmpty {
                     emptyState
                 } else {
-                    ForEach(pendingItems, id: \.persistentModelID) { item in
-                        let suggestion = CardioWorkoutInboxService.uniqueSession(
-                            id: item.suggestedRunningSessionID, in: runningSessions
-                        )
-                        CardioInboxRow(
-                            item: item,
-                            suggestedSession: suggestion,
-                            distanceUnit: distanceUnit,
-                            isWorking: workingItemID == item.persistentModelID,
-                            onLinkSuggested: {
-                                guard let suggestion else { return }
-                                link(item, to: suggestion)
-                            },
-                            onReview: { linkingItem = item },
-                            onCreate: { createActivity(from: item) },
-                            onDismiss: { itemPendingDismissal = item }
-                        )
-                        .disabled(workingItemID != nil || isSyncing)
+                    SuggestedRuns(items: pendingItems) { suggestedRuns in
+                        ForEach(pendingItems, id: \.persistentModelID) { item in
+                            let suggestion = CardioWorkoutInboxService.uniqueSession(
+                                id: item.suggestedRunningSessionID, in: suggestedRuns
+                            )
+                            CardioInboxRow(
+                                item: item,
+                                suggestedSession: suggestion,
+                                distanceUnit: distanceUnit,
+                                isWorking: workingItemID == item.persistentModelID,
+                                onLinkSuggested: {
+                                    guard let suggestion else { return }
+                                    link(item, to: suggestion)
+                                },
+                                onReview: { linkingItem = item },
+                                onCreate: { createActivity(from: item) },
+                                onDismiss: { itemPendingDismissal = item }
+                            )
+                            .disabled(workingItemID != nil || isSyncing)
+                        }
                     }
                 }
 
@@ -374,21 +373,39 @@ private struct CardioInboxRow: View {
     }
 }
 
+private struct SuggestedRuns<Content: View>: View {
+    @Query private var runs: [RunningSession]
+    private let content: ([RunningSession]) -> Content
+
+    init(items: [CardioWorkoutInboxItem], @ViewBuilder content: @escaping ([RunningSession]) -> Content) {
+        _runs = Query(CardioWorkoutInboxService.suggestionDescriptor(for: items))
+        self.content = content
+    }
+
+    var body: some View { content(runs) }
+}
+
 private struct CardioLinkPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     let item: CardioWorkoutInboxItem
 
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)])
-    private var allSessions: [RunningSession]
+    @Query private var nearbySessions: [RunningSession]
+    @Query private var suggestedRuns: [RunningSession]
 
     @State private var linkingSessionID: UUID?
     @State private var errorMessage: String?
 
+    init(item: CardioWorkoutInboxItem) {
+        self.item = item
+        _nearbySessions = Query(CardioWorkoutInboxService.candidateDescriptor(for: item))
+        _suggestedRuns = Query(CardioWorkoutInboxService.suggestionDescriptor(for: [item]))
+    }
+
     private var candidates: [RunningSession] {
         CardioWorkoutInboxService.rankedCandidates(
             for: item,
-            in: allSessions
+            in: nearbySessions
         )
     }
 
@@ -403,7 +420,7 @@ private struct CardioLinkPickerView: View {
                 .listRowBackground(Color.clear)
             } else {
                 Section {
-                    let suggested = CardioWorkoutInboxService.uniqueSession(id: item.suggestedRunningSessionID, in: allSessions)
+                    let suggested = CardioWorkoutInboxService.uniqueSession(id: item.suggestedRunningSessionID, in: suggestedRuns)
                     ForEach(candidates, id: \.persistentModelID) { session in
                         Button {
                             link(to: session)

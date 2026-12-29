@@ -119,7 +119,9 @@ final class CoachEditingUITests: CoachScreenshotTestCase {
         openRecovery(app)
         reveal(app.textFields["Soreness"], in: app)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
+        reveal(app.textFields["Energy"], in: app)
         XCTAssertEqual(app.textFields["Energy"].value as? String, "3")
+        reveal(app.textFields["Pain"], in: app)
         XCTAssertEqual(app.textFields["Pain"].value as? String, "Not entered")
         enter("", into: app.textFields["Energy"], in: app, replacing: true)
         saveCheckIn("coach.recovery.save", in: app)
@@ -127,6 +129,7 @@ final class CoachEditingUITests: CoachScreenshotTestCase {
         openRecovery(app)
         reveal(app.textFields["Energy"], in: app)
         XCTAssertEqual(app.textFields["Energy"].value as? String, "Not entered")
+        reveal(app.textFields["Soreness"], in: app, searchAbove: true)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
         tap(app.buttons["Delete This Check-in"], in: app)
         tap(app.buttons["Done"], in: app)
@@ -277,12 +280,12 @@ final class CoachEditingUITests: CoachScreenshotTestCase {
     private func enter(_ text: String, into field: XCUIElement, in app: XCUIApplication, replacing: Bool = false) {
         reveal(field, in: app)
         XCTAssertTrue(waitForStableControl(field, in: app))
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        field.tap()
         if replacing, let old = field.value as? String, !old.isEmpty, old != field.placeholderValue {
             for _ in old { field.typeKey(.rightArrow, modifierFlags: []) }
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
-        if !text.isEmpty { field.typeText(text) }
+        if !text.isEmpty { app.typeText(text) }
         let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let value = field.value as? String
             return value == text || (text.isEmpty && (value == nil || value == field.placeholderValue))

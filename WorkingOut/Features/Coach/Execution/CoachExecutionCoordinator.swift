@@ -4,16 +4,10 @@ import UserNotifications
 
 @MainActor
 enum CoachExecutionCoordinator {
-    enum ExecutionError: LocalizedError {
-        case invalid(String)
-        var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
-    }
+    typealias ExecutionError = CoachExecutionError
 
     static func snapshot(_ execution: CoachSessionExecution) throws -> CoachExecutionSnapshot {
-        guard let data = execution.snapshotData else { return CoachExecutionSnapshot() }
-        let saved = try JSONDecoder().decode(CoachExecutionSnapshot.self, from: data)
-        guard saved.isValid else { throw ExecutionError.invalid("This workout's saved measurements could not be read. Your history has been preserved.") }
-        return saved
+        try CoachExecutionSnapshot(storedData: execution.snapshotData)
     }
 
     static func startStrength(_ occurrence: PlannedSession, context: ModelContext) throws -> CoachSessionExecution {
@@ -167,7 +161,7 @@ enum CoachExecutionCoordinator {
         var snapshot = try Self.snapshot(execution)
         if let existingData = snapshot.runRecoveryData,
            let existing = try? JSONDecoder().decode(RunRecoverySnapshot.self, from: existingData),
-           (existing.recordedAt ?? existing.startDate) > (checkpoint.recordedAt ?? checkpoint.startDate) { return }
+           existing.isNewer(than: checkpoint) { return }
         snapshot.runRecoveryData = try JSONEncoder().encode(checkpoint)
         snapshot.intervalState = checkpoint.intervalState
         execution.snapshotData = try JSONEncoder().encode(snapshot)

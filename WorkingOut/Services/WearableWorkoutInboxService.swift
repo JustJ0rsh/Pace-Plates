@@ -5,6 +5,21 @@ import HealthKit
 /// Syncs non-cardio wearable workouts (strength, HIIT, yoga, …) from Apple Health
 /// into an inbox where the user links them to a logged workout, creates a new
 /// workout from them, or dismisses them.
+/// The values that decide whether two records are the same workout.
+private protocol LogicalWorkout {
+    var startDate: Date { get }
+    var endDate: Date { get }
+    var activityType: String { get }
+    var duration: TimeInterval { get }
+    var sourceName: String? { get }
+    var sourceBundleIdentifier: String? { get }
+    var healthSyncIdentifier: String? { get }
+    var healthExternalUUID: String? { get }
+}
+
+extension HealthWorkoutInboxItem: LogicalWorkout {}
+extension WearableWorkoutInboxService.ImportedWorkout: LogicalWorkout {}
+
 @MainActor
 enum WearableWorkoutInboxService {
     private static let firstScanDateKey = "wearableInbox.firstScanDate"
@@ -132,6 +147,9 @@ enum WearableWorkoutInboxService {
     }
 
     #if DEBUG
+    /// Lets checks count row comparisons instead of timing them.
+    private(set) static var consolidationComparisons = 0
+
     static func syncForStorageRegression(
         context: ModelContext,
         fetchChanges: @escaping @MainActor () async throws -> HealthKitManager.CardioWorkoutChanges,
@@ -318,6 +336,14 @@ enum WearableWorkoutInboxService {
             deletionOwnersBySyncIdentifier[syncIdentifier] = owners
         }
 
+        // Reading a saved row is slow, so the first search copies every row. Copies
+        // keep the order of allItems and are replaced whenever their row changes.
+        var matchingRows: [ImportedWorkout]?
+        func firstMatch(for candidate: ImportedWorkout) -> HealthWorkoutInboxItem? {
+            let rows = matchingRows ?? allItems.map { matchingValues(of: $0) }
+            matchingRows = rows
+            return rows.firstIndex { sameLogicalWorkout($0, candidate) }.map { allItems[$0] }
+        }
         var inserted = 0
         for candidate in importedWorkouts
             where !deletedSet.contains(candidate.healthWorkoutUUID) {
@@ -356,7 +382,7 @@ enum WearableWorkoutInboxService {
 
             let matchingItem = itemsByUUID[candidate.healthWorkoutUUID] ??
                 deletionOwner ??
-                allItems.first(where: { sameLogicalWorkout($0, candidate) })
+                firstMatch(for: candidate)
 
             if matchingItem == nil,
                linkedSessionUUIDs.contains(candidate.healthWorkoutUUID) {
@@ -406,7 +432,10 @@ enum WearableWorkoutInboxService {
                     preferCandidateDetails: preferCandidateDetails
                 )
                 matchingItem.healthDeletionObservedAt = nil
-                try updateLinkedSession(for: matchingItem, sessions: sessions, previousUUIDs: before)
+                if let index = allItems.firstIndex(where: { $0 === matchingItem }) {
+                    matchingRows?[index] = matchingValues(of: matchingItem)
+                }
+                updateLinkedSession(for: matchingItem, sessions: sessions, previousUUIDs: before)
                 for uuid in knownHealthWorkoutUUIDs(for: matchingItem) {
                     itemsByUUID[uuid] = matchingItem
                 }
@@ -429,6 +458,7 @@ enum WearableWorkoutInboxService {
             )
             context.insert(item)
             allItems.append(item)
+            matchingRows?.append(candidate)
             itemsByUUID[candidate.healthWorkoutUUID] = item
             inserted += 1
         }
@@ -452,7 +482,7 @@ enum WearableWorkoutInboxService {
 
                 setKnownHealthWorkoutUUIDs(remaining, on: item)
                 item.healthDeletionObservedAt = nil
-                try updateLinkedSession(for: item, sessions: sessions, previousUUIDs: before)
+                updateLinkedSession(for: item, sessions: sessions, previousUUIDs: before)
             }
         }
 
@@ -463,7 +493,7 @@ enum WearableWorkoutInboxService {
                 continue
             }
 
-            if let session = try linkedSession(for: item, sessions: sessions) {
+            if let session = try? linkedSession(for: item, sessions: sessions) {
                 clearHealthLink(on: session)
             }
             context.delete(item)
@@ -494,12 +524,12 @@ enum WearableWorkoutInboxService {
     /// syncs or strict Oura replacement matches. No HealthKit mutation occurs.
     private static func repairLocalDuplicateInboxItems(context: ModelContext) {
         do {
-            let items = try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>())
-            guard needsConsolidationReview(items) else { return }
+            let candidates = consolidationCandidates(try context.fetch(FetchDescriptor<HealthWorkoutInboxItem>()))
+            guard !candidates.isEmpty else { return }
             let sessions = try context.fetch(FetchDescriptor<WorkoutSession>())
             try PersistenceSave.transaction(context) {
-                _ = try consolidate(items) { duplicate, canonical in
-                    try updateLinkedSession(for: canonical, sessions: sessions,
+                _ = consolidate(candidates) { duplicate, canonical in
+                    updateLinkedSession(for: canonical, sessions: sessions,
                                             previousUUIDs: knownHealthWorkoutUUIDs(for: duplicate))
                     context.delete(duplicate)
                 }
@@ -509,40 +539,71 @@ enum WearableWorkoutInboxService {
         }
     }
 
-    /// A first merge needs a shared identity, overlapping times or nearby starts.
-    /// Without one, no later merge can inherit an alias or change a source.
-    private static func needsConsolidationReview(_ items: [HealthWorkoutInboxItem]) -> Bool {
-        guard items.count > 1 else { return false }
-        var seen = Set<String>()
-        var intervals: [(start: Date, end: Date)] = []
-        intervals.reserveCapacity(items.count)
-        for item in items {
-            let start = item.startDate, end = item.endDate
-            guard start.timeIntervalSinceReferenceDate.isFinite, end.timeIntervalSinceReferenceDate.isFinite,
-                  start <= end, item.duration.isFinite, item.duration >= 0 else { return true }
-            intervals.append((start, end))
+    private typealias ConsolidationCandidate = (item: HealthWorkoutInboxItem, group: Int)
+
+    /// Returns only rows that could merge, labeled by group. Every merge needs a
+    /// shared identifier, overlapping times or nearby starts. A merged row only
+    /// gains identifiers, sources and times from its own group, so rows in
+    /// different groups never match, even after earlier merges.
+    private static func consolidationCandidates(_ items: [HealthWorkoutInboxItem]) -> [ConsolidationCandidate] {
+        guard items.count > 1 else { return [] }
+        var parents = Array(items.indices)
+        func root(_ index: Int) -> Int {
+            var index = index
+            while parents[index] != index {
+                parents[index] = parents[parents[index]]
+                index = parents[index]
+            }
+            return index
+        }
+
+        var owners: [String: Int] = [:]
+        var spans: [(start: TimeInterval, end: TimeInterval, index: Int)] = []
+        spans.reserveCapacity(items.count)
+        for (index, item) in items.enumerated() {
+            let start = item.startDate.timeIntervalSinceReferenceDate
+            let end = item.endDate.timeIntervalSinceReferenceDate
             var keys = knownHealthWorkoutUUIDs(for: item)
+            // Non-finite dates have no usable order, and a line break inside a UUID
+            // changes its aliases when they are saved. Compare every row instead.
+            guard start.isFinite, end.isFinite,
+                  !keys.contains(where: { $0.utf8.contains { $0 == 10 || $0 == 13 } }) else {
+                return items.map { ($0, 0) }
+            }
+            spans.append((start, max(start, end), index))
             if let sync = normalizedString(item.healthSyncIdentifier) { keys.insert(sync) }
             if let external = normalizedString(item.healthExternalUUID) { keys.insert(external) }
-            guard seen.isDisjoint(with: keys) else { return true }
-            seen.formUnion(keys)
+            for key in keys {
+                if let owner = owners[key] {
+                    parents[root(index)] = root(owner)
+                } else {
+                    owners[key] = index
+                }
+            }
         }
-        // A gap larger than both start tolerances between every adjacent pair
-        // also excludes overlap and nearby starts for every nonadjacent pair.
-        intervals.sort { $0.start < $1.start }
+
+        // A gap larger than both start tolerances after everything that began
+        // earlier excludes overlap and nearby starts across that gap.
+        spans.sort { $0.start < $1.start }
         let tolerance = max(fingerprintDateTolerance, crossSourceDateTolerance)
-        return zip(intervals, intervals.dropFirst()).contains { earlier, later in
-            later.start.timeIntervalSince(earlier.end) <= tolerance
+        var latestEnd = spans[0].end
+        for (earlier, later) in zip(spans, spans.dropFirst()) {
+            if later.start - latestEnd <= tolerance {
+                parents[root(later.index)] = root(earlier.index)
+            }
+            latestEnd = max(latestEnd, later.end)
         }
+
+        let groups = items.indices.map(root)
+        let sizes = Dictionary(groups.map { ($0, 1) }, uniquingKeysWith: +)
+        return zip(items, groups).filter { sizes[$0.1, default: 0] > 1 }.map { ($0, $1) }
     }
 
     /// Preview late arrivals without saving, deleting restored records, or polling Health.
     static func pendingBadgeCount(for items: [HealthWorkoutInboxItem]) -> Int {
-        guard needsConsolidationReview(items) else { return items.count }
-
         // Merging can add aliases or change the canonical source used by later
         // matches. Replay the same rules on detached copies of pending rows.
-        let copies = items.map { item in
+        let copies: [ConsolidationCandidate] = consolidationCandidates(items).map { item, group in
             let copy = HealthWorkoutInboxItem(
                 id: item.id, healthWorkoutUUID: item.healthWorkoutUUID,
                 startDate: item.startDate, endDate: item.endDate,
@@ -555,35 +616,51 @@ enum WearableWorkoutInboxService {
             )
             copy.createdAt = item.createdAt
             copy.linkedWorkoutSessionID = item.linkedWorkoutSessionID
-            return copy
+            return (copy, group)
         }
-        return consolidate(copies) { _, _ in }.count
+        return items.count - consolidate(copies) { _, _ in }
     }
 
+    /// Returns the number of rows merged into another row.
     private static func consolidate(
-        _ items: [HealthWorkoutInboxItem],
-        didMerge: (HealthWorkoutInboxItem, HealthWorkoutInboxItem) throws -> Void
-    ) rethrows -> [HealthWorkoutInboxItem] {
-        let sortedItems = items.sorted {
-            let leftScore = canonicalScore($0)
-            let rightScore = canonicalScore($1)
+        _ candidates: [ConsolidationCandidate],
+        didMerge: (HealthWorkoutInboxItem, HealthWorkoutInboxItem) -> Void
+    ) -> Int {
+        // Keep one order across groups because merges can update shared sessions.
+        let sortedCandidates = candidates.sorted {
+            let leftScore = canonicalScore($0.item)
+            let rightScore = canonicalScore($1.item)
             if leftScore != rightScore { return leftScore > rightScore }
-            return $0.createdAt < $1.createdAt
+            return $0.item.createdAt < $1.item.createdAt
         }
 
-        var canonicalItems: [HealthWorkoutInboxItem] = []
+        var canonicalItems: [Int: [HealthWorkoutInboxItem]] = [:]
+        var mergedCount = 0
 
-        for item in sortedItems {
-            guard let canonical = consolidationTarget(for: item, in: canonicalItems) else {
-                canonicalItems.append(item)
+        for (item, group) in sortedCandidates {
+            guard let canonical = consolidationTarget(for: item, in: canonicalItems[group, default: []]) else {
+                canonicalItems[group, default: []].append(item)
                 continue
             }
 
             merge(item, into: canonical)
-            try didMerge(item, canonical)
+            didMerge(item, canonical)
+            mergedCount += 1
         }
-        return canonicalItems
+        return mergedCount
     }
+
+    #if DEBUG
+    /// Merges detached rows and returns each merge in order. Ungrouped compares
+    /// every row, so checks can prove that grouping never hides a match.
+    static func consolidateForChecks(
+        _ items: [HealthWorkoutInboxItem], grouped: Bool
+    ) -> [(duplicate: HealthWorkoutInboxItem, canonical: HealthWorkoutInboxItem)] {
+        var merges: [(duplicate: HealthWorkoutInboxItem, canonical: HealthWorkoutInboxItem)] = []
+        _ = consolidate(grouped ? consolidationCandidates(items) : items.map { ($0, 0) }) { merges.append(($0, $1)) }
+        return merges
+    }
+    #endif
 
     private static func importedWorkout(
         from workout: HKWorkout,
@@ -608,6 +685,23 @@ enum WearableWorkoutInboxService {
             healthExternalUUID: normalizedMetadataString(
                 metadata?[HKMetadataKeyExternalUUID]
             )
+        )
+    }
+
+    private static func matchingValues(of item: HealthWorkoutInboxItem) -> ImportedWorkout {
+        ImportedWorkout(
+            healthWorkoutUUID: item.healthWorkoutUUID,
+            startDate: item.startDate,
+            endDate: item.endDate,
+            activityType: item.activityType,
+            duration: item.duration,
+            calories: item.calories,
+            avgHeartRate: item.avgHeartRate,
+            sourceName: item.sourceName,
+            sourceBundleIdentifier: item.sourceBundleIdentifier,
+            healthSyncIdentifier: item.healthSyncIdentifier,
+            healthSyncVersion: item.healthSyncVersion,
+            healthExternalUUID: item.healthExternalUUID
         )
     }
 
@@ -956,6 +1050,9 @@ enum WearableWorkoutInboxService {
         let candidate = importedWorkout(from: item)
         let identifiers = knownHealthWorkoutUUIDs(for: item)
         return canonicalItems.first { canonical in
+            #if DEBUG
+            consolidationComparisons += 1
+            #endif
             if canonical.status == .linked, item.status == .linked,
                let linkedID = canonical.linkedWorkoutSessionID,
                let itemID = item.linkedWorkoutSessionID, linkedID != itemID {
@@ -972,7 +1069,7 @@ enum WearableWorkoutInboxService {
     }
 
     private static func sameLogicalWorkout(
-        _ item: HealthWorkoutInboxItem,
+        _ item: some LogicalWorkout,
         _ candidate: ImportedWorkout
     ) -> Bool {
         if let match = stableIdentityMatch(item, candidate) { return match }
@@ -1008,7 +1105,7 @@ enum WearableWorkoutInboxService {
 
     // Only unavailable comparisons can fall back to a fingerprint. An explicit conflict is final.
     private static func stableIdentityMatch(
-        _ item: HealthWorkoutInboxItem,
+        _ item: some LogicalWorkout,
         _ candidate: ImportedWorkout
     ) -> Bool? {
         let source = sourceIdentity(bundle: item.sourceBundleIdentifier, name: item.sourceName)
@@ -1220,9 +1317,11 @@ enum WearableWorkoutInboxService {
         for item: HealthWorkoutInboxItem,
         sessions: [WorkoutSession],
         previousUUIDs: Set<String> = []
-    ) throws {
+    ) {
+        // Two records can be linked to one workout. Leave that workout alone: failing here would
+        // stop this import and, because the Health anchor stays put, every later one.
         guard item.status == .linked,
-              let session = try linkedSession(for: item, sessions: sessions, previousUUIDs: previousUUIDs) else { return }
+              let session = try? linkedSession(for: item, sessions: sessions, previousUUIDs: previousUUIDs) else { return }
         item.linkedWorkoutSessionID = session.id
         applyMetrics(from: item, to: session)
     }

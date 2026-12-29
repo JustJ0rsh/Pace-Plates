@@ -61,3 +61,4 @@ final class ExerciseLog {
     var isCompleted = true; var workoutSession: WorkoutSession?; var exerciseType: String? = "strength"
     var reps = 1; var weight = 1.0; var exerciseName: String? = "bench"; var weightUnit = "lbs"; var effectiveReps = 1
 }
+final class ModelContext {}

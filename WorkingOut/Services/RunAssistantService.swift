@@ -278,6 +278,21 @@ final class RunAssistantService {
         sessionToSwap.notes = "Moved to rest day"
     }
 
+    /// Loads only runs since the plan started. Older ones never match, and each row can carry
+    /// its whole route. Returns false, changing nothing, when the runs cannot be read.
+    @discardableResult
+    func reconcileCompletions(activePlan: RunningPlan, context: ModelContext) -> Bool {
+        let start = activePlan.startDate
+        guard let runs = try? context.fetch(HomeHistory.runs(since: start)) else { return false }
+        // A repeated ID disqualifies a run, even when the other copy is older than the plan.
+        let ids = runs.map(\.id)
+        guard let olderCopies = try? context.fetch(FetchDescriptor<RunningSession>(predicate: #Predicate {
+            ids.contains($0.id) && $0.date < start
+        })) else { return false }
+        reconcileCompletions(activePlan: activePlan, runs: runs + olderCopies, context: context)
+        return true
+    }
+
     func reconcileCompletions(activePlan: RunningPlan, runs: [RunningSession], context: ModelContext) {
         guard let sessions = activePlan.sessions, !sessions.isEmpty,
               fetchPlan(id: activePlan.id, context: context) === activePlan,

@@ -32,11 +32,10 @@ enum HomeActivity {
 private struct HomeChartCard: View {
     enum Tab: Hashable { case volume, runs, weight }
 
-    let workoutSessions: [WorkoutSession]
-    let runningSessions: [RunningSession]
-    let weightEntries: [WeightEntry]
     let preferredWeightUnit: String
     let distanceUnit: String
+    /// A new day changes this input, which moves the queries to the new window.
+    let today: Date
     @Binding var selectedChartTab: Tab
 
     var body: some View {
@@ -59,7 +58,7 @@ private struct HomeChartCard: View {
 
     // MARK: Derived Data
 
-    private var recentRuns: (daily: [(date: Date, total: Double)], longest: Double) {
+    private func recentRuns(_ runningSessions: [RunningSession]) -> (daily: [(date: Date, total: Double)], longest: Double) {
         let calendar = Calendar.current
         let start = last7DaysDomain.lowerBound
         var totals: [Date: Double] = [:]
@@ -74,7 +73,7 @@ private struct HomeChartCard: View {
         return (daily, longest)
     }
 
-    private var weightDailySeriesLast7: [(date: Date, weight: Double)] {
+    private func weightDailySeriesLast7(_ weightEntries: [WeightEntry]) -> [(date: Date, weight: Double)] {
         let calendar = Calendar.current
         let startOfWindow = last7DaysDomain.lowerBound
         
@@ -107,7 +106,7 @@ private struct HomeChartCard: View {
         return (minVal - padding)...(maxVal + padding)
     }
     
-    private var workoutVolumePerDayLast7: [(date: Date, total: Double)] {
+    private func workoutVolumePerDayLast7(_ workoutSessions: [WorkoutSession]) -> [(date: Date, total: Double)] {
         let totals = WorkoutStatistics.dailyVolume(
             newestFirst: workoutSessions, since: last7DaysDomain.lowerBound, unit: preferredWeightUnit
         )
@@ -143,26 +142,46 @@ private struct HomeChartCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Reads only the visible chart's rows, and redraws only that chart after a save.
+    private struct Rows<Model: PersistentModel, Content: View>: View {
+        @Query private var rows: [Model]
+        private let content: ([Model]) -> Content
+
+        init(_ descriptor: FetchDescriptor<Model>, @ViewBuilder content: @escaping ([Model]) -> Content) {
+            _rows = Query(descriptor)
+            self.content = content
+        }
+
+        var body: some View { content(rows) }
+    }
+
     @ViewBuilder
     private var selectedChart: some View {
+        let start = last7DaysDomain.lowerBound
         switch selectedChartTab {
         case .volume:
-            let data = workoutVolumePerDayLast7
-            let total = WorkoutStatistics.sumFiniteVolumes(data.map(\.total))
-            chartSummary(total > 0 ? "You lifted \(formattedWholeNumber(total)) \(preferredWeightUnit) this week."
-                                   : "Log a workout to see your volume trend.")
-            dailyChart(data, title: "Total Weight Lifted per Day", unit: preferredWeightUnit,
-                       empty: "No workout data yet")
+            Rows(HomeHistory.workouts(since: start)) { workouts in
+                let data = workoutVolumePerDayLast7(workouts)
+                let total = WorkoutStatistics.sumFiniteVolumes(data.map(\.total))
+                chartSummary(total > 0 ? "You lifted \(formattedWholeNumber(total)) \(preferredWeightUnit) this week."
+                                       : "Log a workout to see your volume trend.")
+                dailyChart(data, title: "Total Weight Lifted per Day", unit: preferredWeightUnit,
+                           empty: "No workout data yet")
+            }
         case .runs:
-            let data = recentRuns
-            chartSummary(data.longest > 0 ? "Longest activity: \(formattedOneDecimal(data.longest)) \(distanceUnit)."
-                                         : "Start a run to see your distance trend.")
-            dailyChart(data.daily, title: "Total Distance per Day", unit: distanceUnit,
-                       empty: "No running data yet")
+            Rows(HomeHistory.runs(since: start)) { runs in
+                let data = recentRuns(runs)
+                chartSummary(data.longest > 0 ? "Longest activity: \(formattedOneDecimal(data.longest)) \(distanceUnit)."
+                                             : "Start a run to see your distance trend.")
+                dailyChart(data.daily, title: "Total Distance per Day", unit: distanceUnit,
+                           empty: "No running data yet")
+            }
         case .weight:
-            let data = weightDailySeriesLast7
-            chartSummary(weightSummary(data))
-            weightChartView(data: data)
+            Rows(HomeHistory.weights(since: start)) { weights in
+                let data = weightDailySeriesLast7(weights)
+                chartSummary(weightSummary(data))
+                weightChartView(data: data)
+            }
         }
     }
 
@@ -277,9 +296,6 @@ struct HomeView: View {
 
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppTheme.storageKey) private var appTheme: AppThemeOption = .appDefault
-    @Query(sort: [SortDescriptor<WeightEntry>(\.date, order: .reverse)]) private var weightEntries: [WeightEntry]
-    @Query(sort: [SortDescriptor<RunningSession>(\.date, order: .reverse)]) private var runningSessions: [RunningSession]
-    @Query(sort: [SortDescriptor<WorkoutSession>(\.date, order: .reverse)]) private var workoutSessions: [WorkoutSession]
     @AppStorage("weightUnit") private var preferredWeightUnit = "lbs"
     @AppStorage("streakMode") private var streakMode: String = "daily"
     @AppStorage("distanceUnit") private var distanceUnit: String = "mi"
@@ -304,15 +320,11 @@ struct HomeView: View {
         ("Row", "rowing", "figure.rower")
     ]
 
-    // MARK: Streak Logic
-
-    private var streakDisplayText: String {
-        let weekly = streakMode == "weekly"
-        let count = StreakService.homeStreak(runs: runningSessions, workouts: workoutSessions, weekly: weekly)
-        return weekly ? "\(count) Week Streak" : "\(count) Day Streak"
-    }
-
     // MARK: Helpers to reduce type-check complexity in body
+
+    private var today: Date { Calendar.current.startOfDay(for: Date()) }
+    /// Midnight and time zone changes save nothing, so they redraw Home's dates here.
+    @State private var clockRevision = 0
 
     @State private var showStreakCalendar: Bool = false
     
@@ -323,7 +335,8 @@ struct HomeView: View {
                 Text("Current Streak")
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondaryTextColor)
-                Text(streakDisplayText)
+                HomeStreakText(weekly: streakMode == "weekly", today: today)
+                    .id(clockRevision)
                     .font(.headline)
                     .foregroundColor(AppTheme.textColor)
             }
@@ -360,108 +373,6 @@ struct HomeView: View {
         }
     }
     
-    @ViewBuilder
-    private var recentActivityCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Recent Activity")
-                .font(.headline)
-                .foregroundColor(AppTheme.textColor)
-
-            if let lastWorkout = workoutSessions.first {
-                Button {
-                    // Pin the tapped record. Creating a plan can change the
-                    // newest query result while this detail is still open.
-                    recentWorkoutToOpen = lastWorkout
-                } label: {
-                    HomeRecentActivityRow(
-                        icon: "figure.strengthtraining.traditional",
-                        title: lastWorkout.title.isEmpty ? "Workout" : lastWorkout.title,
-                        subtitle: recentWorkoutSubtitle(lastWorkout)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens workout details.")
-                .accessibilityIdentifier("home.recentActivity.workout")
-            }
-
-            if let lastRun = runningSessions.first {
-                if workoutSessions.first != nil {
-                    Divider().opacity(0.2)
-                }
-
-                let activity = HomeActivity.presentation(for: lastRun.activityType)
-                NavigationLink {
-                    RunSessionDetailView(session: lastRun)
-                } label: {
-                    HomeRecentActivityRow(
-                        icon: activity.icon,
-                        title: activity.name,
-                        subtitle: recentRunSubtitle(lastRun)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens activity details.")
-                .accessibilityIdentifier("home.recentActivity.run")
-            }
-
-            if let lastWeight = weightEntries.first {
-                if workoutSessions.first != nil || runningSessions.first != nil {
-                    Divider().opacity(0.2)
-                }
-
-                NavigationLink {
-                    HomeWeightEntryDetailView(
-                        entry: lastWeight,
-                        comparisonEntry: weightEntries.dropFirst().first,
-                        preferredWeightUnit: preferredWeightUnit
-                    )
-                } label: {
-                    HomeRecentActivityRow(
-                        icon: "scalemass",
-                        title: "Weight",
-                        subtitle: recentWeightSubtitle(lastWeight)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens weight entry details.")
-                .accessibilityIdentifier("home.recentActivity.weight")
-            }
-
-            if workoutSessions.isEmpty && runningSessions.isEmpty && weightEntries.isEmpty {
-                Text("Your latest workout, cardio, and weight entries will appear here.")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondaryTextColor)
-            }
-        }
-        .floatingTile()
-    }
-
-    private func recentWorkoutSubtitle(_ session: WorkoutSession) -> String {
-        let exerciseCount = Set((session.exerciseLogs ?? []).compactMap(\.exerciseName)).count
-        let exerciseText = exerciseCount == 1 ? "1 exercise" : "\(exerciseCount) exercises"
-        return "\(exerciseText) • \(session.date.formatted(date: .abbreviated, time: .shortened))"
-    }
-
-    private func recentRunSubtitle(_ session: RunningSession) -> String {
-        let convertedDistance = UnitConverter.distance(
-            session.distance,
-            from: session.distanceUnit,
-            to: distanceUnit
-        )
-        let distance = convertedDistance.formatted(.number.precision(.fractionLength(2)))
-        return "\(distance) \(distanceUnit) • \(HomeActivity.clock(max(session.duration, 0))) • \(session.date.formatted(date: .abbreviated, time: .omitted))"
-    }
-
-    private func recentWeightSubtitle(_ entry: WeightEntry) -> String {
-        let convertedWeight = UnitConverter.weight(
-            entry.weight,
-            from: entry.weightUnit,
-            to: preferredWeightUnit
-        )
-        let weight = convertedWeight.formatted(.number.precision(.fractionLength(1)))
-        return "\(weight) \(preferredWeightUnit) • \(entry.date.formatted(date: .abbreviated, time: .shortened))"
-    }
-
     @ViewBuilder
     private var quickActionsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -584,9 +495,6 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(spacing: 16) {
                 HomeTodayCard(
-                    workoutSessions: workoutSessions,
-                    runningSessions: runningSessions,
-                    weightEntries: weightEntries,
                     preferredWeightUnit: preferredWeightUnit,
                     distanceUnit: distanceUnit,
                     runTracker: runTracker,
@@ -613,18 +521,24 @@ struct HomeView: View {
 
                 quickActionsCard
 
-                recentActivityCard
+                HomeRecentActivityCard(
+                    preferredWeightUnit: preferredWeightUnit,
+                    distanceUnit: distanceUnit,
+                    onOpenWorkout: { workout in
+                        // Pin the tapped record. Creating a plan can change the
+                        // newest query result while this detail is still open.
+                        recentWorkoutToOpen = workout
+                    }
+                )
 
                 if showVitalsOnHome {
                     VitalsSnapshotView()
                 }
 
                 HomeChartCard(
-                    workoutSessions: workoutSessions,
-                    runningSessions: runningSessions,
-                    weightEntries: weightEntries,
                     preferredWeightUnit: preferredWeightUnit,
                     distanceUnit: distanceUnit,
+                    today: today,
                     selectedChartTab: $selectedChartTab
                 )
             }
@@ -632,6 +546,7 @@ struct HomeView: View {
             .padding(.horizontal, AppTheme.padding)
             .padding(.top)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clockRevision += 1 }
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
@@ -705,6 +620,141 @@ struct HomeView: View {
             Text(saveErrorMessage ?? "Couldn’t save your changes. Please try again.")
         }
         .id(appTheme) // Force rebuild when theme changes
+    }
+}
+
+private struct HomeStreakText: View {
+    @Environment(\.modelContext) private var modelContext
+    let weekly: Bool
+    let today: Date
+    @State private var counter = HomeStreakCounter()
+    @State private var historyRevision = 0
+
+    var body: some View {
+        Text("\(count) \(weekly ? "Week" : "Day") Streak")
+            .onReceive(HomeHistory.changes) { historyRevision += 1 }
+            .task(id: [AnyHashable(weekly), AnyHashable(today), AnyHashable(historyRevision)]) {
+                // A long weekly streak reads years of history, so recount it off the main thread.
+                await counter.recount(request)
+            }
+    }
+
+    private var request: HomeStreakCounter.Request {
+        .init(container: modelContext.container, weekly: weekly, today: today)
+    }
+
+    /// Never show a placeholder: the first count and a mode switch are answered at once.
+    private var count: Int {
+        if let counted = counter.counted, counted.request == request { return counted.count }
+        return (try? StreakService.homeStreak(using: modelContext, weekly: weekly)) ?? 0
+    }
+}
+
+private struct HomeRecentActivityCard: View {
+    @Query(HomeHistory.latestWeights) private var weightEntries: [WeightEntry]
+    @Query(HomeHistory.latestRun) private var runningSessions: [RunningSession]
+    @Query(HomeHistory.latestWorkout) private var workoutSessions: [WorkoutSession]
+    let preferredWeightUnit: String
+    let distanceUnit: String
+    let onOpenWorkout: (WorkoutSession) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Recent Activity")
+                .font(.headline)
+                .foregroundColor(AppTheme.textColor)
+
+            if let lastWorkout = workoutSessions.first {
+                Button {
+                    onOpenWorkout(lastWorkout)
+                } label: {
+                    HomeRecentActivityRow(
+                        icon: "figure.strengthtraining.traditional",
+                        title: lastWorkout.title.isEmpty ? "Workout" : lastWorkout.title,
+                        subtitle: recentWorkoutSubtitle(lastWorkout)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens workout details.")
+                .accessibilityIdentifier("home.recentActivity.workout")
+            }
+
+            if let lastRun = runningSessions.first {
+                if workoutSessions.first != nil {
+                    Divider().opacity(0.2)
+                }
+
+                let activity = HomeActivity.presentation(for: lastRun.activityType)
+                NavigationLink {
+                    RunSessionDetailView(session: lastRun)
+                } label: {
+                    HomeRecentActivityRow(
+                        icon: activity.icon,
+                        title: activity.name,
+                        subtitle: recentRunSubtitle(lastRun)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens activity details.")
+                .accessibilityIdentifier("home.recentActivity.run")
+            }
+
+            if let lastWeight = weightEntries.first {
+                if workoutSessions.first != nil || runningSessions.first != nil {
+                    Divider().opacity(0.2)
+                }
+
+                NavigationLink {
+                    HomeWeightEntryDetailView(
+                        entry: lastWeight,
+                        comparisonEntry: weightEntries.dropFirst().first,
+                        preferredWeightUnit: preferredWeightUnit
+                    )
+                } label: {
+                    HomeRecentActivityRow(
+                        icon: "scalemass",
+                        title: "Weight",
+                        subtitle: recentWeightSubtitle(lastWeight)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens weight entry details.")
+                .accessibilityIdentifier("home.recentActivity.weight")
+            }
+
+            if workoutSessions.isEmpty && runningSessions.isEmpty && weightEntries.isEmpty {
+                Text("Your latest workout, cardio, and weight entries will appear here.")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondaryTextColor)
+            }
+        }
+        .floatingTile()
+    }
+
+    private func recentWorkoutSubtitle(_ session: WorkoutSession) -> String {
+        let exerciseCount = Set((session.exerciseLogs ?? []).compactMap(\.exerciseName)).count
+        let exerciseText = exerciseCount == 1 ? "1 exercise" : "\(exerciseCount) exercises"
+        return "\(exerciseText) • \(session.date.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    private func recentRunSubtitle(_ session: RunningSession) -> String {
+        let convertedDistance = UnitConverter.distance(
+            session.distance,
+            from: session.distanceUnit,
+            to: distanceUnit
+        )
+        let distance = convertedDistance.formatted(.number.precision(.fractionLength(2)))
+        return "\(distance) \(distanceUnit) • \(HomeActivity.clock(max(session.duration, 0))) • \(session.date.formatted(date: .abbreviated, time: .omitted))"
+    }
+
+    private func recentWeightSubtitle(_ entry: WeightEntry) -> String {
+        let convertedWeight = UnitConverter.weight(
+            entry.weight,
+            from: entry.weightUnit,
+            to: preferredWeightUnit
+        )
+        let weight = convertedWeight.formatted(.number.precision(.fractionLength(1)))
+        return "\(weight) \(preferredWeightUnit) • \(entry.date.formatted(date: .abbreviated, time: .shortened))"
     }
 }
 

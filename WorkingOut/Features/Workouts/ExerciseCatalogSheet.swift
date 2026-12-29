@@ -698,7 +698,8 @@ struct ExerciseCatalogSheet: View {
                         illustration: .backSquat,
                         equipment: .barbell,
                         size: 40,
-                        animated: true
+                        animated: true,
+                        loops: 2
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Press & hold any exercise")
@@ -1268,14 +1269,13 @@ struct ExerciseCatalogSheet: View {
         .padding(.vertical, 2)
         .frame(minHeight: 48)
         .glassEffect(.regular, in: .capsule)
-        // The text field is only as tall as its text. Focus it from anywhere on or just around the bar.
-        .background {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { isSearchFocused = true }
-                .padding(.vertical, -8)
-                .padding(.trailing, -16)
-        }
+        // Catch taps on the glass itself, including the icon and the narrow margin above it.
+        .padding(.vertical, 8)
+        .padding(.trailing, 16)
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { isSearchFocused = true })
+        .padding(.vertical, -8)
+        .padding(.trailing, -16)
     }
 
     // MARK: - New Custom Exercise Sheet
@@ -1346,7 +1346,7 @@ struct ExerciseCatalogSheet: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        ExerciseThumbnailView(illustration: preview.illustration, equipment: selectedNewEquipment, size: 60, animated: true)
+                        ExerciseThumbnailView(illustration: preview.illustration, equipment: selectedNewEquipment, size: 60, animated: true, loops: 2)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(trimmedName.isEmpty ? "New Exercise" : trimmedName)
                                 .font(.headline)
@@ -1630,7 +1630,7 @@ struct ExerciseCatalogSheet: View {
                     .font(.headline)
                     .padding(.top, 16)
 
-                let history = Result { try WorkoutStatistics.lastThreeWorkouts(forExerciseName: name, in: modelContext) }
+                let history = Result { try WorkoutStatistics.recentHistory(forExerciseName: name, in: modelContext) }
                 switch history {
                 case .failure:
                     ContentUnavailableView(
@@ -1767,13 +1767,15 @@ struct ExerciseCatalogSheet: View {
                             illustration: editPreview.illustration,
                             equipment: editingEquipment,
                             size: 64,
-                            animated: true
+                            animated: true,
+                            loops: 2
                         )
                         VStack(alignment: .leading, spacing: 3) {
                             Text(previewName)
                                 .font(.headline)
                                 .foregroundStyle(AppTheme.textColor)
                                 .lineLimit(2)
+                                .accessibilityIdentifier("exercise_picker.edit.preview_name")
                             Text("\(editingMuscleGroup) • \(editingEquipment.displayName)")
                                 .font(.subheadline)
                                 .foregroundStyle(AppTheme.secondaryTextColor)

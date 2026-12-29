@@ -99,6 +99,7 @@ struct SettingsView: View {
             profileSection
             goalsSection
             homeScreenSection
+            appleWatchSection
             remindersSection
             advancedSection
             aboutSection
@@ -183,6 +184,7 @@ struct SettingsView: View {
                 Text(heightDisplayValue)
                     .foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showHeightPicker) {
@@ -202,6 +204,7 @@ struct SettingsView: View {
                 Text(goalWeightDisplayValue)
                     .foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showGoalWeightPicker) {
@@ -248,6 +251,62 @@ struct SettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var appleWatchSection: some View {
+        let watch = WatchConnectivityManager.shared
+        return Section("Apple Watch App") {
+            HStack {
+                Label("Watch Status", systemImage: "applewatch")
+                Spacer()
+                Text(watchConnectionStatusText(watch))
+                    .foregroundStyle(.secondary)
+            }
+
+            if watch.pendingImportCount > 0 {
+                Button {
+                    _ = watch.drainPendingImportsIfReady()
+                } label: {
+                    Label("Import \(watch.pendingImportCount) Pending Watch Workout\(watch.pendingImportCount == 1 ? "" : "s")", systemImage: "arrow.down.circle.fill")
+                }
+            }
+
+            if let title = watch.lastSyncedWorkoutTitle, let syncedAt = watch.lastSyncedAt {
+                HStack {
+                    Text("Last Watch Workout")
+                    Spacer()
+                    Text("\(title) · \(syncedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Button {
+                watch.pushCompanionContextIfReady(force: true)
+            } label: {
+                Label("Sync Templates & Recents to Watch", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .disabled(!watch.isPaired || !watch.isWatchAppInstalled)
+
+            if let error = watch.lastSyncError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            } else {
+                Text("Log workouts and sets on your Apple Watch even offline. Completed workouts push automatically to your iPhone when connected.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func watchConnectionStatusText(_ watch: WatchConnectivityManager) -> String {
+        if !watch.isSupported { return "Unavailable" }
+        if !watch.isPaired { return "Not Paired" }
+        if !watch.isWatchAppInstalled { return "App Not Installed" }
+        if watch.isReachable { return "Connected" }
+        return "Paired (Standby)"
     }
 
     private var preferredWearableBinding: Binding<WearableDevicePreference> {
@@ -979,6 +1038,7 @@ struct SettingsView: View {
             try markHistoryForDeletion()
         }
         WearableWorkoutInboxService.completeLocalDataPurge()
+        CardioHealthAttemptStore.shared.clear()
         ReminderService.cancelAllRunningPlanReminders(planIDs: deletedPlanIDs)
         var failures = [String]()
         if CoachPersistence.isLocal(modelContext) {

@@ -46,7 +46,8 @@ final class CardioWorkoutInboxItem {
     var linkedRunningSessionID: UUID? = nil
     var suggestedRunningSessionID: UUID? = nil
     var createdAt: Date = Date()
-    /// Attempts, including unavailable metrics, advance the persisted refresh queue.
+    /// Written by older versions and kept for the CloudKit schema. Only a fallback now:
+    /// `CardioHealthAttemptStore` records each device's own attempts.
     var healthDetailsLastAttemptAt: Date? = nil
     var healthDistanceLastAttemptAt: Date? = nil
 

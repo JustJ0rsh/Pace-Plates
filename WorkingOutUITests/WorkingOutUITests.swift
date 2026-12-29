@@ -566,6 +566,35 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("settings.ready", in: app, timeout: 5)
     }
 
+    func testProfilePickersOpenFromRowCenter() {
+        let app = launchApp(startTab: "home")
+        defer { app.terminate() }
+        openSettingsRoot(in: app)
+        for title in ["Height", "Goal Weight"] {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+            reveal(row, in: app)
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let picker = app.pickerWheels.firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5), "Center tap did not open \(title)")
+            app.buttons["Save"].tap()
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    func testUnpairedWatchSettings() {
+        let app = launchApp(startTab: "home")
+        defer { app.terminate() }
+        let settings = app.buttons["home.settings.button"]
+        waitForElement(settings)
+        settings.tap()
+        waitForAnchor("settings.ready", in: app, timeout: 5)
+        let sync = app.buttons["Sync Templates & Recents to Watch"]
+        revealBySwipingUp(sync, in: app)
+        XCTAssertFalse(sync.isEnabled)
+        XCTAssertTrue(app.staticTexts["Unavailable"].exists || app.staticTexts["Not Paired"].exists)
+        attachScreenshot("watch-status")
+    }
+
     func testHomeOpensTheLinkedCustomWorkoutTemplate() {
         let app = launchApp(startTab: "home", fixture: "home_planned_template")
         defer { app.terminate() }
@@ -627,6 +656,21 @@ final class WorkingOutUITests: XCTestCase {
         app.buttons["Done"].tap()
         waitForElement(app.buttons["home.activeActivity.resume"])
         snapshot("07_home_resume_after", waitForLoadingIndicator: false)
+    }
+
+    func testWatchImportHomeVolumeAndDetails() {
+        let app = launchApp(startTab: "home", fixture: "watch_history", disk: true)
+        defer { app.terminate() }
+        checkHomeChartUnits("Volume", imperial: "You lifted 1,680 lbs this week.",
+                            metric: "You lifted 762 kg this week.", in: app)
+        let latest = app.buttons["home.recentActivity.workout"]
+        reveal(latest, in: app)
+        latest.tap()
+        waitForElement(app.staticTexts["Logged on Apple Watch"])
+        let unchecked = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Set 2 complete")).firstMatch
+        revealBySwipingUp(unchecked, in: app)
+        XCTAssertEqual(unchecked.value as? String, "Off")
+        attachScreenshot("watch-import-details")
     }
 
     func testWorkoutVolumeChartSurvivesMeasurementSystemChanges() {
@@ -726,6 +770,14 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("workouts.ready", in: workouts)
         XCTAssertTrue(workouts.navigationBars["Workouts"].waitForExistence(timeout: 5))
         attachScreenshot("02-workouts")
+        let push = workouts.staticTexts["Push Day"]
+        revealBySwipingUp(push, in: workouts)
+        push.press(forDuration: 0.7)
+        let quick = workouts.buttons["Quick View"]
+        waitForElement(quick)
+        quick.tap()
+        waitForElement(workouts.staticTexts["Exercise Breakdown"])
+        attachScreenshot("02-breakdown")
         workouts.terminate()
 
         let coach = launchApp(startTab: "ai")
@@ -738,6 +790,13 @@ final class WorkingOutUITests: XCTestCase {
         waitForAnchor("runs.ready", in: runs)
         XCTAssertTrue(runs.navigationBars["Runs"].waitForExistence(timeout: 5))
         attachScreenshot("04-runs")
+        let run = runs.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "runs.history.row.")).element(boundBy: 1)
+        revealBySwipingUp(run, in: runs)
+        run.tap()
+        waitForElement(runs.navigationBars["Run Details"])
+        runs.segmentedControls.buttons["Stats"].tap()
+        waitForElement(runs.staticTexts["Splits"])
+        attachScreenshot("04-stats")
         runs.terminate()
 
         let weight = launchApp(startTab: "weight")
@@ -750,6 +809,7 @@ final class WorkingOutUITests: XCTestCase {
         openLegacyCoach(in: runningAssistant)
         let runningPlans = runningAssistant.buttons["coach.runningPlans"]
         waitForElement(runningPlans)
+        attachScreenshot("03-training")
         runningPlans.tap()
         XCTAssertTrue(
             runningAssistant.navigationBars["Running Assistant"]

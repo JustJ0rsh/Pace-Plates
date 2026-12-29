@@ -55,6 +55,19 @@ struct CoachExecutionSnapshot: Codable, Sendable {
     }
 }
 
+enum CoachExecutionError: LocalizedError {
+    case invalid(String)
+    var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
+}
+
+extension CoachExecutionSnapshot {
+    init(storedData: Data?) throws {
+        guard let storedData else { self.init(); return }
+        self = try JSONDecoder().decode(Self.self, from: storedData)
+        guard isValid else { throw CoachExecutionError.invalid("This workout's saved measurements could not be read. Your history has been preserved.") }
+    }
+}
+
 struct CoachRestTimerState: Codable, Equatable, Sendable {
     var setResultID: String
     var deadline: Date?

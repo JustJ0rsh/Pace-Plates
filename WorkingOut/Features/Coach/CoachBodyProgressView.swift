@@ -245,7 +245,13 @@ private struct CoachPhotoImage: View {
             failed = false
             do {
                 let url = try CoachRepository(context: context).assetURL(for: photo, thumbnail: thumbnail)
-                let data = try await Task.detached(priority: .utility) { try Data(contentsOf: url) }.value
+                let missingThumbnail = thumbnail && url.lastPathComponent == photo.assetKey
+                let loading = Task.detached(priority: .utility) {
+                    try Task.checkCancellation()
+                    let data = try Data(contentsOf: url)
+                    return missingThumbnail ? CoachPhotoStore.thumbnailData(from: data) ?? data : data
+                }
+                let data = try await withTaskCancellationHandler { try await loading.value } onCancel: { loading.cancel() }
                 try Task.checkCancellation()
                 image = UIImage(data: data); failed = image == nil
             } catch is CancellationError { }

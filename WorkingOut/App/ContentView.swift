@@ -217,6 +217,35 @@ struct ContentView: View {
                 if !showWorkoutRecoveries { presentedWorkoutRecoveryID = recovery.id }
             }
         }
+        .overlay(alignment: .top) {
+            if let watchBanner = WatchConnectivityManager.shared.recentImportedBannerMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "applewatch.radiowaves.left.and.right")
+                        .foregroundStyle(AppTheme.accentColor)
+                    Text(watchBanner)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Dismiss") {
+                        WatchConnectivityManager.shared.dismissImportBanner()
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .accessibilityIdentifier("watch.sync.banner")
+                .task(id: watchBanner) {
+                    try? await Task.sleep(for: .seconds(5))
+                    if WatchConnectivityManager.shared.recentImportedBannerMessage == watchBanner {
+                        WatchConnectivityManager.shared.dismissImportBanner()
+                    }
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if !workoutSaveRecoveries.pending.isEmpty {
                 Button {
@@ -276,6 +305,9 @@ struct ContentView: View {
                 catch { restoreError = error.localizedDescription }
             }
             showRecoveredRun = await RunTracker.shared.restoreInterruptedRun(context: persistenceController.container.mainContext)
+            WatchConnectivityManager.shared.activateIfNeeded()
+            _ = WatchConnectivityManager.shared.drainPendingImportsIfReady()
+            WatchConnectivityManager.shared.pushCompanionContextIfReady()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { RunTracker.shared.checkpointRun(force: true) }
@@ -349,6 +381,12 @@ struct ContentView: View {
             TrainingPlanService.shared.reconcileTrackedRuns(
                 context: persistenceController.container.mainContext
             )
+            WatchConnectivityManager.shared.activateIfNeeded()
+            _ = WatchConnectivityManager.shared.drainPendingImportsIfReady()
+            WatchConnectivityManager.shared.pushCompanionContextIfReady()
+        }
+        .onChange(of: weightUnit) { _, _ in
+            WatchConnectivityManager.shared.pushCompanionContextIfReady(force: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
             LiveActivityManager.shared.end()
