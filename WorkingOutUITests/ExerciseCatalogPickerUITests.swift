@@ -234,7 +234,7 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         let query = "burpees"
         let keyboard = app.keyboards.firstMatch
         // On iPad, typeText can switch keyboard modes while the search sheet is moving.
-        if keyboard.keys["b"].waitForExistence(timeout: 3) {
+        if keyboard.keys["b"].waitForExistence(timeout: 3), keyboard.keys["b"].waitToSettle() {
             for letter in query { keyboard.keys[String(letter)].tap() }
             keyboard.buttons["Search"].tap()
         } else {

@@ -13,8 +13,8 @@ extension XCUIElement {
     }
 
     /// Waits until the element has stayed still for a second. Use it before tapping a
-    /// system alert, share sheet or picker: they ignore taps while they are opening, and
-    /// XCTest waits only for the app's own animations.
+    /// system alert, share sheet, picker or keyboard key: they ignore taps while they are
+    /// opening, and XCTest waits only for the app's own animations.
     @nonobjc func waitToSettle(timeout: TimeInterval = 10) -> Bool {
         var last: CGRect?
         var movedAt = Date()

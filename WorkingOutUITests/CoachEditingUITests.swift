@@ -320,14 +320,19 @@ final class CoachEditingUITests: XCTestCase {
         element.waitForNonExistence(timeout: 8)
     }
     private func waitForStableControl(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
-        var previous: CGRect?
-        var stableSince: Date?
-        return poll(timeout: 15) {
-            guard self.visible(element, in: app) else { previous = nil; stableSince = nil; return false }
-            let frame = element.frame
-            if previous != frame { previous = frame; stableSince = Date(); return false }
-            return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
+        for attempt in 0..<3 {
+            // A keyboard that was still opening can push the control back out of sight.
+            if attempt > 0 { reveal(element, in: app) }
+            var previous: CGRect?
+            var stableSince: Date?
+            if poll(timeout: 5, until: {
+                guard self.visible(element, in: app) else { previous = nil; stableSince = nil; return false }
+                let frame = element.frame
+                if previous != frame { previous = frame; stableSince = Date(); return false }
+                return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
+            }) { return true }
         }
+        return false
     }
     private func viewport(in app: XCUIApplication) -> CGRect {
         let window = app.windows.firstMatch
