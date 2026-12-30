@@ -79,8 +79,7 @@ for version in args.ios:
     device = simctl('create', f'10WH-hint {version}', 'com.apple.CoreSimulator.SimDeviceType.iPhone-17', runtimes[version],
                     check=True).stdout.strip()
     try:
-        simctl('bootstatus', device, '-b', check=True)
-        report(f'iOS {version}', simctl('spawn', device, str(simulator.result()), *quiet))
+        # The checks need only that iOS version's frameworks, not a booted phone.
+        report(f'iOS {version}', simctl('spawn', '--standalone', device, str(simulator.result()), *quiet))
     finally:
-        simctl('shutdown', device)
         simctl('delete', device, check=True)
