@@ -11,6 +11,19 @@ extension XCUIElement {
     @nonobjc func waitForNonExistence(timeout: TimeInterval) -> Bool {
         poll(timeout: timeout) { !exists }
     }
+
+    /// Waits until the element has stayed still for a second. Use it before tapping a
+    /// system alert, share sheet or picker: they ignore taps while they are opening, and
+    /// XCTest waits only for the app's own animations.
+    @nonobjc func waitToSettle(timeout: TimeInterval = 10) -> Bool {
+        var last: CGRect?
+        var movedAt = Date()
+        return poll(timeout: timeout) {
+            let now = exists ? frame : nil
+            if now == nil || now != last { last = now; movedAt = Date(); return false }
+            return Date().timeIntervalSince(movedAt) >= 1
+        }
+    }
 }
 
 /// Use in place of an `XCTNSPredicateExpectation`, which also checks once a second.
