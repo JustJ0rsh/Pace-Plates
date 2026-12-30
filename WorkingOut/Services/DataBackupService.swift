@@ -828,7 +828,10 @@ enum DataBackupService {
             model.prescriptionBasis = dto.prescriptionBasis
             model.loadBasis = dto.loadBasis
 
-
+            // Insert first and set only the to-one side: SwiftData then keeps the
+            // parent's array itself. Linking before insert, or rewriting that
+            // array, costs time proportional to every set it already holds.
+            context.insert(model)
             if let defId = dto.exerciseDefinitionId, let resolved = defsById[defId] {
                 model.exerciseDefinition = resolved
             } else if let name = dto.exerciseName {
@@ -838,15 +841,7 @@ enum DataBackupService {
 
             if let sessionId = dto.workoutSessionId, let session = sessionsById[sessionId] {
                 model.workoutSession = session
-                if var arr = session.exerciseLogs {
-                    arr.append(model)
-                    session.exerciseLogs = arr
-                } else {
-                    session.exerciseLogs = [model]
-                }
             }
-
-            context.insert(model)
         }
 
         func mergeRunningHealthLinks(
@@ -910,9 +905,11 @@ enum DataBackupService {
         // same-ID/content deduplication. Inbox links are remapped through this
         // table later so a restore cannot create dangling relationships.
         var runsByBackupID: [UUID: RunningSession] = [:]
+        // The store can hold several runs with one ID; the first fetched wins.
+        var runsByLocalID = Dictionary(existingRuns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for dto in file.runningSessions {
             if existingRunIDs.contains(dto.id),
-               let existing = existingRuns.first(where: { $0.id == dto.id }) {
+               let existing = runsByLocalID[dto.id] {
                 mergeRunningHealthLinks(from: dto, into: existing)
                 runsByBackupID[dto.id] = existing
                 continue
@@ -963,6 +960,7 @@ enum DataBackupService {
             model.intervalResultsData = dto.intervalResultsData
             context.insert(model)
             existingRuns.append(model)
+            if runsByLocalID[model.id] == nil { runsByLocalID[model.id] = model }
             runsByBackupID[dto.id] = model
         }
 
@@ -1119,16 +1117,11 @@ enum DataBackupService {
                 weightUnit: dto.weightUnit,
                 notes: dto.notes
             )
+            // As with sets above: insert, then link from the to-one side only.
+            context.insert(exercise)
             if let templateId = dto.templateId, let template = templatesById[templateId] {
                 exercise.template = template
-                if var arr = template.exercises {
-                    arr.append(exercise)
-                    template.exercises = arr
-                } else {
-                    template.exercises = [exercise]
-                }
             }
-            context.insert(exercise)
         }
 
         let inboxDTOs = file.healthWorkoutInboxItems ?? []
@@ -1576,7 +1569,7 @@ enum DataBackupService {
             if let mapped = runsByBackupID[backupID] {
                 return mapped.id
             }
-            return existingRuns.first(where: { $0.id == backupID })?.id
+            return runsByLocalID[backupID]?.id
         }
 
         func cardioUUIDs(

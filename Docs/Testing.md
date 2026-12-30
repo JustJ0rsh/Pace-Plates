@@ -12,6 +12,7 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 | The last-set hint or an exercise's Recent History | `python3 -B scripts/run_exercise_lookup_checks.py` runs on this Mac and in temporary iOS 26.0, 26.5 and 27.0 simulators |
 | Saving a workout or recovering a draft | `bash scripts/test-workout-save.sh` |
 | Coach models and persistence rules | `python3 -B scripts/run_coach_repository_checks.py` |
+| Restoring a backup, or how restored rows are linked | `python3 -B scripts/run_restore_link_checks.py` |
 | Run detail route preparation or its elevation and heart-rate charts | `bash scripts/test-elevation-profile.sh` |
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
