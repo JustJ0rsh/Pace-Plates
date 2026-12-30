@@ -986,37 +986,37 @@ class PersistenceController {
         var removedCount = 0
         var changed = false
         
-        for (_, items) in groups where items.count > 1 {
-            // Determine keeper:
-            // 1. Built-in (isUserDefined == false)
-            // 2. If multiple built-ins (unlikely) or all user-defined, pick the one with the most logs (if we could check easily) or just the oldest created (by ID sorting or similar stability).
-            // For now: Prefer built-in, then first one found.
-            
-            let builtIn = items.first(where: { !$0.isUserDefined })
-            let keeper = builtIn ?? items.first!
-            
-            let toDelete = items.filter { $0.id != keeper.id }
-            if toDelete.isEmpty { continue }
-            
-            // Repoint logs
-            for dup in toDelete {
-                if let dupId = dup.id as UUID? {
-                    let pred = #Predicate<ExerciseLog> { $0.exerciseDefinition?.id == dupId }
-                    let fd = FetchDescriptor<ExerciseLog>(predicate: pred)
-                    if let logs = try? context.fetch(fd) {
-                        for log in logs { 
-                            log.exerciseDefinition = keeper 
-                            // If the log had the duplicate's name snapshot, update it to the keeper's name
-                            if (log.exerciseName ?? "").lowercased() == dup.name.lowercased() {
-                                log.exerciseName = keeper.name
-                            }
-                        }
-                    }
+        // Keep a built-in if there is one, else the first copy found. Phones cannot see each other's choice, so
+        // another rule can delete a copy they already share on both. See scripts/run_exercise_merge_checks.py.
+        let merges = groups.values.filter { $0.count > 1 }.flatMap { items in
+            let keeper = items.first(where: { !$0.isUserDefined }) ?? items[0]
+            return items.filter { $0.id != keeper.id }.map { (keeper: keeper, duplicate: $0) }
+        }
+        func sets(of exercise: ExerciseDefinition) -> [ExerciseLog]? {
+            let id = exercise.id
+            return try? context.fetch(FetchDescriptor<ExerciseLog>(predicate: #Predicate { $0.exerciseDefinition?.id == id }))
+        }
+        // Read all the sets before moving any. A fetch also tests every unsaved change, so reading and moving
+        // in turn gets slower with each exercise. Rows that share an ID after a restore also share their sets,
+        // and those must be read in turn.
+        let readsFirst = Set(defs.map(\.id)).count == defs.count
+        let setsRead = readsFirst ? merges.map { sets(of: $0.duplicate) } : []
+
+        for (index, (keeper, duplicate)) in merges.enumerated() {
+            // Deleting a copy whose sets could not be read would unlink them.
+            guard let logs = readsFirst ? setsRead[index] : sets(of: duplicate) else { continue }
+            if !logs.isEmpty {
+                // Moving them together is much faster than one by one.
+                duplicate.logs = []
+                keeper.logs = (keeper.logs ?? []) + logs
+                // If the log had the duplicate's name snapshot, update it to the keeper's name
+                for log in logs where (log.exerciseName ?? "").lowercased() == duplicate.name.lowercased() {
+                    log.exerciseName = keeper.name
                 }
-                context.delete(dup)
-                removedCount += 1
-                changed = true
             }
+            context.delete(duplicate)
+            removedCount += 1
+            changed = true
         }
         
         if changed { _ = PersistenceSave.commit(context, action: "save changes") }
