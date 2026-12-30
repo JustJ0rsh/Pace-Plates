@@ -23,7 +23,7 @@ enum CardioWorkoutInboxService {
         var needsHealthPermission = false
     }
 
-    private struct WorkoutDetails {
+    struct WorkoutDetails {
         let healthWorkoutUUID: String
         let sourceName: String
         let sourceBundleIdentifier: String
@@ -69,8 +69,10 @@ enum CardioWorkoutInboxService {
         var workouts: @MainActor (Set<UUID>) async -> [HKWorkout]?
         var purgeCutoff: @MainActor () -> Date?
         var persistAnchor: @MainActor (HKQueryAnchor?) -> Void
+        var attempts: CardioHealthAttemptStore
+        var now: @MainActor () -> Date
 
-        static var live: Self {
+        @MainActor static var live: Self {
             .init(
                 authorize: { try await HealthKitManager.shared.requestAuthorization() },
                 fetchChanges: { limit in
@@ -81,7 +83,8 @@ enum CardioWorkoutInboxService {
                 details: { await loadDetails(for: $0) },
                 workouts: { try? await HealthKitManager.shared.workoutsForUUIDs($0) },
                 purgeCutoff: { WearableWorkoutInboxService.localDataPurgeCutoffDate },
-                persistAnchor: { HealthKitManager.shared.persistCardioWorkoutAnchor($0) }
+                persistAnchor: { HealthKitManager.shared.persistCardioWorkoutAnchor($0) },
+                attempts: .shared, now: { Date() }
             )
         }
     }
@@ -103,14 +106,19 @@ enum CardioWorkoutInboxService {
         authorize: (@MainActor () async throws -> Void)? = nil,
         fetchChanges: @escaping @MainActor () async throws -> HealthKitManager.CardioWorkoutChanges,
         beforeDetails: (@MainActor () async -> Void)? = nil,
+        details: (@MainActor (CardioWorkoutInboxItem) async -> WorkoutDetails?)? = nil,
+        workouts: @escaping @MainActor (Set<UUID>) async -> [HKWorkout]? = { _ in [] },
+        attempts: CardioHealthAttemptStore? = nil,
+        now: @escaping @MainActor () -> Date = { Date() },
         persistAnchor: @escaping @MainActor (HKQueryAnchor?) -> Void
     ) async -> SyncResult {
         precondition(AppLaunchConfiguration.current.isUITest)
         return await sync(context: context, pageLimit: 50, requestAuthorization: authorize != nil, dependencies: .init(
             authorize: authorize, fetchChanges: { _ in try await fetchChanges() },
             calories: { _ in nil }, heartRate: { _ in emptyHeartRateSummary },
-            details: { _ in await beforeDetails?(); return nil },
-            workouts: { _ in [] }, purgeCutoff: { nil }, persistAnchor: persistAnchor
+            details: { await beforeDetails?(); return await details?($0) },
+            workouts: workouts, purgeCutoff: { nil }, persistAnchor: persistAnchor,
+            attempts: attempts ?? CardioHealthAttemptStore(url: nil), now: now
         ))
     }
     #endif
@@ -326,7 +334,9 @@ enum CardioWorkoutInboxService {
             sessions: sessions,
             context: pageContext
         )
+        var attempts = dependencies.attempts.attempts
         await refreshMissingMetrics(
+            attempts: &attempts,
             items: items,
             sessions: sessions,
             forceRefresh: forceRefresh,
@@ -338,6 +348,7 @@ enum CardioWorkoutInboxService {
             return PageResult(inserted: 0, observedChanges: 0, errorMessage: nil)
         }
         await refreshImportedDistances(
+            attempts: &attempts,
             items: items,
             sessions: sessions,
             forceRefresh: forceRefresh,
@@ -354,6 +365,10 @@ enum CardioWorkoutInboxService {
             context: pageContext
         )
         refreshSuggestedMatches(items: items, sessions: sessions)
+        attempts.keepOnly(
+            runs: Set(sessions.map(\.id)),
+            items: Set(items.lazy.filter { !$0.isDeleted }.map(\.id))
+        )
 
         guard WearableWorkoutInboxService
             .isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
@@ -368,6 +383,7 @@ enum CardioWorkoutInboxService {
         }
 
         committed = true
+        dependencies.attempts.save(attempts)
         dependencies.persistAnchor(changes.newAnchor)
         return PageResult(
             inserted: inserted,
@@ -395,6 +411,7 @@ enum CardioWorkoutInboxService {
     }
 
     private static func refreshMissingMetrics(
+        attempts: inout CardioHealthAttempts,
         items: [CardioWorkoutInboxItem],
         sessions: [RunningSession],
         forceRefresh: Bool,
@@ -402,7 +419,11 @@ enum CardioWorkoutInboxService {
         context: ModelContext,
         dependencies: SyncDependencies
     ) async {
-        let now = Date()
+        let now = dependencies.now()
+        // Rows without a local attempt use the date older versions stored on them.
+        func lastAttempt(_ item: CardioWorkoutInboxItem) -> Date? {
+            attempts.itemDetails[item.id] ?? item.healthDetailsLastAttemptAt
+        }
         let eligible = items.filter {
             let recent = now.timeIntervalSince($0.endDate) < 48 * 60 * 60
             let missing = $0.avgHeartRate == nil || $0.maxHeartRate == nil ||
@@ -411,12 +432,12 @@ enum CardioWorkoutInboxService {
             return $0.status != .dismissed && $0.healthDeletionObservedAt == nil &&
                 (missing || recent || forceRefresh) &&
                 (forceRefresh || CardioHealthRefreshPolicy.isDue(
-                    lastAttempt: $0.healthDetailsLastAttemptAt, now: now,
+                    lastAttempt: lastAttempt($0), now: now,
                     interval: recent ? 15 * 60 : 24 * 60 * 60
                 ))
         }
         let selectedIDs = CardioHealthRefreshPolicy.batchIDs(eligible.map {
-            .init(id: $0.id, date: $0.endDate, lastAttempt: $0.healthDetailsLastAttemptAt)
+            .init(id: $0.id, date: $0.endDate, lastAttempt: lastAttempt($0))
         }, limit: 10)
 
         for item in eligible where selectedIDs.contains(item.id) {
@@ -429,7 +450,7 @@ enum CardioWorkoutInboxService {
                 .isCurrentLocalDataPurgeGeneration(expectedPurgeGeneration, context: context) else {
                 return
             }
-            item.healthDetailsLastAttemptAt = Date()
+            attempts.itemDetails[item.id] = dependencies.now()
             guard item.healthDeletionObservedAt == nil,
                   item.status != .dismissed,
                   let details else { continue }
@@ -447,6 +468,7 @@ enum CardioWorkoutInboxService {
     }
 
     private static func refreshImportedDistances(
+        attempts: inout CardioHealthAttempts,
         items: [CardioWorkoutInboxItem],
         sessions: [RunningSession],
         forceRefresh: Bool,
@@ -454,14 +476,20 @@ enum CardioWorkoutInboxService {
         context: ModelContext,
         dependencies: SyncDependencies
     ) async {
-        let now = Date()
+        let now = dependencies.now()
+        func lastAttempt(_ session: RunningSession) -> Date? {
+            attempts.runDistances[session.id] ?? session.healthDistanceLastAttemptAt
+        }
+        func lastAttempt(_ item: CardioWorkoutInboxItem) -> Date? {
+            attempts.itemDistances[item.id] ?? item.healthDistanceLastAttemptAt
+        }
         let candidates = sessions.filter {
-            (forceRefresh || CardioHealthRefreshPolicy.isDue(lastAttempt: $0.healthDistanceLastAttemptAt, now: now, interval: 24 * 60 * 60)) &&
+            (forceRefresh || CardioHealthRefreshPolicy.isDue(lastAttempt: lastAttempt($0), now: now, interval: 24 * 60 * 60)) &&
             $0.healthWorkoutUUID.flatMap(UUID.init(uuidString:)) != nil &&
                 ["running", "walking", "hiking", "cycling", "rowing"].contains($0.activityType)
         }
         let selectedIDs = CardioHealthRefreshPolicy.batchIDs(candidates.map {
-            .init(id: $0.id, date: $0.date, lastAttempt: $0.healthDistanceLastAttemptAt)
+            .init(id: $0.id, date: $0.date, lastAttempt: lastAttempt($0))
         }, limit: 50)
         let selected = candidates.filter { selectedIDs.contains($0.id) }
         var uuids = Set(selected.compactMap {
@@ -469,10 +497,10 @@ enum CardioWorkoutInboxService {
         })
         let eligibleItems = items.filter {
             $0.status != .dismissed && $0.healthDeletionObservedAt == nil &&
-                (forceRefresh || CardioHealthRefreshPolicy.isDue(lastAttempt: $0.healthDistanceLastAttemptAt, now: now, interval: 24 * 60 * 60))
+                (forceRefresh || CardioHealthRefreshPolicy.isDue(lastAttempt: lastAttempt($0), now: now, interval: 24 * 60 * 60))
         }
         let itemIDs = CardioHealthRefreshPolicy.batchIDs(eligibleItems.map {
-            .init(id: $0.id, date: $0.endDate, lastAttempt: $0.healthDistanceLastAttemptAt)
+            .init(id: $0.id, date: $0.endDate, lastAttempt: lastAttempt($0))
         }, limit: 50)
         let selectedItems = eligibleItems.filter { itemIDs.contains($0.id) }
         for item in selectedItems {
@@ -486,9 +514,9 @@ enum CardioWorkoutInboxService {
 
         // Missing/deleted or temporarily unreadable workouts must not monopolize
         // the queue. They remain eligible for a later pass.
-        let attemptedAt = Date()
-        for session in selected { session.healthDistanceLastAttemptAt = attemptedAt }
-        for item in selectedItems { item.healthDistanceLastAttemptAt = attemptedAt }
+        let attemptedAt = dependencies.now()
+        for session in selected { attempts.runDistances[session.id] = attemptedAt }
+        for item in selectedItems { attempts.itemDistances[item.id] = attemptedAt }
         guard let workouts else { return }
         let workoutsByUUID = Dictionary(uniqueKeysWithValues: workouts.map { ($0.uuid, $0) })
         for item in selectedItems where item.healthDeletionObservedAt == nil && item.status != .dismissed {

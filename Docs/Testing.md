@@ -15,6 +15,7 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 | Run detail route preparation or its elevation and heart-rate charts | `bash scripts/test-elevation-profile.sh` |
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
+| Cardio Health sync, attempt times or its refresh batches | `python3 -B scripts/run_cardio_sync_checks.py` |
 
 ## Exercise the UI
 
