@@ -112,13 +112,16 @@ struct WatchHistoryDetailView: View {
             Section {
                 Button("Delete from Watch", role: .destructive) { confirmsDelete = true }
                     .accessibilityIdentifier("watch.deleteWorkout")
+                if let error = store.storageError {
+                    Text(error).font(.footnote).foregroundStyle(.orange)
+                }
             }
         }
         .navigationTitle("Details")
         .confirmationDialog("Delete this workout?", isPresented: $confirmsDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
+                guard store.deleteCompletedWorkout(id: workoutID) else { return }
                 client.cancelQueuedTransfers(for: [workoutID])
-                store.deleteCompletedWorkout(id: workoutID)
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}

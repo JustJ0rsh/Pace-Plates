@@ -44,7 +44,7 @@ enum CoachLocalOwnership {
         }
         if selection.version == 2 {
             guard let journal = try readJournal(root: root), journal.id == selection.migrationID,
-                  journal.directory == selection.directory, journal.source == selection.legacyStorePath,
+                  journal.directory == selection.directory, sameJournalPath(journal.source, selection.legacyStorePath),
                   journal.checkpoint == selection.checkpoint, selection.checkpoint != nil,
                   ["verified", "active"].contains(journal.phase) else {
                 throw migrationError("The selected history does not match its verified migration journal.")

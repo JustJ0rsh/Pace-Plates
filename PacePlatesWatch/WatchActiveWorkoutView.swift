@@ -67,7 +67,7 @@ struct WatchActiveWorkoutView: View {
         .sheet(isPresented: $showsRest) { WatchRestTimerView() }
         .confirmationDialog("Discard this workout?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
             Button("Discard Workout", role: .destructive) {
-                store.discardActiveWorkout()
+                guard store.discardActiveWorkout() else { return }
                 if restTimer.isRunning { restTimer.stop() }
                 router.path = []
             }

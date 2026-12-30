@@ -262,6 +262,7 @@ final class WorkingOutUITests: XCTestCase {
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         revealCoach(app.textFields["Soreness"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
+        revealCoach(app.textFields["Energy"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Energy"].value as? String, "Not entered")
     }
 
@@ -1198,8 +1199,11 @@ final class WorkingOutUITests: XCTestCase {
             NSPredicate(format: "label IN %@", ["Close", "Cancel"])
         ).firstMatch
         waitForElement(cancel)
-        XCTAssertTrue(app.buttons["Search"].exists || app.searchFields.firstMatch.exists,
-                      "Expected the native document browser's search control.")
+        let search = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.buttons["Search"].exists || app.searchFields.firstMatch.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [search], timeout: 10), .completed,
+                       "Expected the native document browser's search control.")
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)

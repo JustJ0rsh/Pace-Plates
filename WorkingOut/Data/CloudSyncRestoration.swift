@@ -91,7 +91,7 @@ enum CloudSyncRestoration {
             return try coachStoreForUnverifiedJournal(decoded, root: root)
         case .trusted(let existing):
             journal = existing
-            if journal.legacyPath != legacyURL.standardizedFileURL.path {
+            if !CoachLocalOwnership.sameJournalPath(journal.legacyPath, legacyURL.standardizedFileURL.path) {
                 guard let recordedRoot = recordedOwnershipRoot(journal),
                       CoachLocalOwnership.sameRelocatedLegacyStore(legacyURL, root: ownershipRoot,
                           recordedPath: journal.legacyPath, recordedRoot: recordedRoot) else {
@@ -306,7 +306,7 @@ enum CloudSyncRestoration {
         guard selected.lastPathComponent == "default.store",
               UUID(uuidString: selected.deletingLastPathComponent().lastPathComponent) != nil else { return nil }
         let inferred = selected.deletingLastPathComponent().deletingLastPathComponent().path
-        guard journal.ownershipPath == nil || journal.ownershipPath == inferred else { return nil }
+        if let recorded = journal.ownershipPath, !CoachLocalOwnership.sameJournalPath(recorded, inferred) { return nil }
         return inferred
     }
 

@@ -1,0 +1,8 @@
+• New Apple Watch app. Log strength workouts from your wrist, start from your templates, use the rest timer and keep going offline. Finished workouts are sent to your iPhone when it's connected.
+• The new exercise picker shows how each movement looks, with search, filters and your recent bests.
+• Runs keep recording when your phone is locked.
+• Bike rides and walks no longer count toward running leaderboards.
+• Closing the app while adding a set no longer leaves an unsaved copy in your history.
+• Imported Coach plans open and record correctly from Ask Coach.
+• Long histories open, search and back up faster.
+• More reliable recovery if restoring your iCloud history is interrupted.

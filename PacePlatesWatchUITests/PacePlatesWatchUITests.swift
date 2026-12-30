@@ -187,6 +187,65 @@ final class PacePlatesWatchUITests: XCTestCase {
         attachScreenshot(app, name: "store-06-history")
     }
 
+    func testDiscardDraftSurvivesRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--watch-uitest-reset", "--watch-uitest-draft"]
+        app.launch()
+        let resume = app.buttons["watch.resumeWorkout"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 15))
+        resume.tap()
+        let discard = app.buttons["watch.discardWorkout"]
+        XCTAssertTrue(scrollToElement(discard, in: app))
+        discard.tap()
+        let confirm = app.buttons["Discard Workout"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["watch.newWorkout"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(app.buttons["watch.newWorkout"].waitForExistence(timeout: 15))
+        XCTAssertFalse(resume.exists)
+    }
+
+    func testDeletePendingWorkoutSurvivesRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--watch-uitest-reset", "--watch-uitest-draft"]
+        app.launch()
+        let resume = app.buttons["watch.resumeWorkout"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 15))
+        resume.tap()
+        let finish = app.buttons["watch.finishWorkout"]
+        XCTAssertTrue(scrollToElement(finish, in: app))
+        finish.tap()
+        let save = app.buttons["watch.saveAndPush"]
+        XCTAssertTrue(scrollToElement(save, in: app))
+        save.tap()
+        XCTAssertTrue(app.buttons["watch.newWorkout"].waitForExistence(timeout: 10))
+        let history = app.buttons["watch.history"]
+        XCTAssertTrue(scrollToElement(history, in: app))
+        history.tap()
+        let workout = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Upper Body")).firstMatch
+        XCTAssertTrue(scrollToElement(workout, in: app))
+        workout.tap()
+        let delete = app.buttons["watch.deleteWorkout"]
+        XCTAssertTrue(scrollToElement(delete, in: app))
+        delete.tap()
+        let confirm = app.buttons["Delete"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let empty = app.staticTexts["Finished workouts appear here."]
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(app.buttons["watch.newWorkout"].waitForExistence(timeout: 15))
+        XCTAssertTrue(scrollToElement(history, in: app))
+        history.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["watch.pushNow"].exists)
+    }
+
     func testUserTemplatePrefersExplicitMetricWeightOverRecents() {
         let app = XCUIApplication()
         app.launchArguments = ["--watch-uitest-reset", "--watch-uitest-template"]

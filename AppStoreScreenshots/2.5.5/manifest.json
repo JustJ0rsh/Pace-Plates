@@ -1,0 +1,948 @@
+{
+  "version": 1,
+  "app": "Pace & Plates",
+  "release": "2.5.5",
+  "build": 17,
+  "spec": {
+    "verified_on": "2026-12-28",
+    "url": "https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/",
+    "section": "Required device sizes, iPhone, iPad and Apple Watch, portrait"
+  },
+  "renderer": "Pillow 13.0.0",
+  "font": "/System/Library/Fonts/HelveticaNeue.ttc",
+  "font_sha256": "f589d70dc741853a336fcb0d11aa1505d1646898fba2340a0f5999ea920406b3",
+  "storyboard": [
+    [
+      "01-home",
+      "01-home",
+      "01-today",
+      "Your training,",
+      "day by day.",
+      "#302864",
+      "#bcb2ff"
+    ],
+    [
+      "02-breakdown",
+      "02-workouts",
+      "02-volume",
+      "See every rep",
+      "add up.",
+      "#42205f",
+      "#e7afff"
+    ],
+    [
+      "04-stats",
+      "04-stats",
+      "03-run-stats",
+      "Look inside",
+      "each run.",
+      "#09414a",
+      "#75f3df"
+    ],
+    [
+      "05-weight",
+      "05-weight",
+      "04-weight",
+      "Follow your",
+      "weight trend.",
+      "#0d4134",
+      "#86f3bb"
+    ],
+    [
+      "03-training",
+      "03-training",
+      "05-training",
+      "Plan your",
+      "next workout.",
+      "#163166",
+      "#97cbff"
+    ],
+    [
+      "06-running-assistant",
+      "06-running-assistant",
+      "06-running-plan",
+      "From week one",
+      "to your 5K.",
+      "#0c3d5d",
+      "#8ce0ff"
+    ]
+  ],
+  "phone_visible_heights": {
+    "01-home": 647,
+    "02-breakdown": 707,
+    "04-stats": 633,
+    "05-weight": 513,
+    "03-training": 601,
+    "06-running-assistant": 647
+  },
+  "dimensions": {
+    "final": [
+      1320,
+      2868
+    ],
+    "final-6.5": [
+      1284,
+      2778
+    ],
+    "final-medium": [
+      1206,
+      2622
+    ],
+    "final-ipad-13": [
+      2064,
+      2752
+    ],
+    "watch-46mm": [
+      416,
+      496
+    ],
+    "watch-ultra-49mm": [
+      422,
+      514
+    ]
+  },
+  "sources": [
+    {
+      "id": "raw-01-home",
+      "path": "raw/01-home.png",
+      "sha256": "d86234f3fe0ca025c6b64a98f1b47e2ac115e4c63817baefb0cf9bffe015f476",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPhone 18 Pro, iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-02-breakdown",
+      "path": "raw/02-breakdown.png",
+      "sha256": "2a772afd9eb356e100d23e8abfc83b303c2040fbf6f433fd47d2ba4524e33298",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPhone 18 Pro, iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-04-stats",
+      "path": "raw/04-stats.png",
+      "sha256": "2f1e6c42687e63ab363413fa68b28b4742e2ddb3e1110232dc161c48766cb51b",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPhone 18 Pro, iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-05-weight",
+      "path": "raw/05-weight.png",
+      "sha256": "d1fd93cf1fab69cbf97852c43f91f0cb97b8ce63197d04d036fa94b032263cb2",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPhone 18 Pro, iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-03-training",
+      "path": "raw/03-training.png",
+      "sha256": "3fcc3f1d88faa61bd2ebe8b4917b4e38419253341f7ed7aa9d05f00025142235",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPhone 18 Pro, iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-06-running-assistant",
+      "path": "raw/06-running-assistant.png",
+      "sha256": "1ade5af52f1607603f3e5009e63a1cddf5067f18f3bf48973179c849b454ae0c",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPhone 18 Pro, iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-ipad-13-01-home",
+      "path": "raw-ipad-13/01-home.png",
+      "sha256": "fdf18eaab991f9a3c42e7c3a75de96e912c7d6adb699cf74505028782445c3ac",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPad Pro 13-inch (M5), iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-ipad-13-02-workouts",
+      "path": "raw-ipad-13/02-workouts.png",
+      "sha256": "bc0b3ebedf90242e479543342abdc6e81f0d140f2412e6331e437f4b948fee5d",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPad Pro 13-inch (M5), iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-ipad-13-04-stats",
+      "path": "raw-ipad-13/04-stats.png",
+      "sha256": "d761aa8dabd0d42dabc1d73295717581db8b7cfc1db0555f80bb142e70684e12",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPad Pro 13-inch (M5), iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-ipad-13-05-weight",
+      "path": "raw-ipad-13/05-weight.png",
+      "sha256": "5ef968e42e28c75339a39e623e3d162f102ccbc055b16430b5b41d68986228b9",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPad Pro 13-inch (M5), iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-ipad-13-03-training",
+      "path": "raw-ipad-13/03-training.png",
+      "sha256": "7053105b55f5d320130fe6e0fab306b4485dd251f4e8ea856599fbf9ec631a9c",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPad Pro 13-inch (M5), iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-ipad-13-06-running-assistant",
+      "path": "raw-ipad-13/06-running-assistant.png",
+      "sha256": "eb753e3929f9910ff9e1c0a61d4d91d371b7d63f53baf0c321078bacf64b80df",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "iPad Pro 13-inch (M5), iOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-46mm-store-01-home",
+      "path": "raw-watch-46mm/store-01-home.png",
+      "sha256": "9bf6fe5f648c9bc9618786512395e72e776d507c66c4ff8eca534e54489cd845",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Series 12 (46mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-46mm-store-02-active",
+      "path": "raw-watch-46mm/store-02-active.png",
+      "sha256": "f1c5a7700932b119b6682e60fd7a298af7a381bb3ff1ed35814c262edf9cbf60",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Series 12 (46mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-46mm-sets-rest",
+      "path": "raw-watch-46mm/sets-rest.png",
+      "sha256": "2a235088275cb59fbe4d5f8c9b7feb32e8cb42d960abcc16d50e23039cac6be8",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Series 12 (46mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-46mm-store-04-editor",
+      "path": "raw-watch-46mm/store-04-editor.png",
+      "sha256": "5dbe776a83f93f690d72ed7c86a0435755239cf3466adb8e4f6bd6334a66ac55",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Series 12 (46mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-46mm-store-05-finish",
+      "path": "raw-watch-46mm/store-05-finish.png",
+      "sha256": "181d0c5e0b6cb2009aba24e76ae9f001a13c964b31929e02bf82be12717468ab",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Series 12 (46mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-46mm-store-06-history",
+      "path": "raw-watch-46mm/store-06-history.png",
+      "sha256": "3fa2d3c0e95fd657d219a3fecee6a15837e63d0d0dc484bbace7f6783bf2118a",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Series 12 (46mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-ultra-49mm-store-01-home",
+      "path": "raw-watch-ultra-49mm/store-01-home.png",
+      "sha256": "673df03202808ada8f95a57873590209a7cd294de130e6af8829b9e6d2fd0a99",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Ultra 4 (49mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-ultra-49mm-store-02-active",
+      "path": "raw-watch-ultra-49mm/store-02-active.png",
+      "sha256": "a8f501bc28a1c8112fbee51367b77ae1dc74cad6f96d335ae65b9e59a389b0c5",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Ultra 4 (49mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-ultra-49mm-sets-rest",
+      "path": "raw-watch-ultra-49mm/sets-rest.png",
+      "sha256": "315131b5110842f06f838bae7a83eeae8f03573ff4c862acacf9aeff477688bb",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Ultra 4 (49mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-ultra-49mm-store-04-editor",
+      "path": "raw-watch-ultra-49mm/store-04-editor.png",
+      "sha256": "fb50ecfae2aaeb251d9aa73778fa0e9cb8686c6e3173c8a509f8d5a3676eeb93",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Ultra 4 (49mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-ultra-49mm-store-05-finish",
+      "path": "raw-watch-ultra-49mm/store-05-finish.png",
+      "sha256": "91e3643b2c8b89194a94ea0bd03d93d6810a0da32c1393212fd94deaee3405b2",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Ultra 4 (49mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    },
+    {
+      "id": "raw-watch-ultra-49mm-store-06-history",
+      "path": "raw-watch-ultra-49mm/store-06-history.png",
+      "sha256": "3cdcb6171385ba7e18a8b09107da7f5c443eaca4c645c66df4fb542bbddccf42",
+      "kind": "app-capture",
+      "privacy_reviewed": true,
+      "rights": "Project UI and fictional test data",
+      "app_build": "2.5.5 (17) local QA revision, Debug",
+      "device": "Apple Watch Ultra 4 (49mm), watchOS 27.3",
+      "captured_on": "2026-12-28"
+    }
+  ],
+  "exports": [
+    {
+      "path": "final/01-today.png",
+      "sha256": "5a763651e5a6198857067acdb2047edc71a4a2543a227eb05cd4e17611cfe9d1",
+      "target": "app-store-screenshot",
+      "device": "final",
+      "locale": "en-US",
+      "width": 1320,
+      "height": 2868,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-01-home"
+      ]
+    },
+    {
+      "path": "final/02-volume.png",
+      "sha256": "08696e1978c044d372358f01822535e2a44d4505ff4f82f259315962e4bbe416",
+      "target": "app-store-screenshot",
+      "device": "final",
+      "locale": "en-US",
+      "width": 1320,
+      "height": 2868,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-02-breakdown"
+      ]
+    },
+    {
+      "path": "final/03-run-stats.png",
+      "sha256": "8c719fb5f28f6bb96fe3b5630f28a3784e7a4fd2c4afc948067b59a9128952e7",
+      "target": "app-store-screenshot",
+      "device": "final",
+      "locale": "en-US",
+      "width": 1320,
+      "height": 2868,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-04-stats"
+      ]
+    },
+    {
+      "path": "final/04-weight.png",
+      "sha256": "b1e68227d7f57fe542f327175893d0880ee1d4ee449e123d0f304d503158788b",
+      "target": "app-store-screenshot",
+      "device": "final",
+      "locale": "en-US",
+      "width": 1320,
+      "height": 2868,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-05-weight"
+      ]
+    },
+    {
+      "path": "final/05-training.png",
+      "sha256": "bc6546ca42b994dc1c2deef917561333e404af6e20f62ec9a2f7faa9816b5777",
+      "target": "app-store-screenshot",
+      "device": "final",
+      "locale": "en-US",
+      "width": 1320,
+      "height": 2868,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-03-training"
+      ]
+    },
+    {
+      "path": "final/06-running-plan.png",
+      "sha256": "590e9d5559cd6952b93adaa444f8e65c05d5f7ccacbb241a6eb20186b725d42a",
+      "target": "app-store-screenshot",
+      "device": "final",
+      "locale": "en-US",
+      "width": 1320,
+      "height": 2868,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-06-running-assistant"
+      ]
+    },
+    {
+      "path": "final-6.5/01-today.png",
+      "sha256": "fabbfc49152d7b364f0da54c764eef4495010c539d583d0f4adb1a7b15f660bf",
+      "target": "app-store-screenshot",
+      "device": "final-6.5",
+      "locale": "en-US",
+      "width": 1284,
+      "height": 2778,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-01-home"
+      ]
+    },
+    {
+      "path": "final-6.5/02-volume.png",
+      "sha256": "8e4ca04c0efe4169f1fabcfde420ae38b9cd27c935d289d748c2d41c30438bf7",
+      "target": "app-store-screenshot",
+      "device": "final-6.5",
+      "locale": "en-US",
+      "width": 1284,
+      "height": 2778,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-02-breakdown"
+      ]
+    },
+    {
+      "path": "final-6.5/03-run-stats.png",
+      "sha256": "bc33e5f0e6569b880d53d7bd4540fdf07b1b030a49e48f196c8145f3452dd051",
+      "target": "app-store-screenshot",
+      "device": "final-6.5",
+      "locale": "en-US",
+      "width": 1284,
+      "height": 2778,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-04-stats"
+      ]
+    },
+    {
+      "path": "final-6.5/04-weight.png",
+      "sha256": "05e50cf972121a493ebb2b07d25a07245902c2c7b30f6a55d4423f1fddcbb36f",
+      "target": "app-store-screenshot",
+      "device": "final-6.5",
+      "locale": "en-US",
+      "width": 1284,
+      "height": 2778,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-05-weight"
+      ]
+    },
+    {
+      "path": "final-6.5/05-training.png",
+      "sha256": "10184a67ffbfeb6017050db9c107267cd6c270f2c7a8d76b0021c7ad573c2d85",
+      "target": "app-store-screenshot",
+      "device": "final-6.5",
+      "locale": "en-US",
+      "width": 1284,
+      "height": 2778,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-03-training"
+      ]
+    },
+    {
+      "path": "final-6.5/06-running-plan.png",
+      "sha256": "a1c5c1fc883654f1aa41a220f10396f933ccdeacc4b59703bbec9185e0ea2e30",
+      "target": "app-store-screenshot",
+      "device": "final-6.5",
+      "locale": "en-US",
+      "width": 1284,
+      "height": 2778,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-06-running-assistant"
+      ]
+    },
+    {
+      "path": "final-medium/01-today.png",
+      "sha256": "6a8d5534a2c2a0e0d99dae6c03c954b46716f84678cc35333a63c15f4fc34e89",
+      "target": "app-store-screenshot",
+      "device": "final-medium",
+      "locale": "en-US",
+      "width": 1206,
+      "height": 2622,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-01-home"
+      ]
+    },
+    {
+      "path": "final-medium/02-volume.png",
+      "sha256": "3aab0438e9cf1270c0172b7347de98aca270275d1dfd4a8ef66fbe2e8297298a",
+      "target": "app-store-screenshot",
+      "device": "final-medium",
+      "locale": "en-US",
+      "width": 1206,
+      "height": 2622,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-02-breakdown"
+      ]
+    },
+    {
+      "path": "final-medium/03-run-stats.png",
+      "sha256": "24e7f92423bd19d96c333879a0d7a8d3282c71989421999fb0263d0a475e6d14",
+      "target": "app-store-screenshot",
+      "device": "final-medium",
+      "locale": "en-US",
+      "width": 1206,
+      "height": 2622,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-04-stats"
+      ]
+    },
+    {
+      "path": "final-medium/04-weight.png",
+      "sha256": "22cf2a8f92e436c0c285c3c2ab6be079eb7c26edf2e1ff358f7adc159f2c159f",
+      "target": "app-store-screenshot",
+      "device": "final-medium",
+      "locale": "en-US",
+      "width": 1206,
+      "height": 2622,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-05-weight"
+      ]
+    },
+    {
+      "path": "final-medium/05-training.png",
+      "sha256": "3f3a1a467ae1cfe4f540e6c380d6f39a55fefe7c50520d9d41909f407dad9d3c",
+      "target": "app-store-screenshot",
+      "device": "final-medium",
+      "locale": "en-US",
+      "width": 1206,
+      "height": 2622,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-03-training"
+      ]
+    },
+    {
+      "path": "final-medium/06-running-plan.png",
+      "sha256": "39b4b9a37dfaa55b5a2e538765f0fe1190fe13c0d44f76103aa095fc86e59567",
+      "target": "app-store-screenshot",
+      "device": "final-medium",
+      "locale": "en-US",
+      "width": 1206,
+      "height": 2622,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-06-running-assistant"
+      ]
+    },
+    {
+      "path": "final-ipad-13/01-today.png",
+      "sha256": "3b06d1a3b19c3f1e140e149b88b2f58569f0ed4444d9b88cd282a180b2bd6bd7",
+      "target": "app-store-screenshot",
+      "device": "final-ipad-13",
+      "locale": "en-US",
+      "width": 2064,
+      "height": 2752,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-ipad-13-01-home"
+      ]
+    },
+    {
+      "path": "final-ipad-13/02-volume.png",
+      "sha256": "f1985d8492947286faa88f9b7f657647afa6c887177f01a0a4b7f204bb4ff20b",
+      "target": "app-store-screenshot",
+      "device": "final-ipad-13",
+      "locale": "en-US",
+      "width": 2064,
+      "height": 2752,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-ipad-13-02-workouts"
+      ]
+    },
+    {
+      "path": "final-ipad-13/03-run-stats.png",
+      "sha256": "2072a16b27f47f8adec311de13f3bd042fc14c36bb76a2c0e446caf6cb3d2e6f",
+      "target": "app-store-screenshot",
+      "device": "final-ipad-13",
+      "locale": "en-US",
+      "width": 2064,
+      "height": 2752,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-ipad-13-04-stats"
+      ]
+    },
+    {
+      "path": "final-ipad-13/04-weight.png",
+      "sha256": "55e7e0a778d714a391c267bc85050cf06c0792f6d926f81eca7296aedf51f57d",
+      "target": "app-store-screenshot",
+      "device": "final-ipad-13",
+      "locale": "en-US",
+      "width": 2064,
+      "height": 2752,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-ipad-13-05-weight"
+      ]
+    },
+    {
+      "path": "final-ipad-13/05-training.png",
+      "sha256": "3b55392eb7bf9144b8729a80208511b4f04901715068cb760e7b5a1367b5ff3c",
+      "target": "app-store-screenshot",
+      "device": "final-ipad-13",
+      "locale": "en-US",
+      "width": 2064,
+      "height": 2752,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-ipad-13-03-training"
+      ]
+    },
+    {
+      "path": "final-ipad-13/06-running-plan.png",
+      "sha256": "499e4c4823e254a8a40cfd8ec564d09e86a0e07f1e4111a50b3e66d248f558cd",
+      "target": "app-store-screenshot",
+      "device": "final-ipad-13",
+      "locale": "en-US",
+      "width": 2064,
+      "height": 2752,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-ipad-13-06-running-assistant"
+      ]
+    },
+    {
+      "path": "watch-46mm/01-home.png",
+      "sha256": "3756b2271015035058ee4755f6f6eb3b8868513abe04366a90df97921955559e",
+      "target": "app-store-screenshot",
+      "device": "watch-46mm",
+      "locale": "en-US",
+      "width": 416,
+      "height": 496,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-46mm-store-01-home"
+      ]
+    },
+    {
+      "path": "watch-46mm/02-active.png",
+      "sha256": "2338739e5f1beec235af0cf1067023554e3be3add2602bbbfa9d9f61463c540a",
+      "target": "app-store-screenshot",
+      "device": "watch-46mm",
+      "locale": "en-US",
+      "width": 416,
+      "height": 496,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-46mm-store-02-active"
+      ]
+    },
+    {
+      "path": "watch-46mm/03-sets-rest.png",
+      "sha256": "405341b9619419c1cc95487326cde7f63c3024ad2b2e2b14317db10915c49eec",
+      "target": "app-store-screenshot",
+      "device": "watch-46mm",
+      "locale": "en-US",
+      "width": 416,
+      "height": 496,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-46mm-sets-rest"
+      ]
+    },
+    {
+      "path": "watch-46mm/04-editor.png",
+      "sha256": "2ab99dfde5418685a2d0a91113ca6df0a4418d30a35ff7fbbd0de6a72455c056",
+      "target": "app-store-screenshot",
+      "device": "watch-46mm",
+      "locale": "en-US",
+      "width": 416,
+      "height": 496,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-46mm-store-04-editor"
+      ]
+    },
+    {
+      "path": "watch-46mm/05-finish.png",
+      "sha256": "b0753aac88fc136b94167752bb4891a59c45bba5336a9df6aa8a44ac2e519930",
+      "target": "app-store-screenshot",
+      "device": "watch-46mm",
+      "locale": "en-US",
+      "width": 416,
+      "height": 496,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-46mm-store-05-finish"
+      ]
+    },
+    {
+      "path": "watch-46mm/06-history.png",
+      "sha256": "9c1352b23d851849179d941a0503736673ac16fe245496a6abc0c693b1f2b504",
+      "target": "app-store-screenshot",
+      "device": "watch-46mm",
+      "locale": "en-US",
+      "width": 416,
+      "height": 496,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-46mm-store-06-history"
+      ]
+    },
+    {
+      "path": "watch-ultra-49mm/01-home.png",
+      "sha256": "736a2d7011ba09eb1c515a54f27743372ecd31d1b010d9d91d4dcad17ed82521",
+      "target": "app-store-screenshot",
+      "device": "watch-ultra-49mm",
+      "locale": "en-US",
+      "width": 422,
+      "height": 514,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-ultra-49mm-store-01-home"
+      ]
+    },
+    {
+      "path": "watch-ultra-49mm/02-active.png",
+      "sha256": "7bc36fa86ec63b9c8161c37c2479aef757b2ddd76110404717d537805ee1853a",
+      "target": "app-store-screenshot",
+      "device": "watch-ultra-49mm",
+      "locale": "en-US",
+      "width": 422,
+      "height": 514,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-ultra-49mm-store-02-active"
+      ]
+    },
+    {
+      "path": "watch-ultra-49mm/03-sets-rest.png",
+      "sha256": "7b839f7dac3051d3b0082c0116cc7f3ade7ee08aaf25ce09933311dfb246d4c8",
+      "target": "app-store-screenshot",
+      "device": "watch-ultra-49mm",
+      "locale": "en-US",
+      "width": 422,
+      "height": 514,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-ultra-49mm-sets-rest"
+      ]
+    },
+    {
+      "path": "watch-ultra-49mm/04-editor.png",
+      "sha256": "af426d0233c7796be5c099e7d1841ad08091b0e73d7a7711618624d8ad547db8",
+      "target": "app-store-screenshot",
+      "device": "watch-ultra-49mm",
+      "locale": "en-US",
+      "width": 422,
+      "height": 514,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-ultra-49mm-store-04-editor"
+      ]
+    },
+    {
+      "path": "watch-ultra-49mm/05-finish.png",
+      "sha256": "73cbf327745cb5e858b92c4aebd789355743f8e038240d83c7861a74ad17a7da",
+      "target": "app-store-screenshot",
+      "device": "watch-ultra-49mm",
+      "locale": "en-US",
+      "width": 422,
+      "height": 514,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-ultra-49mm-store-05-finish"
+      ]
+    },
+    {
+      "path": "watch-ultra-49mm/06-history.png",
+      "sha256": "5abccb4605782731df3be239e8663ce5804cc16ee93c9fcd9111199c000036cb",
+      "target": "app-store-screenshot",
+      "device": "watch-ultra-49mm",
+      "locale": "en-US",
+      "width": 422,
+      "height": 514,
+      "format": "PNG",
+      "opaque": true,
+      "mode": "RGB",
+      "color_profile": "sRGB",
+      "sources": [
+        "raw-watch-ultra-49mm-store-06-history"
+      ]
+    }
+  ]
+}

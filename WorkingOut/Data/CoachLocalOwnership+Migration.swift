@@ -84,7 +84,7 @@ extension CoachLocalOwnership {
             guard current.sourceStoreID == nil || current.sourceStoreID == identity else {
                 throw migrationError("The retained source has a different storage identity from the migration journal.")
             }
-            if current.source != source.standardizedFileURL.path {
+            if !sameJournalPath(current.source, source.standardizedFileURL.path) {
                 guard try selectedStoreURL(root: root) == nil,
                       sameRelocatedLegacyStore(source, root: root, recordedPath: current.source, recordedRoot: current.sourceRootPath),
                       try current.checkpoint.map({ try matchesCheckpoint($0, at: source) }) ?? true else {
@@ -129,6 +129,17 @@ extension CoachLocalOwnership {
         root.appendingPathComponent(journal.directory, isDirectory: true).appendingPathComponent("default.store")
     }
 
+    /// On iOS, standardizing a path can switch between /var and /private/var
+    /// when a store is moved aside. Compare only that system alias, even when
+    /// the original directory no longer exists. Never follow a link in a journal.
+    private static func journalPath(_ path: String) -> String {
+        path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
+    }
+
+    static func sameJournalPath(_ lhs: String, _ rhs: String) -> Bool {
+        journalPath(lhs) == journalPath(rhs)
+    }
+
     /// Accept the same app-owned layout after either container moves. SwiftData
     /// can place legacy history in the app group while migration state is local.
     /// Callers must also verify the recorded store identity or checkpoint.
@@ -154,8 +165,8 @@ extension CoachLocalOwnership {
             oldRoot = oldSource.deletingLastPathComponent().appendingPathComponent(newRoot.lastPathComponent)
         }
         let siblings = oldRoot.lastPathComponent == newRoot.lastPathComponent
-            && oldSource.deletingLastPathComponent() == oldRoot.deletingLastPathComponent()
-            && newSource.deletingLastPathComponent() == newRoot.deletingLastPathComponent()
+            && sameJournalPath(oldSource.deletingLastPathComponent().path, oldRoot.deletingLastPathComponent().path)
+            && sameJournalPath(newSource.deletingLastPathComponent().path, newRoot.deletingLastPathComponent().path)
         if siblings { return true }
         guard oldRoot.lastPathComponent == "CoachLocalOwnership", newRoot.lastPathComponent == "CoachLocalOwnership",
               let oldGroup = containerLayout(oldSource.deletingLastPathComponent(), role: ["Shared", "AppGroup"]),
@@ -165,7 +176,7 @@ extension CoachLocalOwnership {
         return oldGroup == oldApp && newGroup == newApp && oldGroup == newGroup
     }
 
-    private static func containerLayout(_ support: URL, role: [String]) -> URL? {
+    private static func containerLayout(_ support: URL, role: [String]) -> String? {
         guard support.lastPathComponent == "Application Support" else { return nil }
         let library = support.deletingLastPathComponent()
         guard library.lastPathComponent == "Library" else { return nil }
@@ -176,7 +187,7 @@ extension CoachLocalOwnership {
         let containers = domain.deletingLastPathComponent()
         guard category.lastPathComponent == role[1], domain.lastPathComponent == role[0],
               containers.lastPathComponent == "Containers" else { return nil }
-        return containers.resolvingSymlinksInPath()
+        return journalPath(containers.path)
     }
 
     /// Read stable Core Data metadata through the same guarded, read-only SQLite

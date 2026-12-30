@@ -21,6 +21,13 @@ enum CloudSyncRestorationMigrationRegressionChecks {
             catch { checks += 1; return }
             throw CoachLocalOwnership.migrationError("Compatibility regression accepted " + message)
         }
+        let missing = "/var/mobile/Containers/Shared/AppGroup/\(UUID().uuidString)/Library/Application Support/default.store"
+        try require(CoachLocalOwnership.sameJournalPath(missing, "/private" + missing)
+                    && CoachLocalOwnership.sameJournalPath("/private" + missing, missing),
+                    "a temporarily missing store retains its identity across the system path alias")
+        for different in ["/private" + missing + "-wal", "/private/var/other/default.store", "/tmp" + missing] {
+            try require(!CoachLocalOwnership.sameJournalPath(missing, different), "an unrelated path is not a system alias")
+        }
         func model(_ types: [any PersistentModel.Type]) throws -> NSManagedObjectModel {
             guard let model = NSManagedObjectModel.makeManagedObjectModel(for: types) else {
                 throw CoachLocalOwnership.migrationError("Synthetic model unavailable.")
@@ -230,7 +237,7 @@ enum CloudSyncRestorationMigrationRegressionChecks {
                 "system path aliases identify the same main/app-group container pair")
             let (source, ownership) = try moveContainers(paths)
             let resumed = try CoachLocalOwnership.beginMigration(source: source, root: ownership)
-            try require(resumed.source == source.path && resumed.checkpoint == journal.checkpoint,
+            try require(resumed.source == source.standardizedFileURL.path && resumed.checkpoint == journal.checkpoint,
                         "app-group legacy and main-app \(oldJournal ? "old" : "new") migration journal relocate independently")
             try require(try CoachLocalOwnership.rawCheckpoint(source).identity == journal.checkpoint,
                         "separate app-group relocation retains source values")

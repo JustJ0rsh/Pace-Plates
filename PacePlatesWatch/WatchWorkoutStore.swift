@@ -115,9 +115,11 @@ struct WatchWorkoutStorage: Sendable {
     }
 
     func remove(_ file: File) throws {
-        let url = url(for: file)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        try FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.removeItem(at: url(for: file))
+        } catch CocoaError.fileNoSuchFile {
+            return
+        }
     }
 
     private func url(for file: File) -> URL {
@@ -146,6 +148,7 @@ final class WatchWorkoutStore {
 
     @ObservationIgnored private let storage: WatchWorkoutStorage
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var failedWrites: Set<WatchWorkoutStorage.File> = []
     /// Last completed set per exercise from Watch history; supplies details iPhone summaries don't carry.
     @ObservationIgnored private var lastLoggedSets: [String: WatchSetPayload] = [:]
 
@@ -161,7 +164,13 @@ final class WatchWorkoutStore {
     }
 
     func retryStorageIfNeeded() {
-        guard needsStorageRetry else { return }
+        guard needsStorageRetry else {
+            // Retry current state, never a stale edit or a deletion that didn't commit.
+            if failedWrites.contains(.activeWorkout) { persistActiveWorkout(activeWorkout) }
+            if failedWrites.contains(.completedWorkouts) { persistCompletedWorkouts(completedWorkouts) }
+            if failedWrites.contains(.companionContext), let companionContext { persistCompanionContext(companionContext) }
+            return
+        }
         // A locked background launch must not replace protected files with empty history.
         let history: [WatchStoredWorkout]
         do {
@@ -183,7 +192,7 @@ final class WatchWorkoutStore {
         if let active = activeWorkout, completedWorkouts.contains(where: { $0.id == active.id }) {
             // The app stopped between saving the finished workout and clearing its draft.
             activeWorkout = nil
-            persistActiveWorkout()
+            persistActiveWorkout(nil)
         }
         rebuildDerivedState()
     }
@@ -251,10 +260,11 @@ final class WatchWorkoutStore {
         WatchHaptics.play(.click)
     }
 
-    func discardActiveWorkout() {
+    func discardActiveWorkout() -> Bool {
+        guard activeWorkout != nil, persistActiveWorkout(nil) else { return false }
         activeWorkout = nil
-        persistActiveWorkout()
         WatchHaptics.play(.click)
+        return true
     }
 
     /// Adds an exercise with its first set and returns its order. An exercise already in the workout is reused.
@@ -357,15 +367,14 @@ final class WatchWorkoutStore {
         guard !payload.sets.isEmpty else { return nil }
 
         let stored = WatchStoredWorkout(payload: payload)
-        let previous = completedWorkouts
-        completedWorkouts = Self.trimmed([stored] + previous)
-        guard persistCompletedWorkouts() else {
-            completedWorkouts = previous
+        let history = Self.trimmed([stored] + completedWorkouts)
+        guard persistCompletedWorkouts(history) else {
             WatchHaptics.play(.failure)
             return nil
         }
+        completedWorkouts = history
         activeWorkout = nil
-        persistActiveWorkout()
+        persistActiveWorkout(nil)
         rebuildDerivedState()
         WatchHaptics.play(.success)
         onWorkoutFinished?(payload)
@@ -387,7 +396,7 @@ final class WatchWorkoutStore {
         }
         guard changed > 0 else { return 0 }
         completedWorkouts = Self.trimmed(completedWorkouts)
-        persistCompletedWorkouts()
+        persistCompletedWorkouts(completedWorkouts)
         rebuildDerivedState()
         return changed
     }
@@ -405,13 +414,19 @@ final class WatchWorkoutStore {
             $0.syncStatus = error.map(WatchWorkoutSyncStatus.failed) ?? .pendingSync
             $0.lastSyncAttemptAt = Date()
         }
-        if changed { persistCompletedWorkouts() }
+        if changed { persistCompletedWorkouts(completedWorkouts) }
     }
 
-    func deleteCompletedWorkout(id: UUID) {
-        completedWorkouts.removeAll { $0.id == id }
-        persistCompletedWorkouts()
+    func deleteCompletedWorkout(id: UUID) -> Bool {
+        guard let index = completedWorkouts.firstIndex(where: { $0.id == id }) else { return false }
+        // A failed post-finish cleanup may leave a draft that only this history entry suppresses.
+        if failedWrites.contains(.activeWorkout), !persistActiveWorkout(activeWorkout) { return false }
+        var remaining = completedWorkouts
+        remaining.remove(at: index)
+        guard persistCompletedWorkouts(remaining) else { return false }
+        completedWorkouts = remaining
         rebuildDerivedState()
+        return true
     }
 
     // MARK: Companion context
@@ -428,7 +443,7 @@ final class WatchWorkoutStore {
         if defaults.string(forKey: Self.unitOverrideBaselineKey) != context.preferredWeightUnit {
             clearUnitOverride()
         }
-        persist { try storage.save(context, to: .companionContext) }
+        persistCompanionContext(context)
         rebuildDerivedState()
     }
 
@@ -451,7 +466,7 @@ final class WatchWorkoutStore {
     private func begin(_ workout: WatchActiveWorkout) {
         guard !needsStorageRetry else { return }
         activeWorkout = workout
-        persistActiveWorkout()
+        persistActiveWorkout(workout)
         WatchHaptics.play(.start)
     }
 
@@ -459,7 +474,7 @@ final class WatchWorkoutStore {
         guard var workout = activeWorkout else { return }
         change(&workout)
         activeWorkout = workout
-        persistActiveWorkout()
+        persistActiveWorkout(workout)
     }
 
     @discardableResult
@@ -540,8 +555,11 @@ final class WatchWorkoutStore {
             for group in WatchExerciseGroup.groups(from: workout.payload.sets) {
                 guard let set = group.sets.last(where: \.isCompleted) else { continue }
                 let key = Self.key(group.name)
-                if logged[key] == nil { logged[key] = set }
-                guard !isInSnapshot, seen.insert(key).inserted else { continue }
+                // A late receipt for an older workout must not override a newer set already on iPhone.
+                guard logged[key] == nil else { continue }
+                logged[key] = set
+                guard !isInSnapshot else { continue }
+                seen.insert(key)
                 recents.append(WatchExerciseSummary(
                     name: group.name,
                     muscleGroup: group.muscleGroup ?? "Other",
@@ -564,28 +582,34 @@ final class WatchWorkoutStore {
         defaults.removeObject(forKey: Self.unitOverrideBaselineKey)
     }
 
-    private func persistActiveWorkout() {
-        persist {
-            if let activeWorkout {
-                try storage.save(activeWorkout, to: .activeWorkout)
+    @discardableResult
+    private func persistActiveWorkout(_ workout: WatchActiveWorkout?) -> Bool {
+        persist(.activeWorkout) { file in
+            if let workout {
+                try storage.save(workout, to: file)
             } else {
-                try storage.remove(.activeWorkout)
+                try storage.remove(file)
             }
         }
     }
 
     @discardableResult
-    private func persistCompletedWorkouts() -> Bool {
-        persist { try storage.save(completedWorkouts, to: .completedWorkouts) }
+    private func persistCompletedWorkouts(_ history: [WatchStoredWorkout]) -> Bool {
+        persist(.completedWorkouts) { try storage.save(history, to: $0) }
     }
 
-    @discardableResult
-    private func persist(_ write: () throws -> Void) -> Bool {
+    private func persistCompanionContext(_ context: WatchCompanionContext) {
+        _ = persist(.companionContext) { try storage.save(context, to: $0) }
+    }
+
+    private func persist(_ file: WatchWorkoutStorage.File, _ write: (WatchWorkoutStorage.File) throws -> Void) -> Bool {
         do {
-            try write()
-            if storageError != nil { storageError = nil }
+            try write(file)
+            failedWrites.remove(file)
+            if failedWrites.isEmpty, storageError != nil { storageError = nil }
             return true
         } catch {
+            failedWrites.insert(file)
             storageError = "Couldn’t save on Apple Watch. Free up storage and try again."
             return false
         }
