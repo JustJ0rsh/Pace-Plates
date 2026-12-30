@@ -1109,6 +1109,13 @@ final class WorkingOutUITests: XCTestCase {
             NSPredicate(format: "label IN %@", ["Close", "Cancel"])
         ).firstMatch
         waitForElement(close)
+        // The system sheet ignores taps while it is still opening, so let it come to rest.
+        var frame = CGRect.null
+        var movedAt = Date()
+        XCTAssertTrue(poll(timeout: 10) {
+            if close.frame != frame { frame = close.frame; movedAt = Date() }
+            return Date().timeIntervalSince(movedAt) >= 1
+        })
         close.tap()
         XCTAssertTrue(copyAction.waitForNonExistence(timeout: 5))
         XCTAssertFalse(
