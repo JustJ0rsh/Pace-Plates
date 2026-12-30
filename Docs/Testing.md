@@ -6,6 +6,8 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 
 ## Start with the affected code
 
+If you changed how the upgrade from 2.5 checks its copies, also run `python3 -B scripts/run_upgrade_digest_checks.py`. It confirms that recovery journals already saved on phones still match.
+
 | If you changed | Run |
 | --- | --- |
 | Workout history, templates, units or exercise estimates | `python3 -B scripts/run_workout_statistics_checks.py` |
