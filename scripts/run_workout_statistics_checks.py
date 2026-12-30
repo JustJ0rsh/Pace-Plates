@@ -39,7 +39,7 @@ stub = out / 'LocalHistoryContinuationFixture.swift'
 stub.write_text('import Foundation\nenum LocalHistoryContinuation { static var activeDirectory: URL? { nil } }\n')
 compile_sources = [*sources, stub, write_shim(ROOT, out)]
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
-command = ['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(out / 'module-cache'),
+command = ['xcrun', 'swiftc', '-wmo', '-swift-version', '5', '-D', 'DEBUG',
            *map(str, compile_sources), '-o', str(out / 'workout-statistics-checks')]
 with (out / 'compile.log').open('w') as log:
     subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
