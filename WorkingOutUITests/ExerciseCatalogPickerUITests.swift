@@ -495,6 +495,53 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "3.10 mi")).firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testSearchBarCatchesTapsAroundItsText() {
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let search = app.searchFields["exercise_picker.search"]
+        let toggle = app.buttons["exercise_picker.multi_select"]
+        let close = app.buttons["exercise_picker.close"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        XCTAssertTrue(toggle.exists)
+
+        func tap(x: CGFloat, y: CGFloat) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
+        }
+        // Magnifying glass, top and bottom of the glass, just above it, and its far right end.
+        let bar = toggle.frame
+        let spots: [(String, CGFloat, CGFloat)] = [
+            ("icon", bar.maxX + 28, bar.midY),
+            ("top edge", app.frame.midX, bar.minY + 3),
+            ("bottom edge", app.frame.midX, bar.maxY - 3),
+            ("just above", app.frame.midX, bar.minY - 4),
+            ("right end", close.frame.minX + app.frame.width - 2 * close.frame.minX - 6, bar.midY)
+        ]
+        for (name, x, y) in spots {
+            tap(x: x, y: y)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Tapping the \(name) should focus search")
+            XCTAssertTrue(close.exists, "Tapping the \(name) must not pick the exercise behind it")
+            search.typeText("\n")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        }
+
+        // The gap beside the bar does nothing, rather than picking the row behind it.
+        tap(x: bar.minX - 8, y: bar.midY)
+        XCTAssertFalse(app.textFields["Reps"].waitForExistence(timeout: 2))
+        XCTAssertTrue(close.exists)
+
+        // The field and clear button still work, with the keyboard up.
+        search.tap()
+        search.typeText("leg")
+        tap(x: app.frame.midX, y: toggle.frame.minY + 3)
+        XCTAssertTrue(close.exists)
+        search.typeText("s")
+        XCTAssertEqual(search.value as? String, "legs")
+        attachScreenshot("search-keyboard")
+        app.buttons["exercise_picker.search.clear"].tap()
+        XCTAssertNotEqual(search.value as? String, "legs")
+    }
+
     func testTabNavigationPickerSearchCancelAndCleanNumericInputs() {
         let app = launchApp()
         defer { app.terminate() }

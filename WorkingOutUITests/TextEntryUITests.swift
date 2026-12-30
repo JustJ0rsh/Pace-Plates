@@ -108,6 +108,12 @@ final class TextEntryUITests: XCTestCase {
         let reps = app.textFields["Reps"]
         XCTAssertTrue(reps.waitForExistence(timeout: 5))
         XCTAssertEqual(reps.value as? String, "8")
+        XCTAssertTrue(app.buttons["keyboard.dismiss"].waitForExistence(timeout: 5))
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
+        let keyboard = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        keyboard.name = "Edit Set keyboard bar"
+        keyboard.lifetime = .keepAlways
+        add(keyboard)
         reps.typeText("12")
         XCTAssertEqual(reps.value as? String, "12")
         let weight = app.textFields["Weight"]

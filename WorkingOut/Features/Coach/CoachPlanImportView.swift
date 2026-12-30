@@ -326,7 +326,7 @@ struct CoachPlanImportView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, editingJSON ? 4 : 16)
-                .background(.bar)
+                .keyboardBarBackground(.bar)
             }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.coachProgram, .json, .plainText]) { result in

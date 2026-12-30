@@ -322,6 +322,8 @@ struct ExerciseCatalogSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 10)
+                // Glass and spacing don't catch touches, so a near miss would select the row behind.
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture {} }
         }
         .preferredColorScheme(AppTheme.preferredColorScheme)
         .task(id: estimateTaskKey) {
@@ -1232,6 +1234,7 @@ struct ExerciseCatalogSheet: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(AppTheme.secondaryTextColor)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
             TextField("Search exercises", text: $searchText)
@@ -1263,6 +1266,14 @@ struct ExerciseCatalogSheet: View {
         .padding(.vertical, 2)
         .frame(minHeight: 48)
         .glassEffect(.regular, in: .capsule)
+        // The text field is only as tall as its text. Focus it from anywhere on or just around the bar.
+        .background {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { isSearchFocused = true }
+                .padding(.vertical, -8)
+                .padding(.trailing, -16)
+        }
     }
 
     // MARK: - New Custom Exercise Sheet
