@@ -73,7 +73,7 @@ struct BackupFile: Codable, Sendable {
         let duration: TimeInterval
         let calories: Double?
         let notes: String?
-        let locations: Data
+        var locations: Data
         let healthWorkoutUUID: String?
         // Added in v4. Optional so older backups remain decodable.
         let metricSourceHealthWorkoutUUID: String?
@@ -265,31 +265,200 @@ struct BackupFile: Codable, Sendable {
     var cardioWorkoutInboxItems: [CardioWorkoutInboxItemDTO]? = nil
 }
 
+/// Reads and writes the same record JSON as `JSONEncoder`, one set or run at a time.
+extension BackupFile {
+    /// Limits everything held in memory. Routes don't count, because they stay on disk.
+    static let maxBytesWithoutRoutes = 64 * 1_024 * 1_024
+    static let maxRowBytes = 64 * 1_024 * 1_024
+
+    /// Collects runs while moving their routes, about 8 MB at a time, into unlinked
+    /// files that are mapped back. The system can then drop those pages under pressure.
+    struct RunCollector {
+        private(set) var rows: [RunningSessionDTO] = []
+        private var firstInMemory = 0
+        private var bytesInMemory = 0
+
+        mutating func append(_ row: RunningSessionDTO) {
+            rows.append(row)
+            bytesInMemory += row.locations.count
+            guard bytesInMemory >= 8 * 1_024 * 1_024 else { return }
+            // If there is no scratch space, the routes simply stay in memory.
+            try? moveRoutesToDisk()
+            firstInMemory = rows.count
+            bytesInMemory = 0
+        }
+
+        private mutating func moveRoutesToDisk() throws {
+            var routes = Data(capacity: bytesInMemory)
+            for row in rows[firstInMemory...] { routes.append(row.locations) }
+            let url = DataBackupService.temporaryBackupURL(extension: "routes")
+            defer { try? FileManager.default.removeItem(at: url) }
+            // A stricter class would make these pages unreadable, and crash, once the phone locks.
+            try routes.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+            let mapped = try NSData(contentsOf: url, options: .alwaysMapped)
+            guard mapped.length == routes.count else { throw CocoaError(.fileReadCorruptFile) }
+            var offset = 0
+            for index in rows[firstInMemory...].indices {
+                let count = rows[index].locations.count
+                guard count > 0 else { continue }
+                rows[index].locations = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: mapped.bytes + offset), count: count,
+                                             deallocator: .custom { _, _ in withExtendedLifetime(mapped) {} })
+                offset += count
+            }
+        }
+    }
+
+    private static func routeTextBytes(_ run: RunningSessionDTO) -> Int { (run.locations.count + 2) / 3 * 4 }
+
+    /// Writes exactly the bytes that encoding the whole value at once would give.
+    func writeRecords(to write: (Data) throws -> Void) throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        var remainder = self
+        remainder.exerciseLogs = []; remainder.runningSessions = []
+        let json = try encoder.encode(remainder)
+        var position = json.startIndex, bytesWithoutRoutes = json.count
+        func fill<Row: Encodable>(_ key: String, with rows: [Row], routeBytes: (Row) -> Int) throws {
+            // Quotes inside JSON strings are escaped, so this finds only the key.
+            guard let empty = json.range(of: Data("\"\(key)\":[]".utf8), in: position..<json.endIndex) else {
+                throw CoachHistoryArchive.ArchiveError.invalid("Missing \(key) collection")
+            }
+            try write(json[position..<empty.upperBound - 1])
+            position = empty.upperBound - 1
+            for (index, row) in rows.enumerated() {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let encoded = try encoder.encode(row)
+                    bytesWithoutRoutes += encoded.count + 1 - routeBytes(row)
+                    guard encoded.count <= Self.maxRowBytes, bytesWithoutRoutes <= Self.maxBytesWithoutRoutes else {
+                        throw CoachHistoryArchive.ArchiveError.exceedsLimit("64 MiB records without routes")
+                    }
+                    if index > 0 { try write(Data(",".utf8)) }
+                    try write(encoded)
+                }
+            }
+        }
+        guard bytesWithoutRoutes <= Self.maxBytesWithoutRoutes else { throw CoachHistoryArchive.ArchiveError.exceedsLimit("64 MiB records without routes") }
+        // Keys are sorted, so sets come before runs.
+        try fill("exerciseLogs", with: exerciseLogs) { _ in 0 }
+        try fill("runningSessions", with: runningSessions, routeBytes: Self.routeTextBytes)
+        try write(json[position...])
+    }
+
+    /// Accepts any JSON that `JSONDecoder` accepts for this type. `next` returns
+    /// successive pieces of the file, then nil.
+    static func readRecords(from next: () throws -> Data?) throws -> BackupFile {
+        let decoder = JSONDecoder()
+        var logs: [ExerciseLogDTO] = [], runs = RunCollector(), routeBytes = 0
+        var splitter = RecordSplitter(keys: ["exerciseLogs", "runningSessions"]) { key, row in
+            if key == "exerciseLogs" { logs.append(try decoder.decode(ExerciseLogDTO.self, from: row)); return }
+            let run = try decoder.decode(RunningSessionDTO.self, from: row)
+            routeBytes += routeTextBytes(run)
+            runs.append(run)
+        }
+        var bytes = 0, isFinished = false
+        while !isFinished {
+            // The pool covers `next` too: a file read would otherwise stay in memory until the end.
+            try autoreleasepool {
+                guard let piece = try next() else { isFinished = true; return }
+                bytes += piece.count
+                try splitter.read(piece)
+                guard splitter.row.count <= maxRowBytes, bytes - splitter.row.count - routeBytes <= maxBytesWithoutRoutes else {
+                    throw CoachHistoryArchive.ArchiveError.exceedsLimit("64 MiB records without routes")
+                }
+            }
+        }
+        var file = try decoder.decode(BackupFile.self, from: splitter.finish())
+        file.exerciseLogs += logs
+        file.runningSessions += runs.rows
+        return file
+    }
+
+    /// Takes the rows of large top-level arrays out of a JSON object, leaving `[]`.
+    /// It only finds where rows end: whatever it cuts out or leaves behind still has
+    /// to satisfy `JSONDecoder`.
+    private struct RecordSplitter {
+        private(set) var row = Data()
+        private var remainder = Data()
+        private let keys: Set<String>
+        private let emit: (String, Data) throws -> Void
+        private var depth = 0, inString = false, escaped = false
+        private var name: [UInt8] = [], key: String?
+        private var array: String?, finished: Set<String> = []
+
+        init(keys: Set<String>, emit: @escaping (String, Data) throws -> Void) { self.keys = keys; self.emit = emit }
+
+        mutating func read(_ piece: Data) throws {
+            try piece.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                var start = 0, index = 0
+                func text(upTo end: Int) -> UnsafeRawBufferPointer { UnsafeRawBufferPointer(rebasing: bytes[start..<end]) }
+                while index < bytes.count {
+                    let byte = bytes[index]
+                    if inString {
+                        // Most bytes are inside a route's text; skip straight to its end.
+                        if !escaped, array != nil || depth != 1 {
+                            while index < bytes.count, bytes[index] != UInt8(ascii: "\""), bytes[index] != UInt8(ascii: "\\") { index += 1 }
+                            guard index < bytes.count else { break }
+                        }
+                        let byte = bytes[index]
+                        if escaped { escaped = false }
+                        else if byte == UInt8(ascii: "\\") { escaped = true }
+                        else if byte == UInt8(ascii: "\"") { inString = false; index += 1; continue }
+                        if array == nil, depth == 1, name.count < 64 { name.append(byte) }
+                        index += 1
+                        continue
+                    }
+                    switch byte {
+                    case UInt8(ascii: "\""):
+                        inString = true; name = []; key = nil
+                    case UInt8(ascii: ":") where array == nil && depth == 1:
+                        key = String(decoding: name, as: UTF8.self)
+                    case UInt8(ascii: "[") where array == nil && depth == 1 && key.map(keys.contains) == true:
+                        guard let found = key, finished.insert(found).inserted else {
+                            throw CoachHistoryArchive.ArchiveError.invalid("Repeated record collection")
+                        }
+                        remainder.append(contentsOf: text(upTo: index + 1))
+                        array = found; depth = 0; start = index + 1
+                    case UInt8(ascii: ","), UInt8(ascii: "]"):
+                        guard array != nil, depth == 0 else {
+                            if byte == UInt8(ascii: "]") { depth -= 1 }
+                            key = nil
+                            break
+                        }
+                        row.append(contentsOf: text(upTo: index))
+                        try endRow(closing: byte == UInt8(ascii: "]"))
+                        if array == nil { depth = 1; key = nil; start = index } else { start = index + 1 }
+                    case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1; key = nil
+                    case UInt8(ascii: "}"): depth -= 1
+                    default: break
+                    }
+                    index += 1
+                }
+                if array == nil { remainder.append(contentsOf: text(upTo: bytes.count)) } else { row.append(contentsOf: text(upTo: bytes.count)) }
+            }
+        }
+
+        private mutating func endRow(closing: Bool) throws {
+            defer { row.removeAll(keepingCapacity: row.count < 1_048_576) }
+            // Nothing before `]` is an empty array or a trailing comma, which JSONDecoder allows.
+            let isBlank = row.allSatisfy { [0x20, 0x09, 0x0A, 0x0D].contains($0) }
+            if !(closing && isBlank) { try emit(array!, row) }
+            if closing { array = nil }
+        }
+
+        func finish() throws -> Data {
+            guard array == nil else { throw CoachHistoryArchive.ArchiveError.invalid("Truncated data") }
+            return remainder
+        }
+    }
+}
+
 @MainActor
 enum DataBackupService {
     private static var restoreInProgress = false
-    /// Upper bound for a backup file accepted by `import(from:)`. A complete
-    /// multi-year history with route payloads is on the order of a few MB, so
-    /// this leaves ample headroom while preventing a hostile or corrupted file
-    /// from being read fully into memory before `JSONDecoder` runs.
-    nonisolated static let maxImportFileSizeBytes = 64 * 1_024 * 1_024
-
     nonisolated private static let backupFileNamePrefix = "Pace&Plates-Backup-"
 
-    enum ImportError: LocalizedError {
-        case fileTooLarge(bytes: Int)
-
-        var errorDescription: String? {
-            switch self {
-            case .fileTooLarge(let bytes):
-                let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-                let limit = ByteCountFormatter.string(
-                    fromByteCount: Int64(DataBackupService.maxImportFileSizeBytes),
-                    countStyle: .file
-                )
-                return "This backup is \(size), which exceeds the \(limit) limit for imports."
-            }
-        }
+    nonisolated static func temporaryBackupURL(extension pathExtension: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(backupFileNamePrefix)\(UUID().uuidString).\(pathExtension)")
     }
 
     /// Deletes any backup files a previous export left in the temporary
@@ -310,7 +479,8 @@ enum DataBackupService {
         let defs = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<ExerciseDefinition>()))
         let sessions = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<WorkoutSession>()))
         let logs = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<ExerciseLog>()))
-        let runs = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<RunningSession>()))
+        var runs = BackupFile.RunCollector()
+        try BackupPhysicalGraph.forEachRun(in: context) { runs.append(snapshot(of: $0)) }
         let weights = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<WeightEntry>()))
         let plans = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<RunningPlan>()))
         let planSessions = BackupPhysicalGraph.sorted(try context.fetch(FetchDescriptor<RunningPlanSession>()))
@@ -382,44 +552,7 @@ enum DataBackupService {
                     loadBasis: $0.loadBasis
                 )
             },
-            runningSessions: runs.map {
-                .init(
-                    id: $0.id,
-                    date: $0.date,
-                    distance: $0.distance,
-                    distanceUnit: $0.distanceUnit,
-                    duration: $0.duration,
-                    calories: $0.calories,
-                    notes: $0.notes,
-                    locations: $0.locations,
-                    healthWorkoutUUID: $0.healthWorkoutUUID,
-                    metricSourceHealthWorkoutUUID: $0.metricSourceHealthWorkoutUUID,
-                    linkedHealthWorkoutUUIDsRaw: $0.linkedHealthWorkoutUUIDsRaw,
-                    healthMetricSourceName: $0.healthMetricSourceName,
-                    plannedSessionID: $0.plannedSessionID,
-                    activityType: $0.activityType,
-                    isSampleData: $0.isSampleData,
-                    avgHeartRate: $0.avgHeartRate,
-                    maxHeartRate: $0.maxHeartRate,
-                    minHeartRate: $0.minHeartRate,
-                    avgCadence: $0.avgCadence,
-                    maxCadence: $0.maxCadence,
-                    avgStrideLength: $0.avgStrideLength,
-                    verticalOscillation: $0.verticalOscillation,
-                    groundContactTime: $0.groundContactTime,
-                    totalAscent: $0.totalAscent,
-                    totalDescent: $0.totalDescent,
-                    minElevation: $0.minElevation,
-                    maxElevation: $0.maxElevation,
-                    avgPower: $0.avgPower,
-                    maxPower: $0.maxPower,
-                    canonicalPlannedSessionID: $0.canonicalPlannedSessionID,
-                    coachExecutionID: $0.coachExecutionID,
-                    executionStatusRaw: $0.executionStatusRaw,
-                    hasMeasuredDistance: $0.hasMeasuredDistance,
-                    intervalResultsData: $0.intervalResultsData
-                )
-            },
+            runningSessions: runs.rows,
             weightEntries: weights.map { .init(id: $0.id, date: $0.date, weight: $0.weight, weightUnit: $0.weightUnit, sourceHealthSampleID: $0.sourceHealthSampleID, sourceName: $0.sourceName, provenance: $0.provenance) },
             runningPlans: plans.map {
                 .init(
@@ -573,6 +706,45 @@ enum DataBackupService {
         return file
     }
 
+    private static func snapshot(of run: RunningSession) -> BackupFile.RunningSessionDTO {
+        .init(
+            id: run.id,
+            date: run.date,
+            distance: run.distance,
+            distanceUnit: run.distanceUnit,
+            duration: run.duration,
+            calories: run.calories,
+            notes: run.notes,
+            locations: run.locations,
+            healthWorkoutUUID: run.healthWorkoutUUID,
+            metricSourceHealthWorkoutUUID: run.metricSourceHealthWorkoutUUID,
+            linkedHealthWorkoutUUIDsRaw: run.linkedHealthWorkoutUUIDsRaw,
+            healthMetricSourceName: run.healthMetricSourceName,
+            plannedSessionID: run.plannedSessionID,
+            activityType: run.activityType,
+            isSampleData: run.isSampleData,
+            avgHeartRate: run.avgHeartRate,
+            maxHeartRate: run.maxHeartRate,
+            minHeartRate: run.minHeartRate,
+            avgCadence: run.avgCadence,
+            maxCadence: run.maxCadence,
+            avgStrideLength: run.avgStrideLength,
+            verticalOscillation: run.verticalOscillation,
+            groundContactTime: run.groundContactTime,
+            totalAscent: run.totalAscent,
+            totalDescent: run.totalDescent,
+            minElevation: run.minElevation,
+            maxElevation: run.maxElevation,
+            avgPower: run.avgPower,
+            maxPower: run.maxPower,
+            canonicalPlannedSessionID: run.canonicalPlannedSessionID,
+            coachExecutionID: run.coachExecutionID,
+            executionStatusRaw: run.executionStatusRaw,
+            hasMeasuredDistance: run.hasMeasuredDistance,
+            intervalResultsData: run.intervalResultsData
+        )
+    }
+
     static func exportAll(context: ModelContext, includePhotos: Bool = true) async throws -> URL {
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(WearableWorkoutInboxService.localDataPurgeGeneration, context: context) else { throw CancellationError() }
         try RunTracker.shared.checkpointForBackup(context: context)
@@ -584,9 +756,10 @@ enum DataBackupService {
         }
         removeStaleExportFiles()
         let snapshot = file
-        let exportedURL = try await Task.detached(priority: .userInitiated) {
+        let export = Task.detached(priority: .userInitiated) {
             try CoachHistoryArchive.export(snapshot, includePhotos: includePhotos)
-        }.value
+        }
+        let exportedURL = try await withTaskCancellationHandler { try await export.value } onCancel: { export.cancel() }
         guard WearableWorkoutInboxService.isCurrentLocalDataPurgeGeneration(generation, context: context), !Task.isCancelled else {
             try? FileManager.default.removeItem(at: exportedURL)
             throw CancellationError()
