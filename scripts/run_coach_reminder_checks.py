@@ -36,7 +36,7 @@ sources = models + [ROOT / p for p in [
     'WorkingOut/Features/Coach/CoachCalendarReviewView.swift',
     'scripts/coach_reminder_test_main.swift']]
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
-command = ['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(out / 'module-cache'),
+command = ['xcrun', 'swiftc', '-wmo', '-swift-version', '5', '-D', 'DEBUG',
            *map(str, sources), str(write_shim(ROOT, out)), '-o', str(out / 'reminder-checks')]
 with (out / 'compile.log').open('w') as log:
     subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)

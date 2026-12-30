@@ -53,8 +53,8 @@ def compile_checks(sdk, target):
     binary = out / sdk
     log = out / f'{sdk}-compile.log'
     with log.open('w') as output:
-        result = subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-target', target,
-                                 '-module-cache-path', str(out / f'{sdk}-modules'), *map(str, sources), '-o', str(binary)],
+        result = subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-wmo', '-swift-version', '5', '-D', 'DEBUG', '-target', target,
+                                 *map(str, sources), '-o', str(binary)],
                                 env=env, stdout=output, stderr=subprocess.STDOUT)
     if result.returncode:
         raise SystemExit(f'The {sdk} build failed. See {log}')

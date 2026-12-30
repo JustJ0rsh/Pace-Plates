@@ -72,8 +72,7 @@ shim_source = ROOT / SHIM_SOURCE
 compiled.append(str(write_shim(ROOT, out)))
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
 target = ['--sdk', 'iphonesimulator', 'swiftc', '-target', 'arm64-apple-ios26.0-simulator'] if args.simulator else ['swiftc']
-command = ['xcrun', *target, '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path',
-           str(out / 'module-cache'), *compiled, '-o', str(out / 'repository-checks')]
+command = ['xcrun', *target, '-wmo', '-swift-version', '5', '-D', 'DEBUG', *compiled, '-o', str(out / 'repository-checks')]
 with (out / 'compile.log').open('w') as log:
     subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
 run = ['xcrun', 'simctl', 'spawn', '--standalone', args.simulator] if args.simulator else []
