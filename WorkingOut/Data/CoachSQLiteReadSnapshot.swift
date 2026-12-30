@@ -324,6 +324,8 @@ enum CoachSQLiteReadSnapshot {
                     throw failure("The retained SQLite pathname changed while being opened.")
                 }
                 if opened == current { return }
+                // The checkpoint needs a moment to finish. Without a pause, all three samples can land inside it.
+                usleep(50_000)
             }
             throw failure("The retained SQLite file is still changing. Retry after other activity has finished.")
         }
