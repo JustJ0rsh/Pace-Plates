@@ -19,6 +19,8 @@ struct WorkingOutXApp: App {
         AppLaunchConfiguration.current.prepareUserDefaults(bundleIdentifier: Bundle.main.bundleIdentifier)
         #if DEBUG
         let launch = AppLaunchConfiguration.current
+        // UI tests otherwise wait for every sheet, push and tab change to finish moving.
+        if launch.isUITest { UIView.setAnimationsEnabled(false) }
         if launch.isUITest && launch.shouldResetState {
             try? FileManager.default.removeItem(at: ExerciseCatalogPreferencesStore.defaultFileURL())
         }
