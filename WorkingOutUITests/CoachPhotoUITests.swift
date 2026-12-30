@@ -184,18 +184,17 @@ final class CoachPhotoUITests: XCTestCase {
         let hideKeyboard = app.keyboards.buttons["Hide keyboard"]
         if hideKeyboard.exists && hideKeyboard.isHittable {
             hideKeyboard.tap()
-            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
-            _ = XCTWaiter.wait(for: [hidden], timeout: 3)
+            _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 3)
         }
         reveal(element, in: app)
         var previous: CGRect?
         var stableSince: Date?
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        let settled = poll(timeout: 6) {
             guard self.visible(element, in: app) else { previous = nil; stableSince = nil; return false }
             if previous != element.frame { previous = element.frame; stableSince = Date(); return false }
             return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 6), .completed)
+        }
+        XCTAssertTrue(settled)
         element.tap()
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {

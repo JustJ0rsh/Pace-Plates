@@ -1468,7 +1468,7 @@ final class WorkingOutUITests: XCTestCase {
 
     private func openLegacyCoach(in app: XCUIApplication) {
         let ask = app.buttons["coach.ask"]
-        if ask.waitForExistence(timeout: 3), ask.isHittable {
+        if ask.waitForExistence(timeout: 3), waitUntilHittable(ask, timeout: 1) {
             ask.tap()
             return
         }
@@ -1495,7 +1495,7 @@ final class WorkingOutUITests: XCTestCase {
 
         let askAI = app.buttons["Ask AI"]
         waitForElement(askAI)
-        if !askAI.isHittable { app.swipeUp() }
+        if !waitUntilHittable(askAI, timeout: 1) { app.swipeUp() }
         askAI.tap()
 
         XCTAssertTrue(app.navigationBars["AI Assistant"].waitForExistence(timeout: 5))
@@ -1618,11 +1618,7 @@ final class WorkingOutUITests: XCTestCase {
     }
 
     private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let hittable = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "hittable == true"),
-            object: element
-        )
-        return XCTWaiter().wait(for: [hittable], timeout: timeout) == .completed
+        poll(timeout: timeout) { element.isHittable }
     }
 
     private func focusAndType(

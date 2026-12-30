@@ -288,18 +288,17 @@ final class CoachEditingUITests: XCTestCase {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
         if !text.isEmpty { field.typeText(text) }
-        let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        let entered = poll(timeout: 5) {
             let value = field.value as? String
             return value == text || (text.isEmpty && (value == nil || value == field.placeholderValue))
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 5), .completed, "The field must retain the entered value whether input uses a software or hardware keyboard.\n\(field)")
+        }
+        XCTAssertTrue(entered, "The field must retain the entered value whether input uses a software or hardware keyboard.\n\(field)")
     }
     private func dismissKeyboard(in app: XCUIApplication) {
         let hideKeyboard = app.keyboards.buttons["Hide keyboard"]
         if hideKeyboard.exists && hideKeyboard.isHittable {
             hideKeyboard.tap()
-            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
-            _ = XCTWaiter.wait(for: [hidden], timeout: 3)
+            _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 3)
         }
         guard app.keyboards.firstMatch.exists else { return }
         let bounds = viewport(in: app)
@@ -318,19 +317,17 @@ final class CoachEditingUITests: XCTestCase {
         element.tap()
     }
     private func waitForDisappearance(_ element: XCUIElement) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-        return XCTWaiter.wait(for: [expectation], timeout: 8) == .completed
+        element.waitForNonExistence(timeout: 8)
     }
     private func waitForStableControl(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         var previous: CGRect?
         var stableSince: Date?
-        let predicate = NSPredicate { _, _ in
+        return poll(timeout: 15) {
             guard self.visible(element, in: app) else { previous = nil; stableSince = nil; return false }
             let frame = element.frame
             if previous != frame { previous = frame; stableSince = Date(); return false }
             return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
         }
-        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 15) == .completed
     }
     private func viewport(in app: XCUIApplication) -> CGRect {
         let window = app.windows.firstMatch
