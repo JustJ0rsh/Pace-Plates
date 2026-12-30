@@ -18,13 +18,43 @@ enum ExerciseRecommendationService {
             && log.weight > 0
     }
 
+    private struct CompletedSet {
+        let name: String?
+        let reps: Int
+        let weight: Double
+        let unit: String
+        let date: Date
+    }
+
+    /// Every set `isCompletedPositiveStrengthSet` accepts. Reads columns, because loading each set,
+    /// exercise and workout as a model freezes the screen on a long history.
+    private static func completedSets(context: ModelContext) -> [CompletedSet] {
+        let columns: [NSString] = ["exerciseDefinition.name", "exerciseName", "reps", "weight", "weightUnit", "workoutSession.date"]
+        // Only the models hold edits that are not saved yet.
+        if !context.hasChanges, let saved = try? ExerciseCatalogStrength.storedLogs(
+            in: context.container, columns: columns, distinct: false,
+            matching: NSPredicate(format: "isCompleted == YES AND reps > 0 AND weight > 0 AND (exerciseType == nil OR exerciseType != 'cardio')"),
+            { (row: NSDictionary) -> CompletedSet? in
+                // Core Data leaves out a row without a unit, here and when it loads models.
+                guard let reps = row.object(forKey: columns[2]) as? NSNumber, let unit = row.object(forKey: columns[4]) as? String,
+                      let weight = row.object(forKey: columns[3]) as? NSNumber, weight.doubleValue.isFinite else { return nil }
+                return CompletedSet(name: (row.object(forKey: columns[0]) ?? row.object(forKey: columns[1])) as? String,
+                                    reps: reps.intValue, weight: weight.doubleValue, unit: unit,
+                                    date: row.object(forKey: columns[5]) as? Date ?? .distantPast)
+            }) {
+            return saved
+        }
+        return ((try? context.fetch(FetchDescriptor<ExerciseLog>())) ?? []).filter(isCompletedPositiveStrengthSet).map {
+            CompletedSet(name: $0.exerciseDefinition?.name ?? $0.exerciseName, reps: $0.reps, weight: $0.weight,
+                         unit: $0.weightUnit, date: $0.workoutSession?.date ?? .distantPast)
+        }
+    }
+
     // Estimate 1RM via Epley formula and find last working sets per reps count
     static func baselines(context: ModelContext, preferredUnit: String) -> [ExerciseBaseline] {
-        let logs = ((try? context.fetch(FetchDescriptor<ExerciseLog>())) ?? [])
-            .filter(isCompletedPositiveStrengthSet)
-        var grouped: [String: [ExerciseLog]] = [:]
-        for log in logs {
-            guard let rawName = log.exerciseDefinition?.name ?? log.exerciseName else { continue }
+        var grouped: [String: [CompletedSet]] = [:]
+        for log in completedSets(context: context) {
+            guard let rawName = log.name else { continue }
             let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
             grouped[name, default: []].append(log)
@@ -35,7 +65,7 @@ enum ExerciseRecommendationService {
             var lastByReps: [Int: (date: Date, weight: Double)] = [:]
 
             for log in arr {
-                let weight = convertWeight(log.weight, from: log.weightUnit, to: preferredUnit)
+                let weight = convertWeight(log.weight, from: log.unit, to: preferredUnit)
                 guard weight.isFinite, weight > 0 else { continue }
 
                 // e1RM is a per-limb strength estimate. `effectiveReps` doubles
@@ -46,7 +76,7 @@ enum ExerciseRecommendationService {
                 if e1rm > bestE1RM { bestE1RM = e1rm }
 
                 // Track most recent per reps
-                let date = (log.workoutSession?.date) ?? Date.distantPast
+                let date = log.date
                 if let existing = lastByReps[reps] {
                     if date > existing.date { lastByReps[reps] = (date, weight) }
                 } else {
