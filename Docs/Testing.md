@@ -14,6 +14,7 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 | Coach models and persistence rules | `python3 -B scripts/run_coach_repository_checks.py` |
 | Run detail route preparation or its elevation and heart-rate charts | `bash scripts/test-elevation-profile.sh` |
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
+| Searching workout history. `--ios` covers every installed iOS runtime from 26.0 in temporary simulators | `python3 -B scripts/run_history_search_checks.py --ios` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
 
 ## Exercise the UI

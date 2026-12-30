@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SwiftData
 
 /// Finds workouts by text without loading every recorded set.
@@ -6,13 +7,16 @@ import SwiftData
 enum WorkoutHistorySearch {
     /// Reading a few workouts directly is cheaper than scanning the store.
     private static let directReadLimit = 24
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "app.paceandplates", category: "history-search")
+    /// True once the store has refused a search. Results stay correct, but every set is read again.
+    private(set) static var storeRefusedSearch = false
 
     /// Keeps the order of `sessions`. `query` must be trimmed and not empty.
     static func results(in sessions: [WorkoutSession], matching query: String, context: ModelContext) -> [WorkoutSession] {
         let ownText = sessions.map { sessionTextMatches($0, query) }
         let undecided = ownText.lazy.filter { !$0 }.count
         guard undecided > directReadLimit, !hasUnsavedHistory(context),
-              let matches = try? sessionsWithMatchingSets(query, context: context) else {
+              let matches = storeMatches(query, context: context) else {
             return zip(sessions, ownText).filter { $1 || setsMatch($0, query) }.map(\.0)
         }
         return zip(sessions, ownText).filter { $1 || matches.contains($0.persistentModelID) }.map(\.0)
@@ -43,6 +47,19 @@ enum WorkoutHistorySearch {
         }
     }
 
+    private static func storeMatches(_ query: String, context: ModelContext) -> Set<PersistentIdentifier>? {
+        do {
+            return try sessionsWithMatchingSets(query, context: context)
+        } catch {
+            if !storeRefusedSearch {
+                storeRefusedSearch = true
+                let nsError = error as NSError
+                logger.error("History search is reading every set domain=\(nsError.domain, privacy: .public) code=\(nsError.code)")
+            }
+            return nil
+        }
+    }
+
     /// Exercise names are few, so they are matched here and the store only compares identities.
     /// Notes and names outside the library are matched here too, after the store narrows them down.
     private static func sessionsWithMatchingSets(_ query: String, context: ModelContext) throws -> Set<PersistentIdentifier> {
@@ -64,7 +81,8 @@ enum WorkoutHistorySearch {
         return sessions
     }
 
-    // iOS 26 rejects force unwraps in these predicates (macOS 27 accepts them), hence flatMap.
+    // iOS 26 rejects force unwraps in these predicates and crashes on `??` before `contains`; macOS accepts more.
+    // After changing one, run scripts/run_history_search_checks.py --ios.
     private static func usesExercises(named names: [String], ids: [PersistentIdentifier]) -> Predicate<WorkoutSession> {
         let yes: Bool? = true
         let recorded = #Expression<ExerciseLog, Bool> { log in log.exerciseName.flatMap { names.contains($0) } == yes }
