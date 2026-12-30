@@ -36,4 +36,6 @@ xcodebuild test -project "Pace & Plates.xcodeproj" -scheme WorkingOut \
   -only-testing:WorkingOutUITests/ExerciseCatalogPickerUITests/testSameCountEditRefreshesReopenedPicker
 ```
 
+After changing which runs the Cardio Inbox loads, run `python3 -B scripts/run_wearable_inbox_checks.py`.
+
 For layout changes, check both iPhone and iPad. For upgrades, record the starting version, storage layout and whether records survive a second launch. Keep live iCloud sync, real Health data and App Store installation checks separate from simulator results.
