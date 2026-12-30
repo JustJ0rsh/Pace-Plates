@@ -16,6 +16,8 @@ Run commands from the repository root on macOS with Xcode installed. The SwiftDa
 | Coach reminders | `python3 -B scripts/run_coach_reminder_checks.py` |
 | Wearable workout matching or the inbox badge | `python3 -B scripts/run_wearable_inbox_checks.py` |
 
+After changing how a planned Coach run is recorded or recovered, run `python3 -B scripts/run_coach_run_checkpoint_checks.py`.
+
 ## Exercise the UI
 
 Use a disposable simulator. These tests reset state and seed synthetic history. In Xcode, select **WorkingOut**, open the Test navigator with **⌘6** and choose the class or method to run.
