@@ -689,7 +689,8 @@ struct ExerciseCatalogSheet: View {
                         illustration: .backSquat,
                         equipment: .barbell,
                         size: 40,
-                        animated: true
+                        animated: true,
+                        loops: 2
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Press & hold any exercise")
@@ -1314,7 +1315,7 @@ struct ExerciseCatalogSheet: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        ExerciseThumbnailView(illustration: preview.illustration, equipment: selectedNewEquipment, size: 60, animated: true)
+                        ExerciseThumbnailView(illustration: preview.illustration, equipment: selectedNewEquipment, size: 60, animated: true, loops: 2)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(trimmedName.isEmpty ? "New Exercise" : trimmedName)
                                 .font(.headline)
@@ -1738,13 +1739,15 @@ struct ExerciseCatalogSheet: View {
                             illustration: editPreview.illustration,
                             equipment: editingEquipment,
                             size: 64,
-                            animated: true
+                            animated: true,
+                            loops: 2
                         )
                         VStack(alignment: .leading, spacing: 3) {
                             Text(previewName)
                                 .font(.headline)
                                 .foregroundStyle(AppTheme.textColor)
                                 .lineLimit(2)
+                                .accessibilityIdentifier("exercise_picker.edit.preview_name")
                             Text("\(editingMuscleGroup) • \(editingEquipment.displayName)")
                                 .font(.subheadline)
                                 .foregroundStyle(AppTheme.secondaryTextColor)

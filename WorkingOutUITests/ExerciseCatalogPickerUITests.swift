@@ -688,6 +688,81 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
         XCTAssertTrue(addExercise.waitForExistence(timeout: 10), app.debugDescription)
     }
 
+    private func skipUnlessDemosPlay() throws {
+        try XCTSkipUnless(
+            !UIAccessibility.isReduceMotionEnabled && AccessibilitySettings.animatedImagesEnabled,
+            "The demo stays still with these accessibility settings"
+        )
+    }
+
+    /// Watches the pixels, because a finished animation looks the same as a running one to the accessibility tree.
+    private func checkDemoPlaysThenRests(_ thumbnail: CGRect, _ name: String, in app: XCUIApplication) {
+        func sample() -> Data? {
+            guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+            let scale = CGFloat(image.width) / app.frame.width
+            let region = thumbnail.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+            return image.cropping(to: region).flatMap { UIImage(cgImage: $0).pngData() }
+        }
+        var last = sample(), moved = false, stillSince = Date()
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline, !moved || Date().timeIntervalSince(stillSince) < 3 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            let next = sample()
+            if next != last { moved = true; stillSince = Date(); last = next }
+        }
+        XCTAssertNotNil(last)
+        XCTAssertTrue(moved, "\(name): the demo should play")
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(stillSince), 3, "\(name): the demo should come to rest")
+        attachScreenshot("demo-at-rest-\(name)")
+    }
+
+    /// A demo that never stops makes the system redraw the whole picker while nobody touches it.
+    func testPickerTipDemoPlaysThenRests() throws {
+        try skipUnlessDemosPlay()
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+        let tip = app.otherElements["exercise_picker.save_hint"]
+        for visit in 1...2 {
+            XCTAssertTrue(tip.waitForExistence(timeout: 5), app.debugDescription)
+            checkDemoPlaysThenRests(CGRect(x: tip.frame.minX + 10, y: tip.frame.midY - 20, width: 40, height: 40), "tip-\(visit)", in: app)
+            app.buttons["exercise_picker.close"].tap()
+            if visit == 1 { openCatalog(app) }
+        }
+    }
+
+    func testExerciseFormDemosPlayThenRestAndReplayForANewPicture() throws {
+        try skipUnlessDemosPlay()
+        let app = launchApp()
+        defer { app.terminate() }
+        startWorkoutAndOpenCatalog(app)
+
+        app.buttons["exercise_picker.add_custom"].tap()
+        let field = app.textFields["exercise_picker.custom.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        let preview = app.descendants(matching: .any)["exercise_picker.custom.preview"].firstMatch
+        var typed = ""
+        for name in ["front squat", "bench press"] {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed.count) + name)
+            typed = name
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            checkDemoPlaysThenRests(CGRect(x: preview.frame.minX + 10, y: preview.frame.midY - 20, width: 40, height: 40), "add-\(name)", in: app)
+        }
+        app.buttons["exercise_picker.custom.cancel"].tap()
+
+        let row = app.buttons.containing(.staticText, identifier: "Bodyweight Squats").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 1)
+        let edit = app.buttons["Edit Category & Equipment"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
+        let title = app.staticTexts["exercise_picker.edit.preview_name"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        // The 64-point picture sits 14 points before the name.
+        checkDemoPlaysThenRests(CGRect(x: title.frame.minX - 66, y: title.frame.maxY - 20, width: 40, height: 40), "edit", in: app)
+    }
+
     func testFullCatalogQAFiltersIntroBannerMultiSelectLongPressAndAbductorMapping() {
         let app = launchApp()
         defer { app.terminate() }
