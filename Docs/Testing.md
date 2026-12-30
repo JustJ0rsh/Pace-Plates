@@ -4,6 +4,8 @@
 
 Run commands from the repository root on macOS with Xcode installed. The SwiftData checks use disposable stores. The Python runners use Xcode at `/Applications/Xcode.app` and accept an optional `--output` directory for logs.
 
+After changing which runs can complete a running plan, run `python3 -B scripts/run_workout_statistics_checks.py`.
+
 ## Start with the affected code
 
 | If you changed | Run |

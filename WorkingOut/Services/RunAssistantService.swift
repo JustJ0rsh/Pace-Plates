@@ -278,6 +278,15 @@ final class RunAssistantService {
 
     }
 
+    /// Loads only runs since the plan started. Older ones never match, and each row can carry
+    /// its whole route. Returns false, changing nothing, when the runs cannot be read.
+    @discardableResult
+    func reconcileCompletions(activePlan: RunningPlan, context: ModelContext) -> Bool {
+        guard let runs = try? context.fetch(HomeHistory.runs(since: activePlan.startDate)) else { return false }
+        reconcileCompletions(activePlan: activePlan, runs: runs, context: context)
+        return true
+    }
+
     func reconcileCompletions(activePlan: RunningPlan, runs: [RunningSession], context: ModelContext) {
         guard let sessions = activePlan.sessions, !sessions.isEmpty else { return }
         var didMutate = false

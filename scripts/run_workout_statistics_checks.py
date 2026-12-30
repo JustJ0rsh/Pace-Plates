@@ -33,6 +33,9 @@ sources += [ROOT / path for path in [
     'WorkingOut/Services/WorkoutSetInput.swift', 'WorkingOut/Services/WorkoutTemplateService.swift',
     'WorkingOut/Services/ExerciseRecommendationService.swift', 'WorkingOut/Services/PersistenceSave.swift',
     'WorkingOut/Features/AI/PlanSchema.swift',
+    'WorkingOut/Models/RunAssistantProfile.swift', 'WorkingOut/Data/RunPlanCatalog.swift',
+    'WorkingOut/Services/ReminderService.swift', 'WorkingOut/Services/RunAssistantService.swift',
+    'WorkingOut/Services/RunImportStore.swift', 'WorkingOut/Services/RecordIdentityLookup.swift', 'scripts/plan_run_checks.swift',
     'scripts/workout_statistics_checks.swift']]
 # This isolated statistics fixture never activates a continued-history store.
 stub = out / 'LocalHistoryContinuationFixture.swift'

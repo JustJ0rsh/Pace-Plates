@@ -777,9 +777,8 @@ struct AIConversationSheet: View {
     private func computeBaselinePaceMinutes() -> Double? {
         let calendar = Calendar.current
         let start = calendar.date(byAdding: .day, value: -14, to: Date()) ?? Date()
-        let descriptor = FetchDescriptor<RunningSession>()
-        let runs: [RunningSession] = (try? request.modelContext.fetch(descriptor)) ?? []
-        let recent = runs.filter { $0.date >= start }
+        let descriptor = FetchDescriptor<RunningSession>(predicate: #Predicate { $0.date >= start })
+        let recent = (try? request.modelContext.fetch(descriptor)) ?? []
         var totalDuration: TimeInterval = 0
         var totalDistanceUnits: Double = 0
         for r in recent {

@@ -17,6 +17,7 @@ struct WorkoutStatisticsChecks {
         count += try WorkoutHistorySearchRegressionChecks.run()
         count += try await pickerChecks()
         count += try ExerciseArtChecks.run()
+        count += try PlanRunChecks.run()
         print("Workout statistics: \(count) checks passed")
     }
 
