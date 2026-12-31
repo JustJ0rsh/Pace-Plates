@@ -124,7 +124,7 @@ final class WorkingOutUITests: XCTestCase {
         defer { app.terminate() }
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = system.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Full Access", "Allow"])).firstMatch
-        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        if allow.waitForExistence(timeout: 5), allow.waitToSettle() { allow.tap() }
         let result = app.staticTexts["coach.calendar.regression.result"]
         XCTAssertTrue(result.waitForExistence(timeout: 10))
         let finished = NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "Calendar checks passed:", "Calendar checks failed:")
@@ -1109,6 +1109,7 @@ final class WorkingOutUITests: XCTestCase {
             NSPredicate(format: "label IN %@", ["Close", "Cancel"])
         ).firstMatch
         waitForElement(close)
+        XCTAssertTrue(close.waitToSettle())
         close.tap()
         XCTAssertTrue(copyAction.waitForNonExistence(timeout: 5))
         XCTAssertFalse(
@@ -1143,6 +1144,7 @@ final class WorkingOutUITests: XCTestCase {
         waitForElement(cancel)
         XCTAssertTrue(app.buttons["Search"].exists || app.searchFields.firstMatch.exists,
                       "Expected the native document browser's search control.")
+        XCTAssertTrue(cancel.waitToSettle())
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -1468,7 +1470,7 @@ final class WorkingOutUITests: XCTestCase {
 
     private func openLegacyCoach(in app: XCUIApplication) {
         let ask = app.buttons["coach.ask"]
-        if ask.waitForExistence(timeout: 3), ask.isHittable {
+        if ask.waitForExistence(timeout: 3), waitUntilHittable(ask, timeout: 1) {
             ask.tap()
             return
         }
@@ -1495,7 +1497,7 @@ final class WorkingOutUITests: XCTestCase {
 
         let askAI = app.buttons["Ask AI"]
         waitForElement(askAI)
-        if !askAI.isHittable { app.swipeUp() }
+        if !waitUntilHittable(askAI, timeout: 1) { app.swipeUp() }
         askAI.tap()
 
         XCTAssertTrue(app.navigationBars["AI Assistant"].waitForExistence(timeout: 5))
@@ -1618,11 +1620,7 @@ final class WorkingOutUITests: XCTestCase {
     }
 
     private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let hittable = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "hittable == true"),
-            object: element
-        )
-        return XCTWaiter().wait(for: [hittable], timeout: timeout) == .completed
+        poll(timeout: timeout) { element.isHittable }
     }
 
     private func focusAndType(

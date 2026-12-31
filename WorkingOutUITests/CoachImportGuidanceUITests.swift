@@ -125,6 +125,7 @@ final class CoachImportGuidanceUITests: XCTestCase {
     private func selectDocument(named filename: String, in app: XCUIApplication) throws {
         let picker = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Cancel"])).firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 8), "The system document picker did not open.")
+        XCTAssertTrue(picker.waitToSettle(), "The system document picker did not finish opening.")
 
         let stem = (filename as NSString).deletingPathExtension
         let name = NSPredicate(format: "label == %@ OR label == %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",

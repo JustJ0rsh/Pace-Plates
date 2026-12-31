@@ -29,7 +29,9 @@ final class CoachPhotoUITests: XCTestCase {
         defer { app.terminate() }
         tap(app.buttons["coach.body.add_photo"], in: app)
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Cancel"].waitToSettle())
         tapPickerControl(app.buttons["Cancel"], in: app)
+        XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Body Progress"].waitForExistence(timeout: 5))
         XCTAssertEqual(photoEditors(in: app).count, 0)
         let empty = app.staticTexts["No photos in this range. Measurements work without photos."]
@@ -94,6 +96,7 @@ final class CoachPhotoUITests: XCTestCase {
         tap(app.buttons["coach.body.add_photo"], in: app)
         selectBothSyntheticPhotos(in: app)
         tapPickerControl(app.buttons["Cancel"], in: app)
+        XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Body Progress"].waitForExistence(timeout: 5))
         XCTAssertEqual(photoEditors(in: app).count, 0)
     }
@@ -137,6 +140,7 @@ final class CoachPhotoUITests: XCTestCase {
     }
     private func selectBothSyntheticPhotos(in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), "Expected the system Photos picker")
+        XCTAssertTrue(app.buttons["Cancel"].waitToSettle())
         let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.pickerAssets(in: app).count >= 2 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 15), .completed, "Add the two synthetic PNG fixtures as the newest images before running. Stock Simulator photos may remain.\n\(app.debugDescription)")
         let assets = Array(pickerAssets(in: app).prefix(2))
@@ -184,18 +188,17 @@ final class CoachPhotoUITests: XCTestCase {
         let hideKeyboard = app.keyboards.buttons["Hide keyboard"]
         if hideKeyboard.exists && hideKeyboard.isHittable {
             hideKeyboard.tap()
-            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
-            _ = XCTWaiter.wait(for: [hidden], timeout: 3)
+            _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 3)
         }
         reveal(element, in: app)
         var previous: CGRect?
         var stableSince: Date?
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        let settled = poll(timeout: 6) {
             guard self.visible(element, in: app) else { previous = nil; stableSince = nil; return false }
             if previous != element.frame { previous = element.frame; stableSince = Date(); return false }
             return Date().timeIntervalSince(stableSince ?? Date()) >= 0.35
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 6), .completed)
+        }
+        XCTAssertTrue(settled)
         element.tap()
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
