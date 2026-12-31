@@ -17,6 +17,12 @@ extension XCUIElement {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         tap()
         _ = waitToSettle(for: 0.5)
+        // That tap can also open the text menu, which covers the next field. Another tap closes it.
+        let menu = XCUIApplication().descendants(matching: .any)["Select All"].firstMatch
+        if menu.exists {
+            tap()
+            _ = menu.waitForNonExistence(timeout: 3)
+        }
     }
 
     /// Taps a check-in's Save button. A focused field can close the keyboard at this tap, which

@@ -384,7 +384,7 @@ final class WorkingOutUITests: XCTestCase {
         let set = app.buttons["coach.set.press.one"]
         waitForElement(set); set.tap()
         let reps = app.textFields["Reps, optional"]
-        waitForElement(reps); reps.tap(); reps.typeText("2")
+        waitForElement(reps); reps.tap(); reps.typeTextAndSettle("2")
         XCTAssertEqual(reps.value as? String, "2")
         let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
         if hide.exists && hide.isHittable { hide.tap() }
