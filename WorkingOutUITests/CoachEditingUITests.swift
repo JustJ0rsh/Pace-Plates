@@ -287,7 +287,7 @@ final class CoachEditingUITests: XCTestCase {
             for _ in old { field.typeKey(.rightArrow, modifierFlags: []) }
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
-        if !text.isEmpty { field.typeText(text) }
+        if !text.isEmpty { field.typeTextAndSettle(text) }
         let entered = poll(timeout: 5) {
             let value = field.value as? String
             return value == text || (text.isEmpty && (value == nil || value == field.placeholderValue))

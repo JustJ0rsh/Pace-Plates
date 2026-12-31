@@ -9,6 +9,17 @@ extension XCUIApplication {
     }
 }
 
+extension XCUIElement {
+    /// XCTest types like a hardware keyboard. At the next tap iPadOS then shows or hides the
+    /// on-screen keyboard, sheets move, and that tap misses. This spends that tap on the field.
+    func typeTextAndSettle(_ text: String) {
+        typeText(text)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        tap()
+        _ = waitToSettle(for: 0.5)
+    }
+}
+
 extension [XCUIElement] {
     /// The scroll view in front. On iPad the page behind a sheet stays in the list, and
     /// the sheet is the narrower one.

@@ -71,7 +71,7 @@ final class CoachPhotoUITests: XCTestCase {
         let pose = app.textFields["coach.body.photo.pose"]
         reveal(pose, in: app)
         tap(pose, in: app)
-        pose.typeText("Synthetic comparison")
+        pose.typeTextAndSettle("Synthetic comparison")
         chooseYesterday(in: app)
         tap(app.buttons["coach.body.photo.save"], in: app)
         reveal(app.buttons["coach.body.photo.edit.\(ids[0])"], in: app)

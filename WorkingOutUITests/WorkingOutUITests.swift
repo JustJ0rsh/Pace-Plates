@@ -173,7 +173,7 @@ final class WorkingOutUITests: XCTestCase {
         set.tap()
         let reps = app.textFields["Reps, optional"]
         waitForElement(reps)
-        reps.tap(); reps.typeText("2")
+        reps.tap(); reps.typeTextAndSettle("2")
         let saveSet = app.buttons["coach.set.save"]
         revealCoach(saveSet, in: app, attempts: 6)
         saveSet.tap()
@@ -200,7 +200,7 @@ final class WorkingOutUITests: XCTestCase {
         nutrition.tap()
         let calories = app.textFields["Calories"]
         waitForElement(calories)
-        calories.tap(); calories.typeText("1800")
+        calories.tap(); calories.typeTextAndSettle("1800")
         let saveNutrition = app.buttons["coach.nutrition.save"]
         revealCoach(saveNutrition, in: app, attempts: 6)
         saveNutrition.tap()
@@ -214,7 +214,7 @@ final class WorkingOutUITests: XCTestCase {
         let recovery = app.buttons["coach.recovery.open"]
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         let soreness = app.textFields["Soreness"]
-        revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeText("0")
+        revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeTextAndSettle("0")
         let saveRecovery = app.buttons["coach.recovery.save"]
         revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tap()
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
@@ -222,6 +222,7 @@ final class WorkingOutUITests: XCTestCase {
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         revealCoach(app.textFields["Soreness"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
+        revealCoach(app.textFields["Energy"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Energy"].value as? String, "Not entered")
     }
 
@@ -1149,6 +1150,8 @@ final class WorkingOutUITests: XCTestCase {
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
 
+        // The document browser is a system screen and blocks taps while it closes.
+        XCTAssertTrue(app.buttons["Import Data"].waitToSettle())
         app.buttons["Import Data"].tap()
         waitForElement(confirmation)
         confirmation.buttons["Cancel"].tap()
@@ -1409,7 +1412,7 @@ final class WorkingOutUITests: XCTestCase {
         let calories = app.textFields["kcal"]
         reveal(calories, in: app)
         calories.tap()
-        calories.typeText("120")
+        calories.typeTextAndSettle("120")
         XCTAssertTrue(hide.waitForExistence(timeout: 5))
         hide.tap()
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
