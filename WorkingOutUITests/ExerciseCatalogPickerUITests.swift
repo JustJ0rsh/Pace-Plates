@@ -308,6 +308,8 @@ final class ExerciseCatalogPickerUITests: XCTestCase {
 
         let settings = app.buttons["home.settings.button"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        // The bar ignores taps for a moment after the workout screen closes.
+        XCTAssertTrue(settings.waitToSettle())
         settings.tap()
         let metric = app.segmentedControls.buttons["Metric"]
         XCTAssertTrue(metric.waitForExistence(timeout: 8))
