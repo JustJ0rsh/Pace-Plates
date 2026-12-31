@@ -19,13 +19,15 @@ parser.add_argument('--only', default='', metavar='TEXT', help='run only the tes
 parser.add_argument('--simulators', type=int, default=2, help='how many to use at once; more than 2 can overload a busy Mac')
 parser.add_argument('--ios', help='iOS version; the newest installed one by default')
 parser.add_argument('--device', default='iPhone-17', help='simulator type, such as iPhone-17 or iPad-A16')
-parser.add_argument('--output', type=Path, help='directory for logs')
+parser.add_argument('--output', type=Path, help='where to put the directory of logs')
 args = parser.parse_args()
 if args.simulators < 1:
     parser.error('--simulators must be at least 1')
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
-out = (args.output or Path(tempfile.mkdtemp(prefix='pace-ui-tests-'))).resolve()
-out.mkdir(parents=True, exist_ok=True)
+if args.output:
+    args.output.mkdir(parents=True, exist_ok=True)
+# A new directory each time, so results from an earlier run are never counted.
+out = Path(tempfile.mkdtemp(prefix='pace-ui-tests-', dir=args.output)).resolve()
 build = ROOT / '.tmp/ui-tests-build'
 devices, running, stopping = [], set(), threading.Event()
 
