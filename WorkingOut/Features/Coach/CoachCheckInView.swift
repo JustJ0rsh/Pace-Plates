@@ -41,6 +41,7 @@ struct CoachCheckInView: View {
     @State private var savedHealthHours: Double?
     @State private var savedHealthSource: String?
     @State private var savedHealthCoverage: HealthKitManager.CoachSleepCoverage?
+    @FocusState private var focusedField: String?
 
     init(destination: CoachCheckInDestination) {
         self.destination = destination
@@ -59,25 +60,38 @@ struct CoachCheckInView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if destination.isNutrition { nutritionFields } else { recoveryFields }
-                Section("Notes") { TextField("Optional notes", text: $notes, axis: .vertical).lineLimit(3...6) }
-                if let error { Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("coach.checkin.error") } }
-                if let saved { Section { Label(saved, systemImage: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("coach.checkin.saved") } }
-                Section {
-                    Button(destination.isNutrition ? "Save Draft" : "Save Check-in") { save(final: false) }
-                        .accessibilityIdentifier(destination.isNutrition ? "coach.nutrition.save" : "coach.recovery.save")
-                    if destination.isNutrition {
+                Section("Notes") { TextField("Optional notes", text: $notes, axis: .vertical).lineLimit(3...6).focused($focusedField, equals: "Notes") }
+                if destination.isNutrition {
+                    Section {
                         Button("Mark Day Finished") { save(final: true) }
                             .accessibilityIdentifier("coach.nutrition.finish")
                     }
-                    if recordID != nil {
+                }
+                if recordID != nil {
+                    Section {
                         Button("Correct Saved Entry Date") { showCorrection = true }.disabled(hasUnsavedChanges)
                         if hasUnsavedChanges { Text("Save your edits before correcting the saved entry date.").font(.caption).foregroundStyle(.secondary) }
                         Button("Delete This Check-in", role: .destructive) { delete() }
                     }
                 }
             }
-            .scrollDismissesKeyboard(.interactively).navigationTitle(destination.isNutrition ? "Nutrition" : "Recovery")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { if hasUnsavedChanges { confirmClose = true } else { dismiss() } } } }
+            .safeAreaInset(edge: .top, spacing: 0) { status }
+            .scrollDismissesKeyboard(.interactively)
+            // Number pads have no return key.
+            .keyboardToolbar(isFocused: focusedField != nil) { focusedField = nil }
+            .navigationTitle(destination.isNutrition ? "Nutrition" : "Recovery")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { if hasUnsavedChanges { confirmClose = true } else { dismiss() } }
+                        .accessibilityIdentifier("coach.checkin.close")
+                }
+                // Save stays in the title bar because the form moves when the keyboard opens or closes.
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(destination.isNutrition ? "Save Draft" : "Save") { save(final: false) }
+                        .accessibilityIdentifier(destination.isNutrition ? "coach.nutrition.save" : "coach.recovery.save")
+                }
+            }
             .task { load() }
             .onChange(of: fields) { _, _ in if hasUnsavedChanges { saved = nil } }
             .onChange(of: date) { previous, selected in
@@ -106,13 +120,22 @@ struct CoachCheckInView: View {
         .interactiveDismissDisabled(hasUnsavedChanges)
     }
 
+    /// Pinned above the form so the result of a save is visible wherever the form is scrolled.
+    @ViewBuilder private var status: some View {
+        if let error {
+            Text(error).foregroundStyle(.red).accessibilityIdentifier("coach.checkin.error").statusBar()
+        } else if let saved {
+            Label(saved, systemImage: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("coach.checkin.saved").statusBar()
+        }
+    }
+
     private var nutritionFields: some View {
         Group {
             Section(isFinal ? "Daily totals · Finished" : "Daily totals · Draft") {
-                CoachOptionalNumberField("Calories", unit: "kcal", text: $calories)
-                CoachOptionalNumberField("Protein", unit: "g", text: $protein)
-                CoachOptionalNumberField("Carbohydrate", unit: "g", text: $carbs)
-                CoachOptionalNumberField("Fat", unit: "g", text: $fat)
+                CoachOptionalNumberField("Calories", unit: "kcal", text: $calories).focused($focusedField, equals: "Calories")
+                CoachOptionalNumberField("Protein", unit: "g", text: $protein).focused($focusedField, equals: "Protein")
+                CoachOptionalNumberField("Carbohydrate", unit: "g", text: $carbs).focused($focusedField, equals: "Carbohydrate")
+                CoachOptionalNumberField("Fat", unit: "g", text: $fat).focused($focusedField, equals: "Fat")
                 if let warning = macroWarning { Text(warning).font(.caption).foregroundStyle(.secondary) }
             }
             Section("Targets for this day") {
@@ -149,7 +172,7 @@ struct CoachCheckInView: View {
     private var recoveryFields: some View {
         Group {
             Section("Sleep") {
-                CoachOptionalNumberField("Manual sleep", unit: "hours", text: $sleep)
+                CoachOptionalNumberField("Manual sleep", unit: "hours", text: $sleep).focused($focusedField, equals: "Manual sleep")
                 Text("Manual hours take precedence for this day. Health sleep stays separate and is never added to your entry.").font(.caption).foregroundStyle(.secondary)
                 if let hours = savedHealthHours {
                     LabeledContent("Health sleep", value: "\(CoachEntryNumber.text(hours)) hours")
@@ -175,10 +198,10 @@ struct CoachCheckInView: View {
                 Text("Sleep belongs to the day you woke, including daytime sleep. No readable data does not imply zero sleep or a denied permission.").font(.caption).foregroundStyle(.secondary)
             }
             Section("How you feel") {
-                CoachOptionalNumberField("Soreness", unit: "0–10", text: $soreness, integer: true)
-                CoachOptionalNumberField("Energy", unit: "1–5", text: $energy, integer: true)
-                CoachOptionalNumberField("Pain", unit: "0–10", text: $pain, integer: true)
-                TextField("Pain location (optional)", text: $painLocation)
+                CoachOptionalNumberField("Soreness", unit: "0–10", text: $soreness, integer: true).focused($focusedField, equals: "Soreness")
+                CoachOptionalNumberField("Energy", unit: "1–5", text: $energy, integer: true).focused($focusedField, equals: "Energy")
+                CoachOptionalNumberField("Pain", unit: "0–10", text: $pain, integer: true).focused($focusedField, equals: "Pain")
+                TextField("Pain location (optional)", text: $painLocation).focused($focusedField, equals: "Pain location (optional)")
                 Text("An empty pain field means unreported. Enter 0 only when documenting no pain.").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -262,6 +285,12 @@ struct CoachCheckInView: View {
     }
 }
 
+private extension View {
+    func statusBar() -> some View {
+        font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 10).background(.bar)
+    }
+}
+
 struct CoachOptionalNumberField: View {
     let title: String
     let unit: String
@@ -275,7 +304,9 @@ struct CoachOptionalNumberField: View {
             Text(title)
             Spacer(minLength: 12)
             TextField("Not entered", text: $text).multilineTextAlignment(.trailing)
-                .keyboardType(integer ? .numberPad : .decimalPad).frame(minWidth: 90, maxWidth: 160)
+                // The floating iPad number pad covers Save.
+                .keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : integer ? .numberPad : .decimalPad)
+                .frame(minWidth: 90, maxWidth: 160)
                 .accessibilityLabel(title)
             Text(unit).foregroundStyle(.secondary)
         }
@@ -326,7 +357,7 @@ private struct CoachNutritionTargetEditor: View {
                     Text("This replaces the complete target block from the selected day. Saved check-ins retain their original target snapshots.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Targets") {
-                    CoachOptionalNumberField("Calories", unit: "kcal", text: $calories, integer: true)
+                    CoachOptionalNumberField("Calories", unit: "kcal", text: $calories, integer: true).accessibilityIdentifier("coach.targets.calories")
                     CoachOptionalNumberField("Protein", unit: "g", text: $protein)
                     CoachOptionalNumberField("Carbohydrate", unit: "g", text: $carbs)
                     CoachOptionalNumberField("Fat", unit: "g", text: $fat)
