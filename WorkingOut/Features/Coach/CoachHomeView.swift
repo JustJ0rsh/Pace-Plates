@@ -103,7 +103,7 @@ struct CoachTodayView: View {
                 ContentUnavailableView("Unable to load Coach", systemImage: "exclamationmark.triangle", description: Text(error.localizedDescription))
             }
         }
-        .sheet(item: $checkIn) { destination in CoachCheckInView(destination: destination) }
+        .sheet(item: $checkIn) { destination in CoachCheckInView(destination: destination).presentationSizing(.page) }
         .task(id: BackupRefreshKey(statuses: statuses, checkInOpen: checkIn != nil,
                                    lastExport: lastExportStored)) {
             await refreshBackupActivityAsync()

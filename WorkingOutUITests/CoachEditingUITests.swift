@@ -60,19 +60,37 @@ final class CoachEditingUITests: XCTestCase {
         openNutrition(app)
         enter("1800", into: app.textFields["Calories"], in: app)
         saveCheckIn("coach.nutrition.save", in: app)
-        tap(app.buttons["Done"], in: app)
+        tap(app.buttons["coach.checkin.close"], in: app)
         openNutrition(app)
         XCTAssertEqual(app.textFields["Calories"].value as? String, "1800.0")
         XCTAssertEqual(app.textFields["Protein"].value as? String, "Not entered")
         enter("1950", into: app.textFields["Calories"], in: app, replacing: true)
         enter("0", into: app.textFields["Protein"], in: app)
         saveCheckIn("coach.nutrition.finish", in: app)
-        tap(app.buttons["Done"], in: app)
+        tap(app.buttons["coach.checkin.close"], in: app)
         openNutrition(app)
         XCTAssertEqual(app.textFields["Calories"].value as? String, "1950.0", "An edit replaces the total rather than adding to it")
         XCTAssertEqual(app.textFields["Protein"].value as? String, "0.0")
         XCTAssertEqual(app.textFields["Fat"].value as? String, "Not entered")
         XCTAssertTrue(app.staticTexts["Daily totals · Finished"].exists)
+    }
+
+    func testOneTapSavesACheckInWhileTheKeyboardIsOpen() {
+        let app = launch()
+        defer { app.terminate() }
+        for (open, title, save) in [(openNutrition, "Calories", "coach.nutrition.save"), (openRecovery, "Manual sleep", "coach.recovery.save")] {
+            open(app)
+            let field = app.textFields[title]
+            reveal(field, in: app)
+            XCTAssertTrue(waitForStableControl(field, in: app))
+            field.tap()
+            // No settling first: on iPad the next tap can open or close the keyboard and move the form.
+            field.typeText("7")
+            app.buttons[save].tap()
+            XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5), "One tap must save \(title)")
+            app.buttons["coach.checkin.close"].tap()
+            XCTAssertTrue(app.buttons["coach.checkin.close"].waitForNonExistence(timeout: 5))
+        }
     }
 
     func testTargetEditingPreservesUnsavedTotalsAndSavedTargetSnapshot() {
@@ -82,19 +100,19 @@ final class CoachEditingUITests: XCTestCase {
         enter("2000", into: app.textFields["Calories"], in: app)
         openTargets(in: app)
         XCTAssertTrue(app.navigationBars["Nutrition Targets"].waitForExistence(timeout: 5))
-        enter("2200", into: frontTextField("Calories", in: app), in: app)
+        enter("2200", into: app.textFields["coach.targets.calories"], in: app)
         tap(app.navigationBars["Nutrition Targets"].buttons["Save"], in: app)
         XCTAssertTrue(app.navigationBars["Nutrition"].waitForExistence(timeout: 5))
         reveal(app.textFields["Calories"], in: app)
         XCTAssertEqual(app.textFields["Calories"].value as? String, "2000", "Returning from target editing must preserve unsaved totals")
         saveCheckIn("coach.nutrition.save", in: app)
         openTargets(in: app, searchAbove: true)
-        enter("2300", into: frontTextField("Calories", in: app), in: app, replacing: true)
+        enter("2300", into: app.textFields["coach.targets.calories"], in: app, replacing: true)
         tap(app.navigationBars["Nutrition Targets"].buttons["Save"], in: app)
         let savedTarget = app.staticTexts["2200 kcal"]
         reveal(savedTarget, in: app)
         XCTAssertTrue(savedTarget.exists, "A target change must not relabel an already logged day")
-        tap(app.buttons["Done"], in: app)
+        tap(app.buttons["coach.checkin.close"], in: app)
         openNutrition(app)
         XCTAssertEqual(app.textFields["Calories"].value as? String, "2000.0")
         reveal(savedTarget, in: app)
@@ -113,7 +131,7 @@ final class CoachEditingUITests: XCTestCase {
         XCTAssertTrue(error.label.localizedCaseInsensitiveContains("energy"))
         enter("3", into: app.textFields["Energy"], in: app, replacing: true)
         saveCheckIn("coach.recovery.save", in: app)
-        tap(app.buttons["Done"], in: app)
+        tap(app.buttons["coach.checkin.close"], in: app)
         openRecovery(app)
         reveal(app.textFields["Soreness"], in: app)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
@@ -121,13 +139,13 @@ final class CoachEditingUITests: XCTestCase {
         XCTAssertEqual(app.textFields["Pain"].value as? String, "Not entered")
         enter("", into: app.textFields["Energy"], in: app, replacing: true)
         saveCheckIn("coach.recovery.save", in: app)
-        tap(app.buttons["Done"], in: app)
+        tap(app.buttons["coach.checkin.close"], in: app)
         openRecovery(app)
         reveal(app.textFields["Energy"], in: app)
         XCTAssertEqual(app.textFields["Energy"].value as? String, "Not entered")
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
         tap(app.buttons["Delete This Check-in"], in: app)
-        tap(app.buttons["Done"], in: app)
+        tap(app.buttons["coach.checkin.close"], in: app)
         openRecovery(app)
         reveal(app.textFields["Soreness"], in: app)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "Not entered")
@@ -270,14 +288,10 @@ final class CoachEditingUITests: XCTestCase {
         let button = app.buttons[identifier]
         reveal(button, in: app)
         XCTAssertTrue(waitForStableControl(button, in: app))
-        button.tapToSaveCheckIn(in: app)
+        button.tap()
         let saved = app.staticTexts["coach.checkin.saved"]
         reveal(saved, in: app)
         XCTAssertTrue(saved.exists)
-    }
-    private func frontTextField(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        let matches = app.textFields.matching(identifier: title)
-        return matches.allElementsBoundByIndex.last ?? matches.firstMatch
     }
     private func enter(_ text: String, into field: XCUIElement, in app: XCUIApplication, replacing: Bool = false) {
         reveal(field, in: app)

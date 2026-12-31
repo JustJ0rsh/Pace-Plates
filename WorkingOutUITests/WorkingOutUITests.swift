@@ -203,22 +203,22 @@ final class WorkingOutUITests: XCTestCase {
         calories.tap(); calories.typeTextAndSettle("1800")
         let saveNutrition = app.buttons["coach.nutrition.save"]
         revealCoach(saveNutrition, in: app, attempts: 6)
-        saveNutrition.tapToSaveCheckIn(in: app)
+        saveNutrition.tap()
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.buttons["coach.checkin.close"].tap()
         revealCoach(nutrition, in: app, attempts: 6); nutrition.tap()
         waitForElement(app.textFields["Calories"])
         XCTAssertEqual(app.textFields["Calories"].value as? String, "1800.0")
         XCTAssertEqual(app.textFields["Protein"].value as? String, "Not entered")
-        app.buttons["Done"].tap()
+        app.buttons["coach.checkin.close"].tap()
         let recovery = app.buttons["coach.recovery.open"]
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         let soreness = app.textFields["Soreness"]
         revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeTextAndSettle("0")
         let saveRecovery = app.buttons["coach.recovery.save"]
-        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tapToSaveCheckIn(in: app)
+        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tap()
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.buttons["coach.checkin.close"].tap()
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         revealCoach(app.textFields["Soreness"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
