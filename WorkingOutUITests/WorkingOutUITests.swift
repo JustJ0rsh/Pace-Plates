@@ -1580,17 +1580,21 @@ final class WorkingOutUITests: XCTestCase {
             // A visible row label does not guarantee that the switch thumb clears the pinned footer.
             let switchVisible = !element.exists || element.elementType != .switch || (element.frame.midY > navigationBottom + 12 && element.frame.midY < footerTop - 12)
             let clearsFooter = !element.exists || pinnedIDs.contains(element.identifier) || element.frame.midY < footerTop - 12
-            if element.exists && element.isHittable && switchVisible && clearsFooter { return }
+            if element.exists && element.isHittable && switchVisible && clearsFooter {
+                // A tap on a list that is still moving only stops it.
+                if attempt > 0 { _ = element.waitToSettle(for: 0.35, timeout: 3) }
+                return
+            }
             guard attempt < attempts else { break }
             if let scroller = (app.collectionViews.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex)
-                .last(where: { $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }) {
+                .filter({ $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }).front(in: app) {
                 let frame = scroller.frame
                 let keyboard = app.keyboards.firstMatch
                 let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
                 let tabTop = app.tabBars.allElementsBoundByIndex.filter { $0.frame.minY > app.frame.midY && $0.frame.height > 0 }.map { $0.frame.minY }.min() ?? app.frame.maxY
                 let pinnedTop = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", pinnedIDs)).allElementsBoundByIndex
                     .filter { $0.frame.minY > app.frame.midY && $0.frame.intersects(app.frame) }.map { $0.frame.minY }.min() ?? app.frame.maxY
-                let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.frame.maxY) - 24
+                let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.lowestDragStart) - 24
                 let top = max(frame.minY, app.frame.minY) + 40
                 guard bottom > top + 30 else { break }
                 let towardTop = element.exists && element.frame.maxY <= top

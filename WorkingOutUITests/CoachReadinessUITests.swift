@@ -147,7 +147,7 @@ final class CoachReadinessUITests: XCTestCase {
             if element.exists && element.isHittable { return }
             guard attempt < 8 else { break }
             let scrollers = app.collectionViews.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex
-            guard let scroller = scrollers.last(where: { $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }) else { continue }
+            guard let scroller = scrollers.filter({ $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }).front(in: app) else { continue }
             let frame = scroller.frame
             let keyboard = app.keyboards.firstMatch
             let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
@@ -155,7 +155,7 @@ final class CoachReadinessUITests: XCTestCase {
             let top = max(frame.minY, app.frame.minY) + 40
             let pinnedTop = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", ["coach.plan.activate", "coach.plan.save_draft", "coach.plan.next_step", "coach.import.review", "coach.prompt.paste_reply", "coach.prompt.copy"])).allElementsBoundByIndex
                 .filter { $0.frame.minY > app.frame.midY && $0.frame.intersects(app.frame) }.map { $0.frame.minY }.min() ?? app.frame.maxY
-            let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.frame.maxY) - 24
+            let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.lowestDragStart) - 24
             guard bottom > top + 30 else { break }
             let towardTop = element.exists && element.frame.maxY <= top
             let origin = scroller.coordinate(withNormalizedOffset: .zero)

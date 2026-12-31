@@ -344,11 +344,18 @@ final class CoachEditingUITests: XCTestCase {
             .filter { $0.height > 0 && $0.minY > bounds.midY && $0.intersects(bounds) }
             .map(\.minY).min() ?? bounds.maxY
     }
+    private func scrollers(in app: XCUIApplication, bounds: CGRect) -> [XCUIElement] {
+        (app.scrollViews.allElementsBoundByIndex + app.collectionViews.allElementsBoundByIndex)
+            .filter { $0.frame.intersects(bounds) && $0.frame.width > 50 && $0.frame.height > 50 }
+    }
     private func visible(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         guard element.exists, element.isHittable else { return false }
         let frame = element.frame
         let bounds = viewport(in: app)
         guard frame.width > 0, frame.height > 0, bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+        // On iPad, tapping the part of a field cut off by the bottom of a sheet closes the sheet.
+        if element.elementType == .textField, UIDevice.current.userInterfaceIdiom == .pad,
+           let form = scrollers(in: app, bounds: bounds).front(in: app), frame.maxY > form.frame.maxY { return false }
         let keyboard = app.keyboards.firstMatch
         let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : bounds.maxY
         return frame.midY < min(keyboardTop, bottomTabTop(in: app, bounds: bounds))
@@ -359,14 +366,12 @@ final class CoachEditingUITests: XCTestCase {
             if visible(element, in: app) { return }
             guard attempt < attempts else { break }
             let bounds = viewport(in: app)
-            let collections = app.collectionViews.allElementsBoundByIndex.filter { $0.frame.intersects(bounds) && $0.frame.width > 50 && $0.frame.height > 50 }
-            let scrollViews = app.scrollViews.allElementsBoundByIndex.filter { $0.frame.intersects(bounds) && $0.frame.width > 50 && $0.frame.height > 50 }
-            guard let scroller = collections.last ?? scrollViews.last else { _ = element.waitForExistence(timeout: 2); continue }
+            guard let scroller = scrollers(in: app, bounds: bounds).front(in: app) else { _ = element.waitForExistence(timeout: 2); continue }
             let frame = scroller.frame
             let keyboard = app.keyboards.firstMatch
             let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : bounds.maxY
             let top = max(frame.minY, bounds.minY) + 45
-            let bottom = min(frame.maxY, keyboardTop, bottomTabTop(in: app, bounds: bounds), bounds.maxY) - 25
+            let bottom = min(frame.maxY, keyboardTop, bottomTabTop(in: app, bounds: bounds), bounds.maxY, app.lowestDragStart) - 25
             guard bottom > top + 30 else { XCTFail("No visible form area to scroll: window \(bounds), scroller \(frame), keyboard top \(keyboardTop)"); return }
             let towardTop = searchAbove || (element.exists && element.frame.maxY <= top)
             let origin = scroller.coordinate(withNormalizedOffset: .zero)
