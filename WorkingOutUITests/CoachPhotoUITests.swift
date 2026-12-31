@@ -71,7 +71,7 @@ final class CoachPhotoUITests: XCTestCase {
         let pose = app.textFields["coach.body.photo.pose"]
         reveal(pose, in: app)
         tap(pose, in: app)
-        pose.typeText("Synthetic comparison")
+        pose.typeTextAndSettle("Synthetic comparison")
         chooseYesterday(in: app)
         tap(app.buttons["coach.body.photo.save"], in: app)
         reveal(app.buttons["coach.body.photo.edit.\(ids[0])"], in: app)
@@ -207,13 +207,13 @@ final class CoachPhotoUITests: XCTestCase {
             if visible(element, in: app) { return }
             let collections = app.collectionViews.allElementsBoundByIndex.filter { $0.frame.intersects(app.frame) && $0.frame.width > 50 && $0.frame.height > 50 }
             let scrollViews = app.scrollViews.allElementsBoundByIndex.filter { $0.frame.intersects(app.frame) && $0.frame.width > 50 && $0.frame.height > 50 }
-            guard let scroller = collections.last ?? scrollViews.last else { _ = element.waitForExistence(timeout: 1); continue }
+            guard let scroller = (scrollViews + collections).front(in: app) else { _ = element.waitForExistence(timeout: 1); continue }
             let frame = scroller.frame
             let keyboard = app.keyboards.firstMatch
             let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
             let tabTop = app.tabBars.allElementsBoundByIndex.filter { $0.frame.minY > app.frame.midY && $0.frame.height > 0 }.map { $0.frame.minY }.min() ?? app.frame.maxY
             let top = max(frame.minY, app.frame.minY) + 45
-            let bottom = min(frame.maxY, keyboardTop, tabTop, app.frame.maxY) - 25
+            let bottom = min(frame.maxY, keyboardTop, tabTop, app.lowestDragStart) - 25
             guard bottom > top + 30 else { break }
             let up = element.exists && element.frame.maxY <= top
             let origin = scroller.coordinate(withNormalizedOffset: .zero)

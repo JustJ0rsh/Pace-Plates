@@ -173,7 +173,7 @@ final class WorkingOutUITests: XCTestCase {
         set.tap()
         let reps = app.textFields["Reps, optional"]
         waitForElement(reps)
-        reps.tap(); reps.typeText("2")
+        reps.tap(); reps.typeTextAndSettle("2")
         let saveSet = app.buttons["coach.set.save"]
         revealCoach(saveSet, in: app, attempts: 6)
         saveSet.tap()
@@ -200,10 +200,10 @@ final class WorkingOutUITests: XCTestCase {
         nutrition.tap()
         let calories = app.textFields["Calories"]
         waitForElement(calories)
-        calories.tap(); calories.typeText("1800")
+        calories.tap(); calories.typeTextAndSettle("1800")
         let saveNutrition = app.buttons["coach.nutrition.save"]
         revealCoach(saveNutrition, in: app, attempts: 6)
-        saveNutrition.tap()
+        saveNutrition.tapToSaveCheckIn(in: app)
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         revealCoach(nutrition, in: app, attempts: 6); nutrition.tap()
@@ -214,14 +214,15 @@ final class WorkingOutUITests: XCTestCase {
         let recovery = app.buttons["coach.recovery.open"]
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         let soreness = app.textFields["Soreness"]
-        revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeText("0")
+        revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeTextAndSettle("0")
         let saveRecovery = app.buttons["coach.recovery.save"]
-        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tap()
+        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tapToSaveCheckIn(in: app)
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
         revealCoach(app.textFields["Soreness"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Soreness"].value as? String, "0")
+        revealCoach(app.textFields["Energy"], in: app, attempts: 6)
         XCTAssertEqual(app.textFields["Energy"].value as? String, "Not entered")
     }
 
@@ -383,7 +384,7 @@ final class WorkingOutUITests: XCTestCase {
         let set = app.buttons["coach.set.press.one"]
         waitForElement(set); set.tap()
         let reps = app.textFields["Reps, optional"]
-        waitForElement(reps); reps.tap(); reps.typeText("2")
+        waitForElement(reps); reps.tap(); reps.typeTextAndSettle("2")
         XCTAssertEqual(reps.value as? String, "2")
         let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
         if hide.exists && hide.isHittable { hide.tap() }
@@ -1142,13 +1143,15 @@ final class WorkingOutUITests: XCTestCase {
             NSPredicate(format: "label IN %@", ["Close", "Cancel"])
         ).firstMatch
         waitForElement(cancel)
-        XCTAssertTrue(app.buttons["Search"].exists || app.searchFields.firstMatch.exists,
+        XCTAssertTrue(poll(timeout: 5) { app.buttons["Search"].exists || app.searchFields.firstMatch.exists },
                       "Expected the native document browser's search control.")
         XCTAssertTrue(cancel.waitToSettle())
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
 
+        // The document browser is a system screen and blocks taps while it closes.
+        XCTAssertTrue(app.buttons["Import Data"].waitToSettle())
         app.buttons["Import Data"].tap()
         waitForElement(confirmation)
         confirmation.buttons["Cancel"].tap()
@@ -1409,7 +1412,7 @@ final class WorkingOutUITests: XCTestCase {
         let calories = app.textFields["kcal"]
         reveal(calories, in: app)
         calories.tap()
-        calories.typeText("120")
+        calories.typeTextAndSettle("120")
         XCTAssertTrue(hide.waitForExistence(timeout: 5))
         hide.tap()
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
@@ -1580,17 +1583,21 @@ final class WorkingOutUITests: XCTestCase {
             // A visible row label does not guarantee that the switch thumb clears the pinned footer.
             let switchVisible = !element.exists || element.elementType != .switch || (element.frame.midY > navigationBottom + 12 && element.frame.midY < footerTop - 12)
             let clearsFooter = !element.exists || pinnedIDs.contains(element.identifier) || element.frame.midY < footerTop - 12
-            if element.exists && element.isHittable && switchVisible && clearsFooter { return }
+            if element.exists && element.isHittable && switchVisible && clearsFooter {
+                // A tap on a list that is still moving only stops it.
+                if attempt > 0 { _ = element.waitToSettle(for: 0.35, timeout: 3) }
+                return
+            }
             guard attempt < attempts else { break }
             if let scroller = (app.collectionViews.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex)
-                .last(where: { $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }) {
+                .filter({ $0.frame.width > 0 && $0.frame.height > 0 && $0.frame.intersects(app.frame) }).front(in: app) {
                 let frame = scroller.frame
                 let keyboard = app.keyboards.firstMatch
                 let keyboardTop = keyboard.exists && keyboard.frame.height > 0 ? keyboard.frame.minY : app.frame.maxY
                 let tabTop = app.tabBars.allElementsBoundByIndex.filter { $0.frame.minY > app.frame.midY && $0.frame.height > 0 }.map { $0.frame.minY }.min() ?? app.frame.maxY
                 let pinnedTop = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", pinnedIDs)).allElementsBoundByIndex
                     .filter { $0.frame.minY > app.frame.midY && $0.frame.intersects(app.frame) }.map { $0.frame.minY }.min() ?? app.frame.maxY
-                let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.frame.maxY) - 24
+                let bottom = min(frame.maxY, keyboardTop, tabTop, pinnedTop, app.lowestDragStart) - 24
                 let top = max(frame.minY, app.frame.minY) + 40
                 guard bottom > top + 30 else { break }
                 let towardTop = element.exists && element.frame.maxY <= top

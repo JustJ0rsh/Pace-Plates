@@ -118,13 +118,10 @@ final class NaturalOnboardingUITests: XCTestCase {
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(age.frame.maxY, next.frame.minY, "The active age field must clear the keyboard controls")
         XCTAssertFalse(previous.isEnabled)
-        next.tap()
-        XCTAssertTrue(previous.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(tap(next) { previous.isEnabled })
         XCTAssertFalse(next.isEnabled)
-        previous.tap()
-        XCTAssertTrue(next.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        app.buttons["keyboard.dismiss"].tap()
-        XCTAssertTrue(next.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(tap(previous) { next.isEnabled })
+        XCTAssertTrue(tap(app.buttons["keyboard.dismiss"]) { !next.exists })
 
         let height = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Height, optional")).firstMatch
@@ -140,7 +137,7 @@ final class NaturalOnboardingUITests: XCTestCase {
         goal.tap()
         goal.typeText("165")
         XCTAssertEqual(goal.value as? String, "165")
-        app.buttons["keyboard.dismiss"].tap()
+        XCTAssertTrue(tap(app.buttons["keyboard.dismiss"]) { !next.exists })
         app.buttons["Save & Start"].tap()
 
         assertHome(app)
@@ -153,6 +150,16 @@ final class NaturalOnboardingUITests: XCTestCase {
         app.launch()
         assertHome(app)
         assertProfile(expected, in: app)
+    }
+
+    /// Taps a button above the keyboard. On iPad the number pad is a popover, and the first
+    /// tap outside it may only close it.
+    private func tap(_ button: XCUIElement, until done: () -> Bool) -> Bool {
+        button.tap()
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return poll(timeout: 5, until: done) }
+        if poll(timeout: 2, until: done) { return true }
+        button.tap()
+        return poll(timeout: 5, until: done)
     }
 
     private func chooseFocus(in app: XCUIApplication) {
