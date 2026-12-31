@@ -270,7 +270,7 @@ final class CoachEditingUITests: XCTestCase {
         let button = app.buttons[identifier]
         reveal(button, in: app)
         XCTAssertTrue(waitForStableControl(button, in: app))
-        button.tap()
+        button.tapToSaveCheckIn(in: app)
         let saved = app.staticTexts["coach.checkin.saved"]
         reveal(saved, in: app)
         XCTAssertTrue(saved.exists)

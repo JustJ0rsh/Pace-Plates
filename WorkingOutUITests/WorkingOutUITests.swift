@@ -203,7 +203,7 @@ final class WorkingOutUITests: XCTestCase {
         calories.tap(); calories.typeTextAndSettle("1800")
         let saveNutrition = app.buttons["coach.nutrition.save"]
         revealCoach(saveNutrition, in: app, attempts: 6)
-        saveNutrition.tap()
+        saveNutrition.tapToSaveCheckIn(in: app)
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         revealCoach(nutrition, in: app, attempts: 6); nutrition.tap()
@@ -216,7 +216,7 @@ final class WorkingOutUITests: XCTestCase {
         let soreness = app.textFields["Soreness"]
         revealCoach(soreness, in: app, attempts: 6); soreness.tap(); soreness.typeTextAndSettle("0")
         let saveRecovery = app.buttons["coach.recovery.save"]
-        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tap()
+        revealCoach(saveRecovery, in: app, attempts: 6); saveRecovery.tapToSaveCheckIn(in: app)
         XCTAssertTrue(app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         revealCoach(recovery, in: app, attempts: 6); recovery.tap()
@@ -1143,7 +1143,7 @@ final class WorkingOutUITests: XCTestCase {
             NSPredicate(format: "label IN %@", ["Close", "Cancel"])
         ).firstMatch
         waitForElement(cancel)
-        XCTAssertTrue(app.buttons["Search"].exists || app.searchFields.firstMatch.exists,
+        XCTAssertTrue(poll(timeout: 5) { app.buttons["Search"].exists || app.searchFields.firstMatch.exists },
                       "Expected the native document browser's search control.")
         XCTAssertTrue(cancel.waitToSettle())
         cancel.tap()

@@ -18,6 +18,16 @@ extension XCUIElement {
         tap()
         _ = waitToSettle(for: 0.5)
     }
+
+    /// Taps a check-in's Save button. A focused field can close the keyboard at this tap, which
+    /// moves an iPad sheet out from under it. Saving twice changes nothing.
+    func tapToSaveCheckIn(in app: XCUIApplication) {
+        tap()
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              !app.staticTexts["coach.checkin.saved"].waitForExistence(timeout: 2) else { return }
+        _ = waitToSettle(for: 0.5)
+        tap()
+    }
 }
 
 extension [XCUIElement] {
