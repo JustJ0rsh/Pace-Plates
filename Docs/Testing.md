@@ -27,6 +27,8 @@ Use a disposable simulator. These tests reset state and seed synthetic history. 
 | Continue with local history, retry a Health write and reopen | [NonblockingHistoryUITests](../WorkingOutUITests/NonblockingHistoryUITests.swift) |
 | Run rows, wearable counts and Files import | [WorkingOutUITests](../WorkingOutUITests/WorkingOutUITests.swift) |
 
+To run all of them, use `python3 -B scripts/run_ui_tests.py`. It creates two temporary simulators, shares the tests between them and deletes them afterwards. Add `--only CoachPhoto` for matching tests, or `--device iPad-A16` for iPad.
+
 For a focused command-line check, use `xcrun simctl list devices available` to find the simulator ID and set `SIMULATOR_ID` in your shell. This example checks that editing a set refreshes the picker even when the number of sets stays the same.
 
 ```sh
